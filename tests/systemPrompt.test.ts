@@ -1,21 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { rmSync } from 'node:fs'
+import { afterAll, describe, expect, it } from 'vitest'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-prompt-'))
-
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  globalShortcut: { register: () => true, unregister: () => {} },
-  BrowserWindow: class {},
-  dialog: {},
-  Notification: class {},
-  safeStorage: {},
-  screen: {},
-  shell: {},
-  utilityProcess: {}
-}))
 
 const { systemFor, refreshPrompt } = await import('../src/main/chats/service')
 const { memoryStore } = await import('../src/main/memory/store')

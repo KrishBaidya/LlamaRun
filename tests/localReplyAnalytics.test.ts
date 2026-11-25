@@ -1,17 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { rmSync } from 'node:fs'
 import { afterAll, describe, expect, it, vi } from 'vitest'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-genanalytics-'))
-
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  globalShortcut: {},
-  Notification: class {},
-  safeStorage: {},
-  shell: {}
-}))
 
 // A local model that streams "OK" and reports Ollama-style token counts.
 vi.mock('../src/main/llm', async (importOriginal) => {
@@ -33,7 +23,7 @@ const { pluginHost } = await import('../src/main/plugins/host')
 
 afterAll(() => rmSync(userData, { recursive: true, force: true }))
 
-describe('generation analytics', () => {
+describe('analytics for local replies', () => {
   it('records each local reply with its tokens and no text', async () => {
     vi.spyOn(pluginHost, 'beforeTextGeneration').mockImplementation(async (text, model) => ({ cancel: false, input_text: text, model }) as Awaited<ReturnType<typeof pluginHost.beforeTextGeneration>>)
     vi.spyOn(pluginHost, 'afterTextGeneration').mockImplementation(async (_input, response) => ({ response_text: response }) as Awaited<ReturnType<typeof pluginHost.afterTextGeneration>>)

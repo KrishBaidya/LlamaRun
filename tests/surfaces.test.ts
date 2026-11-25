@@ -1,6 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
-vi.mock('electron', () => ({ app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.', getVersion: () => '0' } }))
 const { SurfaceRegistry, renderedHtml, attachmentFiles, MAX_ATTACHMENTS } = await import('../src/main/plugins/surfaces')
 const { PERMISSIONS } = await import('../src/main/plugins/permissions')
 const { SDK_VERSION, validateManifest } = await import('../src/main/plugins/manifest')

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { generateGemini } from '../bench/gemini'
+import { generateGemini } from './gemini'
 
 const ok = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200 })
 const call = (name: string, args: Record<string, unknown>, extra = {}) => ({ functionCall: { name, args }, ...extra })

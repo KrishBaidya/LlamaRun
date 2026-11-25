@@ -1,18 +1,15 @@
-import { mkdtempSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ApprovalRequest, SlashCommand } from '../src/shared/types'
 import type { BotCommand, ChannelEvents, Sender } from '../src/main/channels/types'
 import type { ChatEvent } from '../src/shared/types'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-channels-'))
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.' },
-  safeStorage: { isEncryptionAvailable: () => true, encryptString: (s: string) => Buffer.from(`enc:${s}`), decryptString: (b: Buffer) => b.toString().slice(4) },
-  BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
-  dialog: {}
-}))
+vi.mock('electron', async (importOriginal) => {
+  const fake = await importOriginal<typeof import('./fakes/electron')>()
+  return { ...fake, safeStorage: fake.encryptingSafeStorage }
+})
 
 const { TelegramChannel } = await import('../src/main/channels/telegram')
 const { DiscordChannel } = await import('../src/main/channels/discord')

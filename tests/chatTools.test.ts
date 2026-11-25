@@ -1,13 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('electron', () => ({
-  app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  globalShortcut: {},
-  Notification: class {},
-  safeStorage: {},
-  shell: {}
-}))
-
 // Llama Run's own tools (memory, skills) are tested on their own below; here they're off unless a test turns them on.
 const ownTools = vi.hoisted(() => ({ list: [] as { name: string; server: string; description: string; inputSchema: object }[] }))
 vi.mock('../src/main/assistant/builtins', async (importOriginal) => {

@@ -1,23 +1,15 @@
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-quiet-'))
 const shown: string[] = []
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
+vi.mock('electron', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./fakes/electron')>()),
   Notification: class {
     constructor(private o: { body: string }) {}
     on(): void {}
     show(): void {
       shown.push(this.o.body)
     }
-  },
-  BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
-  dialog: {},
-  nativeImage: {},
-  safeStorage: { isEncryptionAvailable: () => false }
+  }
 }))
 vi.mock('../src/main/windows/chat', () => ({ openChatWindow: () => undefined }))
 
@@ -47,7 +39,7 @@ beforeEach(() => {
   run.notify = null
 })
 
-describe('quiet routines', () => {
+describe('routine notifications', () => {
   it('offers notify_user only in routine runs', () => {
     expect(builtinTools({ shell: true, routine: true }).map((t) => t.name)).toContain('notify_user')
     expect(builtinTools({ shell: true }).map((t) => t.name)).not.toContain('notify_user')

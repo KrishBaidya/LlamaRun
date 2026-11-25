@@ -3,16 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-proj-data-'))
 const project = mkdtempSync(join(tmpdir(), 'llamarun-proj-'))
-
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
-  dialog: {},
-  nativeImage: {},
-  safeStorage: { isEncryptionAvailable: () => false }
-}))
 
 const { projectInstructions, validProject } = await import('../src/main/assistant/project')
 const { approvals } = await import('../src/main/assistant/approval')

@@ -1,14 +1,12 @@
-import { mkdtempSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-mcp-oauth-'))
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.' },
-  safeStorage: { isEncryptionAvailable: () => true, encryptString: (s: string) => Buffer.from(`enc:${s}`), decryptString: (b: Buffer) => b.toString().slice(4) },
-  shell: { openExternal: vi.fn() }
-}))
+vi.mock('electron', async (importOriginal) => {
+  const fake = await importOriginal<typeof import('./fakes/electron')>()
+  return { ...fake, safeStorage: fake.encryptingSafeStorage }
+})
 const { McpOAuthProvider, forgetSignIn } = await import('../src/main/mcp/oauth')
 
 describe('MCP sign-in', () => {

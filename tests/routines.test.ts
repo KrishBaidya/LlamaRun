@@ -5,7 +5,7 @@ import { parseWhen } from '../src/main/routines/parse'
 const now = new Date(2026, 10, 4, 10, 15)
 const at = (t: number | null): string => (t === null ? 'null' : new Date(t).toString().slice(0, 21))
 
-describe('routine schedules (like Hermes cron)', () => {
+describe('routine schedules', () => {
   it('reads one-off and repeating schedules', () => {
     expect(parseWhen('in 30m').once).toBe(true)
     expect(parseWhen('in 30m').next(now)).toBe(now.getTime() + 30 * 60_000)

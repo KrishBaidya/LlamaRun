@@ -1,15 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { McpServerConfig } from '../src/shared/types'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-bundle-data-'))
 const home = mkdtempSync(join(tmpdir(), 'llamarun-bundle-home-'))
 process.env.USERPROFILE = home
 process.env.HOME = home
-vi.mock('electron', () => ({ app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' } }))
-
 const { inspectBundle, installBundle, listBundles, removeBundle } = await import('../src/main/plugins/claudeBundle')
 const { loadHooks } = await import('../src/main/assistant/hooks')
 const { skillStore, skillsDir } = await import('../src/main/skills/store')

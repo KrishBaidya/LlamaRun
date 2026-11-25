@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { decide, hardline, matchesPattern, proposeRules, splitCommands } from '../src/main/assistant/commandRules'
 
-describe('command rules (like OpenCode permissions)', () => {
+describe('command rules', () => {
   it('splits a command line into its parts, leaving quoted text whole', () => {
     expect(splitCommands('cd out; python make.py && echo done')).toEqual(['cd out', 'python make.py', 'echo done'])
     expect(splitCommands('python -c "print(1); print(2)" | more')).toEqual(['python -c "print(1); print(2)"', 'more'])

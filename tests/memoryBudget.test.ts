@@ -7,7 +7,7 @@ import { kindOf, MEMORY_BUDGET, MemoryStore } from '../src/main/memory/store'
 const dir = mkdtempSync(join(tmpdir(), 'llamarun-memory-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
-describe('memory budget and kinds (like Hermes)', () => {
+describe('memory budget and kinds', () => {
   it('tells facts about the user from notes, older memories included', () => {
     expect(kindOf({ text: 'User prefers metric units' })).toBe('user')
     expect(kindOf({ text: 'The user is a student' })).toBe('user')

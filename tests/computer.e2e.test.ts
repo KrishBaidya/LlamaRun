@@ -11,14 +11,6 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
  * gnome-calculator and mousepad.
  */
 
-vi.mock('electron', () => ({
-  app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  globalShortcut: { register: () => true, unregister: () => {} },
-  BrowserWindow: class {},
-  dialog: {},
-  screen: {},
-  utilityProcess: {}
-}))
 vi.mock('../src/main/assistant/approval', () => ({ askApproval: async () => 'once' }))
 vi.mock('../src/main/computer/indicator', () => ({ indicator: { using: () => {}, done: () => {}, on: () => {} } }))
 

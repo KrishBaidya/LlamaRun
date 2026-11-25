@@ -1,16 +1,9 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it, vi } from 'vitest'
-
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-mcp403-'))
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.' },
-  shell: { openExternal: vi.fn() },
-  safeStorage: { isEncryptionAvailable: () => false }
-}))
+import { afterAll, describe, expect, it } from 'vitest'
+import { userData } from './helpers'
 
 /** A server like Adobe's: 403 with an empty body to anyone not signed in, and OAuth metadata at the root. */
 let withMetadata = true
@@ -32,7 +25,7 @@ afterAll(async () => {
   server.close()
 })
 
-describe('a server that answers 403 instead of 401', () => {
+describe('MCP sign-in when a server answers 403 instead of 401', () => {
   it('finds its OAuth metadata (path first, then root)', async () => {
     expect((await protectedResourceMetadata(new URL(`${base}/mcp`)))?.toString()).toBe(`${base}/.well-known/oauth-protected-resource`)
   })

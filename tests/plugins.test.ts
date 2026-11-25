@@ -3,8 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
-vi.mock('electron', () => ({ app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.', getVersion: () => '0' } }))
-
 const { checkSdkVersion, orderPlugins, satisfies, validateManifest } = await import('../src/main/plugins/manifest')
 const { effectiveGrants, allows } = await import('../src/main/plugins/permissions')
 const { Broker, SharedStore, topicMatches } = await import('../src/main/plugins/broker')

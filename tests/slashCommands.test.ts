@@ -1,12 +1,10 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-slash-'))
 process.env.LLAMARUN_SKILLS_DIR = join(userData, 'shared')
 process.env.LLAMARUN_CLAUDE_SKILLS_DIR = join(userData, 'claude')
-vi.mock('electron', () => ({ app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' } }))
 const { skillStore } = await import('../src/main/skills/store')
 const { mcp } = await import('../src/main/mcp/manager')
 

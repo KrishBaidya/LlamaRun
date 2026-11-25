@@ -1,20 +1,4 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-queue-'))
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  globalShortcut: { register: () => true, unregister: () => {} },
-  BrowserWindow: class {},
-  dialog: {},
-  Notification: class {},
-  safeStorage: {},
-  screen: {},
-  shell: {},
-  utilityProcess: {}
-}))
 
 /** Each reply the fake model gives: what it sees, and a script. */
 const model = vi.hoisted(() => ({ calls: [] as { input: unknown; steered: string[] }[], gate: null as null | Promise<void> }))

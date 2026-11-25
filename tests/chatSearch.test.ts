@@ -1,18 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { rmSync } from 'node:fs'
+import { afterAll, describe, expect, it } from 'vitest'
 import type { ChatMessage } from '../src/shared/types'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-search-'))
-
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => process.cwd(), getVersion: () => '0' },
-  BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
-  dialog: {},
-  nativeImage: {},
-  session: {}
-}))
 
 const { chatStore } = await import('../src/main/chats/store')
 const { searchChats, readChat } = await import('../src/main/chats/search')
@@ -52,7 +42,7 @@ const coursera = saved('Coursera assignment', [msg('user', 'Complete my Coursera
 
 afterAll(() => rmSync(userData, { recursive: true, force: true }))
 
-describe('searching earlier chats (like Hermes session_search)', () => {
+describe('searching earlier chats', () => {
   it('finds the chat with the most matching words, one hit per chat, with a snippet', () => {
     const hits = searchChats('DBMS PDF UID')
     expect(hits[0]).toMatchObject({ chatId: pdf, title: 'Create a new PDF, change the code' })

@@ -1,10 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-sbx-'))
-vi.mock('electron', () => ({ app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.' } }))
 const { encodeCommand, spawnSandboxed } = await import('../src/main/assistant/sandbox')
 
 const run = (command: string, cwd: string, writable: string[]): Promise<{ code: number | null; out: string }> =>
@@ -16,7 +14,7 @@ const run = (command: string, cwd: string, writable: string[]): Promise<{ code: 
     p.on('close', (code) => done({ code, out }))
   })
 
-describe('command sandbox', () => {
+describe('sandboxed command encoding', () => {
   it('encodes commands for -EncodedCommand', () => {
     expect(Buffer.from(encodeCommand('echo "a & b" | x'), 'base64').toString('utf16le')).toBe('echo "a & b" | x')
   })

@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import type { McpToolInfo } from '../src/shared/types'
 import type { GenerateOptions, ToolBridge } from '../src/main/llm/types'
 
-vi.mock('electron', () => ({ app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.' } }))
 const { childTools, runSubagent, MAX_PARALLEL, answerText } = await import('../src/main/chats/subagent')
 const { allowedTools } = await import('../src/main/assistant/planMode')
 

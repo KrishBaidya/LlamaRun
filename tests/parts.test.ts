@@ -1,18 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatEvent, ChatMessage, MessagePart, ToolPart } from '../src/shared/types'
 
-vi.mock('electron', () => ({
-  app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  globalShortcut: { register: () => true, unregister: () => {} },
-  BrowserWindow: class {},
-  dialog: {},
-  Notification: class {},
-  safeStorage: {},
-  screen: {},
-  shell: {},
-  utilityProcess: {}
-}))
-
 // A model that says something, calls a tool, then answers: the shape of a real tool-using reply.
 const model = vi.hoisted(() => ({
   script: null as null | ((opts: Record<string, unknown>) => Promise<string>),

@@ -1,15 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { rmSync } from 'node:fs'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-account-'))
-
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  safeStorage: { isEncryptionAvailable: () => false },
-  shell: { openExternal: vi.fn(async () => {}) }
-}))
 
 const { auth, parseAccount } = await import('../src/main/auth')
 const { generateCloud, GENERATE_URL, LEGACY_GENERATE_URL, cloudUsage } = await import('../src/main/llm/cloud')
@@ -135,7 +127,7 @@ describe('auth.refreshProfile', () => {
   })
 })
 
-describe('generateCloud plan errors', () => {
+describe('cloud generate errors', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   const run = (): Promise<string> => generateCloud('hi', { model: 'gemini-2.5-pro', token: 't' } as never)

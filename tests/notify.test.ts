@@ -1,13 +1,9 @@
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-notify-'))
 const shown: { title: string; body: string }[] = []
 let focused: object | null = null
 
-vi.mock('electron', () => {
+vi.mock('electron', async (importOriginal) => {
   class Notification {
     static isSupported = (): boolean => true
     constructor(private opts: { title: string; body: string }) {}
@@ -16,13 +12,7 @@ vi.mock('electron', () => {
       shown.push({ title: this.opts.title, body: this.opts.body })
     }
   }
-  return {
-    app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-    BrowserWindow: { getFocusedWindow: () => focused, getAllWindows: () => [] },
-    Notification,
-    dialog: {},
-    nativeTheme: { on: () => undefined, shouldUseDarkColors: false }
-  }
+  return { ...(await importOriginal<typeof import('./fakes/electron')>()), BrowserWindow: { getFocusedWindow: () => focused, getAllWindows: () => [] }, Notification }
 })
 vi.mock('../src/main/windows/chat', () => ({ openChatWindow: () => undefined }))
 
