@@ -40,6 +40,9 @@
   --accent-soft: color-mix(in srgb, var(--primary) 12%, transparent);
   --ok: #2f8a57;
   --minus: #d0566a;
+  /* Something to look at (a missing setup step); something done right. */
+  --warning: #a15c07;
+  --success: var(--ok);
   --scrim: rgb(220 230 234 / 45%);
   --syntax-keyword: #8b3fb0;
   --syntax-string: #2f7d4a;
@@ -105,6 +108,7 @@
   --accent-soft: color-mix(in srgb, var(--primary) 15%, transparent);
   --ok: #6fcf97;
   --minus: #f08497;
+  --warning: #f2bd6b;
   --scrim: rgb(5 10 12 / 45%);
   --syntax-keyword: #d09cf0;
   --syntax-string: #9fd39a;

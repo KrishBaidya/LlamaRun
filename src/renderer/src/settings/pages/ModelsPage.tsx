@@ -270,7 +270,7 @@ export function ModelsPage() {
       )}
 
       {selected && catalog && !known && (
-        <Card className="flex-row items-center gap-3 border-amber-500/40 px-4 py-3 text-sm">
+        <Card className="flex-row items-center gap-3 border-warning/40 px-4 py-3 text-sm">
           <span className="flex-1">
             Your default model <code className="font-mono text-xs">{selected}</code> isn’t available right now. Choose another one below.
           </span>

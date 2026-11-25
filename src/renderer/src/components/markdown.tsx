@@ -2,11 +2,14 @@ import { memo, useState, type ReactNode } from 'react'
 import { Check, Copy } from 'lucide-react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+import { mayHaveMath, normalizeMath } from '@shared/mathText'
 import { rehypeCode } from '@shared/codeHighlight'
 import { cn } from '@/lib/utils'
 import { MermaidDiagram, SvgImage } from './Diagram'
 import { HtmlPreview, ZoomableImage } from './HtmlPreview'
 import { PluginCodeBlock } from './plugins/surfaces'
+import { Tex } from './Tex'
 
 interface HastNode {
   type: string
@@ -77,7 +80,19 @@ const components: Components = {
     typeof src === 'string' && src ? (
       <ZoomableImage src={src} alt={alt} className="my-2 inline-block max-h-96 max-w-full rounded-lg border border-border/60" />
     ) : null,
+  // Inline maths ($$x$$ in a sentence) arrives as code marked math-inline.
+  code: ({ node, className, children, ...props }) =>
+    typeof className === 'string' && className.includes('math-inline') ? (
+      <Tex tex={textOf(node as HastNode | undefined)} display={false} />
+    ) : (
+      <code className={className} {...props}>
+        {children}
+      </code>
+    ),
   pre: ({ node, children, ...props }) => {
+    // A maths block ($$ on its own lines).
+    const math = (node as HastNode | undefined)?.children?.find((c) => c.tagName === 'code')
+    if (Array.isArray(math?.properties?.className) && (math!.properties!.className as string[]).includes('math-display')) return <Tex tex={textOf(math)} display />
     const pre = <pre {...props}>{children as ReactNode}</pre>
     const preview = previewable(node as HastNode | undefined)
     if (preview?.kind === 'html') return <HtmlPreview html={preview.text} code={pre} />
@@ -103,13 +118,14 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
   return (
     <div className={cn('markdown', className)} data-selectable>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        // Single dollars stay text (prices); normalizeMath turns $x$, \(x\) and \[x\] into $$x$$ first.
+        remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
         rehypePlugins={[rehypeCode]}
         components={components}
         // data: images are allowed so plugins and models can show pictures inline.
         urlTransform={(url) => (/^(https?:|mailto:|data:image\/)/i.test(url) || !/^[a-z][a-z0-9+.-]*:/i.test(url) ? url : '')}
       >
-        {text}
+        {mayHaveMath(text) ? normalizeMath(text) : text}
       </ReactMarkdown>
     </div>
   )

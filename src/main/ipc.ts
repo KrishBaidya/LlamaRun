@@ -11,6 +11,7 @@ import { installBrief } from './assistant/builtins'
 import { readDocument } from './attachments/read'
 import { auth, PROFILE_FRESH_MS } from './auth'
 import { chatService, contextFor } from './chats/service'
+import { searchChats } from './chats/search'
 import { activeHotkey, registerHotkey } from './hotkey'
 import { modelCatalog } from './llm'
 import { isCloudModel } from './llm/models'
@@ -152,6 +153,7 @@ export function registerIpc(): void {
   handle('models:list', (_e, options) => modelCatalog({ force: options?.force === true }))
 
   handle('chats:list', () => chatService.list())
+  handle('chats:search', (_e, query) => searchChats(String(query ?? ''), { limit: 30 }))
   handle('chats:get', (_e, id) => chatService.get(id))
   handle('chats:create', (_e, model) => chatService.create(model))
   handle('chats:rename', (_e, id, title) => chatService.rename(id, title))

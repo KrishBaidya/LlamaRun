@@ -1,10 +1,12 @@
 import { forwardRef, useEffect, useState, type ComponentProps, type ReactNode } from 'react'
-import { BarChart3, Blocks, CircleHelp, Folder, FolderOpen, LogIn, LogOut, MessageSquare, Search, Settings, SquarePen, User } from 'lucide-react'
-import { folderName } from '@/components/chat/ProjectPicker'
+import { AlarmClock, BarChart3, Blocks, CircleHelp, Folder, LogIn, LogOut, MessageSquare, Search, Settings, SquarePen, User } from 'lucide-react'
+import { toast } from 'sonner'
+import type { PaneView } from '@/chat/SidePane'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { api, useProfile } from '@/hooks/use-llamarun'
+import { usePluginSurfaces } from '@/hooks/use-plugin-surfaces'
+import { Icon as PluginIcon } from '@/plugin-kit/icons'
 import { cn } from '@/lib/utils'
 import { SHELL } from './SplitBar'
 
@@ -41,8 +43,8 @@ const RailButton = forwardRef<HTMLButtonElement, { title: string; label: string;
 
 const SHORTCUTS: [string, string][] = [
   ['Ctrl N', 'New chat'],
-  ['Ctrl B', 'Show or hide the chat list'],
-  ['Ctrl K', 'Search chats'],
+  ['Ctrl B', 'Show or hide the side pane'],
+  ['Ctrl K', 'Search all messages'],
   ['Ctrl ,', 'Settings'],
   ['Shift Tab', 'Plan mode on or off (in the chat box)'],
   ['/plan', 'Plan before changing anything; /plan again leaves it'],
@@ -132,30 +134,41 @@ function Avatar({ photo, name, ring }: { photo?: string; name?: string; ring?: b
   )
 }
 
+const VIEWS: { view: PaneView; label: string; title: string; icon: ReactNode }[] = [
+  { view: 'chats', label: 'Chats', title: 'Chats (Ctrl B)', icon: <MessageSquare /> },
+  { view: 'search', label: 'Search', title: 'Search all messages (Ctrl K)', icon: <Search /> },
+  { view: 'projects', label: 'Projects', title: 'Projects: folders and their chats', icon: <Folder /> },
+  { view: 'routines', label: 'Routines', title: 'Routines: prompts on a schedule', icon: <AlarmClock /> },
+  { view: 'plugins', label: 'Plugins', title: 'Plugins', icon: <Blocks /> }
+]
+
 /**
- * The slim glass rail on the left: New chat, Chats (the drawer, Ctrl B), Search (Ctrl K)
- * and Projects at the top; Plugins and the account at the bottom. Settings live in the
- * account menu. No logo here: the mark stays out of the app's own interface.
+ * The slim glass rail on the left, like VS Code's activity bar: New chat, then one item
+ * per side pane view (Chats, Search, Projects, Routines, Plugins), then the buttons
+ * plugins add, and the account at the bottom (Settings live in its menu). Resting the
+ * pointer on a view's item peeks that view open. No logo here: the mark stays out of
+ * the app's own interface.
  */
 export function Rail({
-  drawerOpen,
+  view,
   onNew,
-  onToggleDrawer,
-  onSearch,
-  recentProjects,
-  onNewInProject,
-  onNavHover
+  onView,
+  onHover,
+  chatId
 }: {
-  drawerOpen: boolean
+  /** The view the side pane shows, or null when it is closed. */
+  view: PaneView | null
   onNew: () => void
-  onToggleDrawer: () => void
-  onSearch: () => void
-  recentProjects: string[]
-  onNewInProject: (folder: string) => void
-  /** The pointer is over the top of the rail (or left it): the chat list peeks open after a moment. */
-  onNavHover?: (inside: boolean) => void
+  /** A view's item was clicked: open that view, or close the pane when it already shows it. */
+  onView: (view: PaneView) => void
+  /** The pointer rests on a view's item (or left the rail's items: null). */
+  onHover?: (view: PaneView | null) => void
+  /** The open chat, for plugins' buttons. */
+  chatId: string | null
 }) {
   const profile = useProfile()
+  const { buttons } = usePluginSurfaces()
+  const pluginButtons = buttons.filter((b) => b.where === 'sidebar')
   const [account, setAccount] = useState(false)
   const [help, setHelp] = useState(false)
   const [hotkey, setHotkey] = useState('Ctrl+Shift+A')
@@ -178,50 +191,39 @@ export function Rail({
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const chooseFolder = (): void => void api.chats.pickFolder().then((folder) => folder && onNewInProject(folder))
-
   return (
-    <nav className="glass-side flex shrink-0 flex-col items-center gap-2 py-3" style={{ width: SHELL.rail }} aria-label="Llama Run">
-      <div className="flex w-full flex-col items-center gap-2" onMouseEnter={() => onNavHover?.(true)} onMouseLeave={() => onNavHover?.(false)}>
+    <nav className="glass-side flex shrink-0 flex-col items-center gap-2 overflow-y-auto py-3" style={{ width: SHELL.rail }} aria-label="Llama Run">
       <RailButton title="New chat (Ctrl N)" label="New" onClick={onNew}>
         <SquarePen />
       </RailButton>
-      <RailButton title="Chats (Ctrl B)" label="Chats" active={drawerOpen} onClick={onToggleDrawer}>
-        <MessageSquare />
-      </RailButton>
-      <RailButton title="Search chats (Ctrl K)" label="Search" onClick={onSearch}>
-        <Search />
-      </RailButton>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <RailButton title="Projects" label="Projects">
-            <Folder />
+      <div className="flex w-full flex-col items-center gap-2" onMouseLeave={() => onHover?.(null)}>
+        {VIEWS.map((v) => (
+          <RailButton key={v.view} title={v.title} label={v.label} active={view === v.view} onClick={() => onView(v.view)} onMouseEnter={() => onHover?.(v.view)}>
+            {v.icon}
           </RailButton>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="right" align="start" sideOffset={14} className="w-64">
-          <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">New chat in a project</DropdownMenuLabel>
-          {recentProjects.slice(0, 8).map((f) => (
-            <DropdownMenuItem key={f} onSelect={() => onNewInProject(f)} title={f}>
-              <Folder className="text-muted-foreground" />
-              <span className="truncate">{folderName(f)}</span>
-            </DropdownMenuItem>
-          ))}
-          {recentProjects.length > 0 && <DropdownMenuSeparator />}
-          <DropdownMenuItem onSelect={chooseFolder}>
-            <FolderOpen className="text-muted-foreground" /> Choose a folder…
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+        ))}
       </div>
+      {pluginButtons.length > 0 && (
+        <>
+          <i aria-hidden className="my-0.5 h-px w-8 shrink-0 bg-border" />
+          {pluginButtons.map((b) => (
+            <RailButton
+              key={`${b.plugin}:${b.id}`}
+              title={`${b.tooltip ?? b.label} (${b.pluginName})`}
+              label={b.label.length > 9 ? `${b.label.slice(0, 8)}…` : b.label}
+              onClick={() => void api.plugins.clickButton(b.plugin, b.id, { chatId }).catch((err: unknown) => toast.error(String((err as Error)?.message ?? err)))}
+            >
+              {b.icon ? <PluginIcon name={b.icon} /> : <Blocks />}
+            </RailButton>
+          ))}
+        </>
+      )}
 
       <span className="flex-1" />
 
-      <RailButton title="Plugins" label="Plugins" onClick={() => void api.app.openSettings('/plugins')}>
-        <Blocks />
-      </RailButton>
       <Popover open={account} onOpenChange={setAccount}>
         <PopoverTrigger asChild>
-          <button type="button" title="Account" aria-label="Account" className="mt-1 rounded-full">
+          <button type="button" title="Account" aria-label="Account" className="mt-1 shrink-0 rounded-full">
             <Avatar photo={profile?.signedIn ? profile.photoURL : ''} name={profile?.signedIn ? profile.name : ''} ring={account} />
           </button>
         </PopoverTrigger>

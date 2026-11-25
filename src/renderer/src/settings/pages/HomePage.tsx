@@ -278,7 +278,7 @@ export function HomePage() {
             title="Global shortcut"
             description={
               activeHotkey !== undefined && settings.hotkey !== activeHotkey ? (
-                <span className="text-amber-600 dark:text-amber-400">
+                <span className="text-warning">
                   {activeHotkey
                     ? `${prettyAccelerator(settings.hotkey).join('+')} is used by another app, so ${prettyAccelerator(activeHotkey).join('+')} is active instead.`
                     : 'This shortcut could not be registered. Choose another one.'}
@@ -402,7 +402,7 @@ export function HomePage() {
       </Card>
 
       <footer className="flex items-center justify-center gap-1.5 pt-2 text-sm text-muted-foreground">
-        Made with <Heart aria-label="love" className="size-4 animate-pulse fill-red-500 text-red-500" /> by
+        Made with <Heart aria-label="love" className="size-4 animate-pulse fill-primary text-primary" /> by
         <button className="text-primary hover:underline" onClick={() => void api.app.openExternal('https://github.com/krishbaidya')}>
           Krish Baidya
         </button>

@@ -60,7 +60,7 @@ function Indicator({ hud }: { hud: HudItem }) {
         </span>
       )
     case 'dot':
-      return <span className="size-3 rounded-full bg-emerald-500" />
+      return <span className="size-3 rounded-full bg-success" />
     case 'error':
       return <AlertTriangle className="size-5 text-destructive" />
     default:
@@ -121,8 +121,8 @@ function HudCard({ hud }: { hud: HudItem & { leaving: boolean } }) {
 const TOAST_ICON = { info: Info, success: CheckCircle2, warning: CircleAlert, error: AlertTriangle }
 const TOAST_TONE = {
   info: 'text-primary',
-  success: 'text-emerald-500',
-  warning: 'text-amber-500',
+  success: 'text-success',
+  warning: 'text-warning',
   error: 'text-destructive'
 }
 

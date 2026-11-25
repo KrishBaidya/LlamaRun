@@ -399,6 +399,17 @@ export interface ChatSetup {
   project?: string
 }
 
+/** A chat whose messages match a search, with the best matching bit. */
+export interface ChatSearchHit {
+  chatId: string
+  title: string
+  updatedAt: number
+  /** 1-based message number. */
+  message: number
+  role: ChatRole
+  snippet: string
+}
+
 export interface ChatSummary {
   id: string
   title: string

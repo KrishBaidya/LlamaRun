@@ -60,7 +60,7 @@ export function PermissionConsentDialog({
 
             {request.permissions.length === 0 ? (
               <div className="flex items-center gap-3 rounded-lg border px-3 py-3 text-sm">
-                <ShieldCheck className="size-4 text-emerald-500" />
+                <ShieldCheck className="size-4 text-success" />
                 This plugin doesn't need any permissions. It can only use its own data folder.
               </div>
             ) : (

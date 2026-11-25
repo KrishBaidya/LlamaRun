@@ -1,4 +1,4 @@
-import type { Chat, ChatMessage } from '@shared/types'
+import type { Chat, ChatMessage, ChatSearchHit } from '@shared/types'
 import { chatStore } from './store'
 
 /**
@@ -11,15 +11,8 @@ const SNIPPET = 240
 /** Most characters of one message chat_read shows. */
 const READ_MESSAGE_CHARS = 1500
 
-export interface ChatHit {
-  chatId: string
-  title: string
-  updatedAt: number
-  /** 1-based message number, for chat_read's around. */
-  message: number
-  role: ChatMessage['role']
-  snippet: string
-}
+/** `message` is 1-based, for chat_read's around. */
+export type ChatHit = ChatSearchHit
 
 /** What a message says for searching and reading: its text, then the tools it used. */
 function messageText(m: ChatMessage): string {

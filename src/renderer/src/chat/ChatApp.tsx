@@ -28,7 +28,7 @@ import { toast } from 'sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useChat, useChatList } from '@/hooks/use-chat'
 import { api, useIpcEvent, useSettings } from '@/hooks/use-llamarun'
-import { ChatDrawer, type ChatDrawerHandle } from './ChatDrawer'
+import { SidePane, type PaneView, type SidePaneHandle } from './SidePane'
 import { PlanSheet } from './PlanSheet'
 import { PANEL_TABS, SidePanel, type PanelTab } from './SidePanel'
 
@@ -37,7 +37,7 @@ function initialChatId(): string | null {
   return m ? decodeURIComponent(m[1]) : null
 }
 
-/** The chat list's pin, remembered per computer. Pinned: docked beside the rail. */
+/** The side pane's pin, remembered per computer. Pinned: docked beside the rail. */
 const PIN_KEY = 'llamarun.chatListPinned'
 function loadPinned(): boolean {
   try {
@@ -47,10 +47,10 @@ function loadPinned(): boolean {
   }
 }
 
-/** Below these widths the side panel hides and a pinned chat list floats instead of docking. */
+/** Below these widths the side panel hides and a pinned side pane floats instead of docking. */
 const PANEL_MIN_WIDTH = 1100
 const DOCK_MIN_WIDTH = 960
-/** How long the pointer rests on the rail before the chat list peeks open (ms). */
+/** How long the pointer rests on a rail item before its view peeks open (ms). */
 const PEEK_DELAY = 300
 
 export function ChatApp() {
@@ -61,25 +61,32 @@ export function ChatApp() {
   const [draftThinking, setDraftThinking] = useState<ThinkingChoice | undefined>()
   const [draftSetup, setDraftSetup] = useState<ChatSetup>({})
   const composer = useRef<ComposerHandle>(null)
-  const drawer = useRef<ChatDrawerHandle>(null)
+  const pane = useRef<SidePaneHandle>(null)
   const width = useWindowWidth()
 
-  // The chat list: docked when pinned (and there is room), else a drawer floating over the chat.
+  // The side pane (the rail's views: Chats, Search, Projects, Routines, Plugins): docked when
+  // pinned and there is room, else floating over the chat.
   const [pinned, setPinned] = useState(loadPinned)
-  const [listOpen, setListOpen] = useState(loadPinned)
-  const docked = pinned && listOpen && width >= DOCK_MIN_WIDTH
-  // Resting the pointer on the rail for a moment peeks the list open over the chat; it closes when the pointer leaves.
-  const [peek, setPeek] = useState(false)
+  const [paneOpen, setPaneOpen] = useState(loadPinned)
+  const [paneView, setPaneView] = useState<PaneView>('chats')
+  const docked = pinned && paneOpen && width >= DOCK_MIN_WIDTH
+  // Resting the pointer on a rail item peeks its view open over the chat; it closes when the pointer leaves.
+  const [peek, setPeek] = useState<PaneView | null>(null)
   const peekTimer = useRef<number | undefined>(undefined)
-  const floating = (listOpen && !docked) || (peek && !docked)
-  const hover = useCallback(
-    (inside: boolean) => {
+  const floating = (paneOpen && !docked) || (!!peek && !docked)
+  const shownView = peek ?? paneView
+  const hoverRail = useCallback(
+    (view: PaneView | null) => {
       window.clearTimeout(peekTimer.current)
-      if (inside && !docked && !listOpen) peekTimer.current = window.setTimeout(() => setPeek(true), PEEK_DELAY)
-      else if (!inside) peekTimer.current = window.setTimeout(() => setPeek(false), 250)
+      if (view && !paneOpen) peekTimer.current = window.setTimeout(() => setPeek(view), PEEK_DELAY)
+      else if (!view) peekTimer.current = window.setTimeout(() => setPeek(null), 250)
     },
-    [docked, listOpen]
+    [paneOpen]
   )
+  const hoverPane = useCallback((inside: boolean) => {
+    window.clearTimeout(peekTimer.current)
+    if (!inside) peekTimer.current = window.setTimeout(() => setPeek(null), 250)
+  }, [])
   useEffect(() => () => window.clearTimeout(peekTimer.current), [])
   // The side panel: Plan, Activity, Context.
   const [panelOpen, setPanelOpen] = useState(false)
@@ -109,7 +116,6 @@ export function ChatApp() {
   )
 
   const togglePin = useCallback(() => {
-    setPeek(false)
     setPinned((p) => {
       try {
         localStorage.setItem(PIN_KEY, String(!p))
@@ -118,26 +124,46 @@ export function ChatApp() {
       }
       return !p
     })
-    setListOpen(true)
+    // A peeking view that gets pinned stays.
+    setPeek((v) => {
+      if (v) setPaneView(v)
+      return null
+    })
+    setPaneOpen(true)
   }, [])
-  const toggleList = useCallback(() => {
-    // A peeking list that gets clicked stays open.
+  /** A rail item: open its view; clicking the view already open closes the pane. */
+  const openView = useCallback(
+    (view: PaneView) => {
+      window.clearTimeout(peekTimer.current)
+      setPeek(null)
+      if (paneOpen && paneView === view) return setPaneOpen(false)
+      setPaneView(view)
+      setPaneOpen(true)
+    },
+    [paneOpen, paneView]
+  )
+  const togglePane = useCallback(() => {
     window.clearTimeout(peekTimer.current)
-    setPeek(false)
-    if (peek) return setListOpen(true)
-    setListOpen((o) => !o)
+    if (peek) {
+      setPaneView(peek)
+      setPeek(null)
+      return setPaneOpen(true)
+    }
+    setPaneOpen((o) => !o)
   }, [peek])
-  const searchChats = useCallback(() => {
-    setListOpen(true)
-    requestAnimationFrame(() => drawer.current?.focusSearch())
+  const searchAll = useCallback(() => {
+    setPeek(null)
+    setPaneView('search')
+    setPaneOpen(true)
+    requestAnimationFrame(() => pane.current?.focusSearch())
   }, [])
 
-  // Picking a chat from the floating drawer closes it; a docked list stays.
+  // Picking a chat from a floating pane closes it; a docked pane stays.
   const pick = useCallback(
     (id: string) => {
       select(id)
-      setPeek(false)
-      if (!docked) setListOpen(false)
+      setPeek(null)
+      if (!docked) setPaneOpen(false)
     },
     [select, docked]
   )
@@ -151,18 +177,18 @@ export function ChatApp() {
         select(null)
       } else if (ctrl && key === 'b') {
         e.preventDefault()
-        toggleList()
+        togglePane()
       } else if (ctrl && key === 'k') {
         e.preventDefault()
-        searchChats()
+        searchAll()
       } else if (key === 'escape' && floating) {
-        setListOpen(false)
-        setPeek(false)
+        setPaneOpen(false)
+        setPeek(null)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [select, toggleList, searchChats, floating])
+  }, [select, togglePane, searchAll, floating])
 
   // Everything the composer shows comes from these, which don't change while a reply streams in,
   // so the composer (and its pickers) skip re-rendering on every token.
@@ -222,8 +248,10 @@ export function ChatApp() {
     (folder: string) => {
       select(null)
       setDraftSetup((s) => ({ ...s, project: folder }))
+      setPeek(null)
+      if (!docked) setPaneOpen(false)
     },
-    [select]
+    [select, docked]
   )
   const showPlan = useCallback(() => {
     setPanelTab('plan')
@@ -268,7 +296,7 @@ export function ChatApp() {
           <SplitBar
             leftWidth={leftWidth}
             left={
-              <BarButton title="Show or hide the chat list (Ctrl B)" onClick={toggleList}>
+              <BarButton title="Show or hide the side pane (Ctrl B)" onClick={togglePane}>
                 <PanelLeft />
               </BarButton>
             }
@@ -315,16 +343,10 @@ export function ChatApp() {
           />
 
           <div className="relative flex min-h-0 flex-1" style={{ gap: SHELL.pad, padding: `0 ${SHELL.pad}px ${SHELL.pad}px` }}>
-            <Rail
-              drawerOpen={listOpen}
-              onNew={onNew}
-              onToggleDrawer={toggleList}
-              onSearch={searchChats}
-              recentProjects={recentProjects}
-              onNewInProject={onNewInProject}
-              onNavHover={hover}
-            />
-            {docked && <ChatDrawer ref={drawer} chats={chats} activeId={chatId} docked onSelect={pick} onNew={onNew} onTogglePin={togglePin} />}
+            <Rail view={paneOpen ? paneView : peek} onNew={onNew} onView={openView} onHover={hoverRail} chatId={hasThread ? chat!.id : null} />
+            {docked && (
+              <SidePane ref={pane} view={paneView} chats={chats} activeId={chatId} docked onSelect={pick} onNew={onNew} onNewInProject={onNewInProject} onTogglePin={togglePin} />
+            )}
 
             <main className="glass-panel relative flex min-w-0 flex-1 flex-col overflow-hidden">
               {chats === null ? (
@@ -363,8 +385,19 @@ export function ChatApp() {
 
             {floating && (
               <>
-                {listOpen && <div className="absolute inset-0 z-20" aria-hidden onClick={() => setListOpen(false)} />}
-                <ChatDrawer ref={drawer} chats={chats} activeId={chatId} docked={false} onSelect={pick} onNew={onNew} onTogglePin={togglePin} onHover={peek ? hover : undefined} />
+                {paneOpen && <div className="absolute inset-0 z-20" aria-hidden onClick={() => setPaneOpen(false)} />}
+                <SidePane
+                  ref={pane}
+                  view={shownView}
+                  chats={chats}
+                  activeId={chatId}
+                  docked={false}
+                  onSelect={pick}
+                  onNew={onNew}
+                  onNewInProject={onNewInProject}
+                  onTogglePin={togglePin}
+                  onHover={peek ? hoverPane : undefined}
+                />
               </>
             )}
           </div>

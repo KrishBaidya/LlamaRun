@@ -117,7 +117,7 @@ function Permissions({
               </div>
               <p className="text-xs text-muted-foreground">{p?.description}</p>
               {blocked && !granted.has(id) && (
-                <p className="mt-1 flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+                <p className="mt-1 flex items-center gap-1 text-xs text-warning">
                   <ShieldAlert className="size-3.5" /> The plugin recently tried to use this and was blocked.
                 </p>
               )}
@@ -139,7 +139,7 @@ function Permissions({
       {plugin.blocked
         .filter((id) => !plugin.permissions.includes(id))
         .map((id) => (
-          <div key={id} className="flex items-center gap-2 px-5 py-3 text-xs text-amber-600 dark:text-amber-400">
+          <div key={id} className="flex items-center gap-2 px-5 py-3 text-xs text-warning">
             <ShieldAlert className="size-3.5" /> Tried to use “{info(id)?.label ?? id}”, which it doesn't request in plugin.json.
           </div>
         ))}
@@ -278,8 +278,8 @@ export function PluginDetailsPage() {
       </div>
 
       {plugin.state === 'needs-consent' && (
-        <Card className="flex-row items-center gap-3 border-amber-500/40 px-5 py-4">
-          <ShieldAlert className="size-5 shrink-0 text-amber-500" />
+        <Card className="flex-row items-center gap-3 border-warning/40 px-5 py-4">
+          <ShieldAlert className="size-5 shrink-0 text-warning" />
           <div className="flex-1 text-sm">
             <div className="font-medium">Waiting for your approval</div>
             <div className="text-xs text-muted-foreground">Review what this plugin can do before it starts.</div>

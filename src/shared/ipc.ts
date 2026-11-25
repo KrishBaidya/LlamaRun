@@ -13,6 +13,7 @@ import type {
   ApprovalRequest,
   ContextUsage,
   ChatEvent,
+  ChatSearchHit,
   ChatSummary,
   McpDirectoryPage,
   McpDirectoryQuery,
@@ -68,6 +69,8 @@ export interface InvokeChannels {
   'models:list': (options?: { force?: boolean }) => ModelCatalog
 
   'chats:list': () => ChatSummary[]
+  /** Chats whose messages match the words, best first (the side pane's Search). */
+  'chats:search': (query: string) => ChatSearchHit[]
   'chats:get': (id: string) => Chat | null
   'chats:create': (model?: string) => Chat
   'chats:rename': (id: string, title: string) => void
@@ -321,6 +324,7 @@ export const INVOKE_CHANNELS = [
   'settings:hotkeyStatus',
   'models:list',
   'chats:list',
+  'chats:search',
   'chats:get',
   'chats:create',
   'chats:rename',

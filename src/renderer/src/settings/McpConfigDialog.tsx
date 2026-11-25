@@ -91,7 +91,7 @@ export function McpConfigDialog({
           className="h-80 font-mono text-xs [field-sizing:fixed]"
         />
         {placeholders && !error && (
-          <p className="text-xs text-amber-600 dark:text-amber-400">
+          <p className="text-xs text-warning">
             This configuration contains placeholder values. Replace them before saving.
           </p>
         )}
