@@ -57,7 +57,8 @@ describe('Claude Code plugin bundles', () => {
     expect(existsSync(join(skillsDir(), 'code-kit-agent-reviewer'))).toBe(false)
     expect(existsSync(join(skillsDir(), 'code-kit-cmd-lint'))).toBe(false)
     expect(listBundles()).toEqual([])
-  })
+    // Copies a whole plugin folder twice: slow on a busy disk when every test file runs at once.
+  }, 20_000)
 
   it('refuses a folder that is not a plugin', async () => {
     await expect(inspectBundle(mkdtempSync(join(tmpdir(), 'llamarun-empty-')))).rejects.toThrow("isn't a Claude Code plugin")
