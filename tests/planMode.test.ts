@@ -85,10 +85,10 @@ describe('/plan', () => {
 })
 
 describe('the plan card on Telegram and Discord', () => {
-  it('shows the plan with Approve and Keep planning, and takes a typed reply as the changes', async () => {
+  it('offers the desktop card\'s Approve and Dismiss, and takes a typed reply as Keep planning with those changes', async () => {
     const { approvalButtons, approvalText } = await import('../src/main/channels/types')
     const request: ApprovalRequest = { id: 'p1', kind: 'plan', title: 'Start on this plan?', command: '', detail: '1. Fix it', alwaysLabel: '' }
-    expect(approvalButtons(request).map((b) => [b.label, b.answer])).toEqual([['Approve and start', 'once'], ['Keep planning', 'deny']])
+    expect(approvalButtons(request).map((b) => [b.label, b.answer])).toEqual([['Approve and start', 'once'], ['Dismiss', 'deny']])
     expect(approvalText(request)).toContain('1. Fix it')
   })
 })
