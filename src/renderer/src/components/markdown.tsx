@@ -1,4 +1,5 @@
-import { memo, type ReactNode } from 'react'
+import { memo, useState, type ReactNode } from 'react'
+import { Check, Copy } from 'lucide-react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { rehypeCode } from '@shared/codeHighlight'
@@ -38,6 +39,32 @@ function previewable(pre: HastNode | undefined): { kind: 'html' | 'svg' | 'merma
   return null
 }
 
+/** A code block in a reply: a quiet header with its language and a copy button, then the code. */
+function CodeFrame({ lang, text, children }: { lang: string | undefined; text: string; children: ReactNode }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="code-frame overflow-hidden rounded-[12px] border border-(--glass-edge) bg-(--code-background) shadow-[inset_0_1px_0_var(--glass-hl)]">
+      <div className="flex h-8 items-center justify-between border-b border-border ps-3 pe-1 font-mono text-[11.5px] text-muted-foreground">
+        <span>{lang || 'code'}</span>
+        <button
+          type="button"
+          title="Copy"
+          aria-label="Copy code"
+          className="grid size-6 place-items-center rounded-md hover:bg-accent hover:text-foreground"
+          onClick={() => {
+            void navigator.clipboard.writeText(text)
+            setCopied(true)
+            setTimeout(() => setCopied(false), 1200)
+          }}
+        >
+          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        </button>
+      </div>
+      {children}
+    </div>
+  )
+}
+
 const components: Components = {
   a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
   img: ({ src, alt }) =>
@@ -52,7 +79,17 @@ const components: Components = {
     if (preview?.kind === 'svg') return <SvgImage svg={preview.text} code={pre} />
     // A language a plugin draws (```chart), SDK 1.6.
     const { lang, text } = codeOf(node as HastNode | undefined)
-    return <PluginCodeBlock language={lang} code={text} pre={pre} />
+    return (
+      <PluginCodeBlock
+        language={lang}
+        code={text}
+        pre={
+          <CodeFrame lang={lang} text={text}>
+            {pre}
+          </CodeFrame>
+        }
+      />
+    )
   }
 }
 

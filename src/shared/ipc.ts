@@ -177,6 +177,9 @@ export interface InvokeChannels {
   'modelMenu:close': () => void
   'modelMenu:resize': (height: number) => void
   'overlay:setChat': (chatId: string | null) => void
+  /** The tray flyout: hide it, and follow its content's height. */
+  'tray:hide': () => void
+  'tray:resize': (height: number) => void
 
   'onboarding:finish': (mode: 'signin' | 'skip') => void
 
@@ -263,6 +266,8 @@ export interface EventChannels {
   'chat:open': string | null
   'overlay:shown': OverlayShownPayload
   'overlay:modelMenu': OverlayModelMenuPayload
+  /** The tray flyout opened: refresh its status and recent chats. */
+  'tray:shown': void
   'modelMenu:show': { value: string }
   'auth:changed': UserProfile
   'settings:changed': Settings
@@ -386,6 +391,8 @@ export const INVOKE_CHANNELS = [
   'modelMenu:close',
   'modelMenu:resize',
   'overlay:setChat',
+  'tray:hide',
+  'tray:resize',
   'onboarding:finish',
   'auth:signIn',
   'auth:signOut',
@@ -452,6 +459,7 @@ export const EVENT_CHANNELS = [
   'chat:open',
   'overlay:shown',
   'overlay:modelMenu',
+  'tray:shown',
   'modelMenu:show',
   'auth:changed',
   'settings:changed',

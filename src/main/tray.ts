@@ -4,6 +4,7 @@ import { settings } from './settings'
 import { openChatWindow } from './windows/chat'
 import { openSettings } from './windows/settings'
 import { showOverlay } from './windows/overlay'
+import { toggleTrayFlyout } from './windows/trayFlyout'
 
 let tray: Tray | null = null
 
@@ -27,8 +28,8 @@ export function createTray(): Tray {
       { type: 'separator' },
       { label: 'Quit Llama Run', click: () => app.quit() }
     ])
-  // Left click opens Settings (as in the WinUI app); right click shows the menu.
-  tray.on('click', () => openSettings('/'))
+  // Left click opens the flyout (status, quick ask, recent chats); right click shows the menu.
+  tray.on('click', (_e, bounds) => toggleTrayFlyout(bounds))
   tray.on('right-click', () => tray?.popUpContextMenu(menu()))
   if (process.platform !== 'win32') tray.setContextMenu(menu())
   return tray

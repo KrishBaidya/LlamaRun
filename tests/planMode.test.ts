@@ -71,6 +71,10 @@ describe('/plan', () => {
     expect(seen.after).toContain('run_command')
     expect(seen.after).not.toContain('exit_plan')
     expect(chatService.get(id)?.plan).toBeUndefined()
+    // The reply started in plan mode, so the label under it says "Plan mode", with how long it took.
+    const reply = chatService.get(id)!.messages.at(-1)!
+    expect(reply.plan).toBe(true)
+    expect(reply.durationMs).toBeGreaterThanOrEqual(0)
   })
 
   it('keeps planning, with what the user typed, when they ask for changes', async () => {

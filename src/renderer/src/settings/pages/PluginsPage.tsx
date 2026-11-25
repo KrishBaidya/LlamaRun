@@ -301,8 +301,8 @@ export function PluginsPage() {
       />
       <Tabs defaultValue="installed">
         <TabsList>
-          <TabsTrigger value="installed">Installed Plugins</TabsTrigger>
-          <TabsTrigger value="available">Available Plugins</TabsTrigger>
+          <TabsTrigger value="installed">Installed</TabsTrigger>
+          <TabsTrigger value="available">Browse</TabsTrigger>
         </TabsList>
         <TabsContent value="installed" className="pt-2">
           <InstalledPlugins />

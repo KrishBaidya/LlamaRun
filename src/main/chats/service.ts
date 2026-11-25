@@ -896,6 +896,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
       status: 'streaming',
       model: chat.model,
       parts: [],
+      ...(chat.plan ? { plan: true } : {}),
       createdAt: Date.now()
     }
     // Replies from before parts existed (a paused one being continued) start their list with the text so far.
@@ -1085,6 +1086,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
       this.running.delete(chat.id)
       const changed = changedFiles(chat.id, assistant.id)
       if (changed.length) assistant.changedFiles = changed
+      if (!resume && assistant.status === 'done') assistant.durationMs = Date.now() - startedAt
       emitUpdate()
       chatStore.save(chat)
       // Told only when they're elsewhere; routines notify on their own.

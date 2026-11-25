@@ -35,7 +35,8 @@ const DEFAULT_SETTINGS: Settings = {
   computerMaxSteps: 50,
   computerAllowedApps: [],
   computerBlockedApps: [],
-  telemetryEnabled: true
+  telemetryEnabled: true,
+  tintedGlass: false
 }
 
 class SettingsStore extends EventEmitter<{ changed: [Settings, Partial<Settings>] }> {

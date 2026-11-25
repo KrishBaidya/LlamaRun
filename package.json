@@ -26,6 +26,8 @@
     "build:release": "npm run bundle-plugins && npm run build && electron-builder --win --x64"
   },
   "devDependencies": {
+    "@fontsource-variable/geist-mono": "^5.3.0",
+    "@fontsource-variable/onest": "^5.3.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^26.6.2",
     "@types/react": "^19.3.0",

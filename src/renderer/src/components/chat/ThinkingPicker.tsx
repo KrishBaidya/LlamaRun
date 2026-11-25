@@ -16,13 +16,16 @@ export function ThinkingPicker({
   model,
   value,
   onChange,
-  disabled
+  disabled,
+  pill
 }: {
   model: string
   /** The chat's own choice; undefined uses the model's default. */
   value: ThinkingChoice | undefined
   onChange: (thinking: ThinkingChoice | undefined) => void
   disabled?: boolean
+  /** Drawn as the second half of the chat box's model pill: "Think: medium". */
+  pill?: boolean
 }) {
   const catalog = useModelCatalog()
   const [settings] = useSettings()
@@ -39,17 +42,29 @@ export function ThinkingPicker({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild disabled={disabled}>
-        <Button
-          variant="ghost"
-          size="sm"
-          title="How hard the model thinks"
-          className="gap-1.5 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
-        >
-          <Brain className="size-3.5" />
-          <span>{shown ? thinkingLabel(shown) : 'Thinking'}</span>
-          {!chosen && <span className="opacity-60">default</span>}
-          <ChevronDown className="size-3.5 opacity-60" />
-        </Button>
+        {pill ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            title={chosen ? 'How hard the model thinks' : 'How hard the model thinks (its default)'}
+            className="h-[30px] gap-1.5 rounded-[10px] px-2.5 text-[13px] font-normal text-muted-foreground hover:text-foreground"
+          >
+            <span>Think: {shown ? thinkingLabel(shown).toLowerCase() : 'default'}</span>
+            <ChevronDown className="size-3.5 opacity-70" />
+          </Button>
+        ) : (
+          <Button
+            variant="ghost"
+            size="sm"
+            title="How hard the model thinks"
+            className="gap-1.5 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+          >
+            <Brain className="size-3.5" />
+            <span>{shown ? thinkingLabel(shown) : 'Thinking'}</span>
+            {!chosen && <span className="opacity-60">default</span>}
+            <ChevronDown className="size-3.5 opacity-60" />
+          </Button>
+        )}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-44">
         <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">Thinking for this chat</DropdownMenuLabel>

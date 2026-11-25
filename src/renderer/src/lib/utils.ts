@@ -37,9 +37,14 @@ export function applySystemTheme(): void {
   if (!window.llamarun) return
 
   const loadAccent = (): void => void window.llamarun.app.appearance().then(applyAppearance)
+  const tint = (s: { tintedGlass?: boolean } | null): void => void root.classList.toggle('tinted', s?.tintedGlass === true)
   loadAccent()
-  // The main process re-broadcasts settings when the Windows accent colour changes.
-  window.llamarun.on('settings:changed', loadAccent)
+  void window.llamarun.settings.get().then(tint)
+  // The main process re-broadcasts settings when the Windows accent colour changes, and when Tinted glass is switched.
+  window.llamarun.on('settings:changed', (s) => {
+    loadAccent()
+    tint(s)
+  })
 }
 
 export function errorMessage(err: unknown): string {

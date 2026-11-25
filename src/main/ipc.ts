@@ -42,6 +42,7 @@ import { openChatWindow } from './windows/chat'
 import { appearance } from './windows/load'
 import { closeModelMenu, openModelMenu, resizeModelMenu } from './windows/modelMenu'
 import { getOverlay, hideOverlay, holdOverlayOpen, resizeOverlay, setOverlayChat, showOverlay } from './windows/overlay'
+import { hideTrayFlyout, resizeTrayFlyout } from './windows/trayFlyout'
 import { openSettings } from './windows/settings'
 
 export function broadcast<E extends EventChannel>(channel: E, payload: EventChannels[E]): void {
@@ -139,7 +140,8 @@ export function registerIpc(): void {
       'computerMaxSteps',
       'computerAllowedApps',
       'computerBlockedApps',
-      'telemetryEnabled'
+      'telemetryEnabled',
+      'tintedGlass'
     ]
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k as keyof Settings)))
     return settings.set(clean)
@@ -266,6 +268,8 @@ export function registerIpc(): void {
   handle('commands:list', () => chatService.commands())
 
   handle('overlay:hide', () => hideOverlay())
+  handle('tray:hide', () => hideTrayFlyout())
+  handle('tray:resize', (_e, height) => resizeTrayFlyout(Number(height)))
   handle('overlay:holdOpen', (e) => holdOverlayOpen(e.sender))
   handle('overlay:resize', (_e, height) => resizeOverlay(Number(height)))
   handle('modelMenu:open', (e, anchor, value) => {

@@ -62,6 +62,8 @@ export interface Settings {
   computerBlockedApps: string[]
   /** Send anonymous usage data (feature counts, never messages or files). */
   telemetryEnabled: boolean
+  /** Appearance: plum-tinted glass instead of the neutral grey (colours only). */
+  tintedGlass: boolean
 }
 
 export interface ModelContextOverride {
@@ -294,6 +296,10 @@ export interface ChatMessage {
   versions?: MessageVersion[]
   /** Which of `versions` is showing. */
   version?: number
+  /** Assistant messages: written while the chat was in plan mode (the label under it says so). */
+  plan?: boolean
+  /** Assistant messages: how long the reply took, start to finish (ms). */
+  durationMs?: number
   createdAt: number
 }
 

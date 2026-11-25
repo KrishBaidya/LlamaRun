@@ -28,7 +28,8 @@ export function openSettings(route = '/'): BrowserWindow {
     title: 'Llama Run Settings',
     icon: iconPath(),
     autoHideMenuBar: true,
-    ...materialOptions('mica'),
+    // Acrylic blurs the desktop behind the glass panels (Mist Glass).
+    ...materialOptions('acrylic'),
     ...chromeOptions(),
     webPreferences: baseWebPreferences()
   })

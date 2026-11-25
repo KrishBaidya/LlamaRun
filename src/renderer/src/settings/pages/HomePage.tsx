@@ -312,7 +312,11 @@ export function HomePage() {
             </Select>
           </SettingRow>
           <Separator />
-          <SettingRow title="Animation Opacity" description="Strength of the gradient shown while a response is generating.">
+          <SettingRow title="Tinted glass" description="Plum-tinted glass instead of the neutral grey. Only the colours change, in every window, straight away.">
+            <Switch checked={settings?.tintedGlass === true} onCheckedChange={(v) => void update({ tintedGlass: v })} />
+          </SettingRow>
+          <Separator />
+          <SettingRow title="Animation Opacity" description="Strength of the glow shown while a response is generating in the hotkey overlay.">
             <Slider
               className="w-48"
               min={0}

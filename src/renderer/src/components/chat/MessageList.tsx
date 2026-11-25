@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Copy, FoldVertical, Loader2, MessageCircleQuestion, Mic, Pencil, Play, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
+import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FoldVertical, ListTodo, Loader2, MessageCircleQuestion, Mic, Pencil, Play, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
 import type { ApprovalAnswer, ApprovalRequest, ChatCompaction, ChatMessage, ToolPart } from '@shared/types'
 import { Markdown } from '@/components/LazyMarkdown'
 import { Button } from '@/components/ui/button'
@@ -13,6 +13,7 @@ import { AttachmentTile } from './attachments'
 import { McpAppInline } from './McpApp'
 import { modelName, useModelCatalog } from './ModelPicker'
 import { formatTokens } from '@shared/text'
+import { BUILTIN_SERVER, argHint, planTitle } from '@shared/planState'
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
@@ -76,13 +77,16 @@ const UserMessage = memo(function UserMessage({
   message,
   chatId,
   busy,
-  changesAfter
+  changesAfter,
+  planStart
 }: {
   message: ChatMessage
   chatId?: string
   busy?: boolean
   /** A later reply changed files the edit could undo. */
   changesAfter?: boolean
+  /** This message started plan mode (/plan): it shows the command token. */
+  planStart?: boolean
 }) {
   const attachments = message.attachments ?? []
   const [editing, setEditing] = useState(false)
@@ -125,8 +129,8 @@ const UserMessage = memo(function UserMessage({
             )}
             <CopyButton text={message.content} />
           </span>
-          <div className="rounded-2xl bg-message px-3.5 py-2 whitespace-pre-wrap" data-selectable>
-            {message.content}
+          <div className="rounded-2xl border border-(--glass-edge) bg-message px-4 py-2.5 whitespace-pre-wrap shadow-[inset_0_1px_0_var(--glass-hl)] backdrop-blur-[18px]" data-selectable>
+            <PromptText text={planStart && !/^\/plan\b/.test(message.content) ? `/plan ${message.content}` : message.content} />
           </div>
         </div>
       )}
@@ -194,7 +198,7 @@ function ErrorCallout({ message, onRetry }: { message: ChatMessage; onRetry?: ()
   const resets = periodEnd && !Number.isNaN(Date.parse(periodEnd)) ? new Date(periodEnd).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : null
   const hint = planError ? planHint(message, pro, resets) : null
   return (
-    <div className="flex items-start gap-2.5 rounded-xl border border-destructive/25 bg-destructive/8 px-3.5 py-2.5 text-sm">
+    <div className="flex items-start gap-2.5 rounded-[12px] border border-destructive/25 bg-destructive/8 px-3.5 py-2.5 text-sm">
       <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
       <div className="min-w-0 flex-1 space-y-2">
         <p data-selectable>{message.error}</p>
@@ -233,7 +237,7 @@ function ErrorCallout({ message, onRetry }: { message: ChatMessage; onRetry?: ()
 
 function ToolLimitCallout({ message, onContinue }: { message: ChatMessage; onContinue?: () => void }) {
   return (
-    <div className="flex items-center gap-2.5 rounded-xl border border-border/70 bg-card px-3.5 py-2.5 text-sm">
+    <div className="flex items-center gap-2.5 rounded-[12px] border border-border/70 bg-card px-3.5 py-2.5 text-sm">
       <Wrench className="size-4 shrink-0 text-muted-foreground" />
       <p className="min-w-0 flex-1 text-muted-foreground">
         {message.note ?? 'Paused at the tool-call limit'}. Continue picks up where it stopped.
@@ -247,15 +251,6 @@ function ToolLimitCallout({ message, onContinue }: { message: ChatMessage; onCon
   )
 }
 
-/** A short hint of what a tool call was about: its first text argument ("notepad", "ctrl+s"). */
-function argHint(args: ToolPart['args']): string {
-  const value = Object.values(args ?? {}).find((v) => typeof v === 'string' && v.trim()) as string | undefined
-  if (!value) return ''
-  const line = value.replace(/\s+/g, ' ').trim()
-  return line.length > 60 ? `${line.slice(0, 59)}…` : line
-}
-
-/** One tool call in a reply, where it happened: name and status, with its input and result a click away. */
 /** Latest heading from a thinking block (Gemini titles each thought section with **Heading**), falling back to the first line. */
 function thinkingTitle(text: string): string {
   const lines = text.trim().split('\n')
@@ -287,41 +282,55 @@ function ThinkingNote({ text }: { text: string }) {
   )
 }
 
+/** A finished tool call's result in a few words: "142 lines". */
+function resultMeta(part: ToolPart): string {
+  if (part.status !== 'done' || !part.result) return ''
+  const lines = part.result.split('\n').length
+  return lines > 1 ? `${lines} lines` : ''
+}
+
+/** One tool call in a reply, where it happened: a pill with its name and status; its input and result a click away. */
 function ToolCard({ part }: { part: ToolPart }) {
   const [open, setOpen] = useState(false)
   // The plugin that offers the tool may draw its card (SDK 1.6); the details stay a click away.
   const drawn = usePluginToolCard(part)
-  const hint = argHint(part.args)
+  const hint = part.name === 'exit_plan' && typeof part.args?.plan === 'string' ? planTitle(part.args.plan) : argHint(part.args)
   const hasArgs = part.args && Object.keys(part.args).length > 0
+  const meta = resultMeta(part)
   return (
-    <div className="w-full max-w-full rounded-lg border border-border/70 bg-card text-2xs">
+    <div className="flex max-w-full flex-col items-start gap-1.5">
       <button
         type="button"
-        className="flex w-full min-w-0 items-center gap-1.5 px-2 py-1 text-left text-muted-foreground hover:text-foreground"
+        className="glass-chip inline-flex max-w-full min-w-0 items-center gap-[7px] rounded-full py-1 ps-2.5 pe-3 text-left text-[12.5px] text-muted-foreground backdrop-blur-[18px] transition-colors hover:text-foreground"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
       >
         {part.status === 'running' ? (
-          <Loader2 className="size-3 shrink-0 animate-spin" />
+          <Loader2 className="size-[13px] shrink-0 animate-spin" />
         ) : part.status === 'error' ? (
-          <AlertCircle className="size-3 shrink-0 text-destructive" />
+          <AlertCircle className="size-[13px] shrink-0 text-destructive" />
         ) : (
-          <Wrench className="size-3 shrink-0" />
+          <Wrench className="size-[13px] shrink-0" />
         )}
-        <span className="shrink-0">
-          {part.server ? `${part.server} › ` : ''}
-          <span className="font-medium text-foreground">{part.name}</span>
-        </span>
-        {hint && <span className="min-w-0 truncate opacity-80">{hint}</span>}
-        <ChevronDown className={cn('ms-auto size-3 shrink-0 transition-transform', open && 'rotate-180')} />
+        <b className="shrink-0 font-mono text-[12px] font-medium text-foreground">
+          {part.server && part.server !== BUILTIN_SERVER ? `${part.server} › ` : ''}
+          {part.name}
+        </b>
+        {hint && <span className="min-w-0 truncate">{hint}</span>}
+        {part.status === 'done' && (
+          <span className="inline-flex shrink-0 items-center gap-1 text-(--ok)">
+            <Check className="size-[13px]" />
+            {meta}
+          </span>
+        )}
       </button>
       {drawn && !open && (
-        <div className="border-t border-border/70">
+        <div className="glass-card w-full overflow-hidden rounded-[12px]">
           <PluginToolCardBody html={drawn} />
         </div>
       )}
       {open && (
-        <div className="flex flex-col gap-1.5 border-t border-border/70 px-2 py-1.5">
+        <div className="glass-card flex w-full flex-col gap-1.5 rounded-[12px] px-3 py-2 text-[11.5px]">
           {hasArgs && (
             <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-muted-foreground">
               {JSON.stringify(part.args, null, 2)}
@@ -338,18 +347,36 @@ function ToolCard({ part }: { part: ToolPart }) {
               ))}
             </ol>
           )}
-          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono">
-            {part.result ?? (part.status === 'running' ? 'Running…' : '')}
-          </pre>
+          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono">{part.result ?? (part.status === 'running' ? 'Running…' : '')}</pre>
         </div>
       )}
       {part.app && part.status !== 'running' && (
-        <div className="border-t border-border/70 p-1.5">
+        <div className="glass-card w-full rounded-[12px] p-1.5">
           <McpAppInline id={part.id} app={part.app} />
         </div>
       )}
     </div>
   )
+}
+
+/** A prompt as typed, with a leading /plan drawn as the plum command token. */
+function PromptText({ text }: { text: string }) {
+  const m = /^\/plan\b\s*/.exec(text)
+  if (!m) return <>{text}</>
+  return (
+    <>
+      <code className="me-1 rounded-md bg-(--accent-soft) px-1.5 py-px font-mono text-[0.88em] font-medium text-primary">/plan</code>
+      {text.slice(m[0].length)}
+    </>
+  )
+}
+
+/** "4.2 s", "1 min 12 s". */
+export function formatDuration(ms: number): string {
+  const s = ms / 1000
+  if (s < 60) return `${s < 10 ? s.toFixed(1) : Math.round(s)} s`
+  const m = Math.floor(s / 60)
+  return `${m} min ${Math.round(s - m * 60)} s`
 }
 
 const AssistantMessage = memo(function AssistantMessage({
@@ -358,7 +385,8 @@ const AssistantMessage = memo(function AssistantMessage({
   isLast,
   busy,
   onRetry,
-  onContinue
+  onContinue,
+  planInPanel
 }: {
   chatId?: string
   message: ChatMessage
@@ -366,6 +394,8 @@ const AssistantMessage = memo(function AssistantMessage({
   busy?: boolean
   onRetry?: () => void
   onContinue?: () => void
+  /** The side panel shows the plan and its to-do list, so the thread leaves them out. */
+  planInPanel?: boolean
 }) {
   const catalog = useModelCatalog()
   const streaming = message.status === 'streaming'
@@ -373,7 +403,7 @@ const AssistantMessage = memo(function AssistantMessage({
   const parts = message.parts?.length ? message.parts : null
   const lastTodo = parts?.filter((p): p is ToolPart => p.type === 'tool' && p.name === 'todo_update').at(-1)?.id
   return (
-    <div className="group flex flex-col gap-2">
+    <div className="group flex flex-col gap-2.5">
       {!parts && message.tools?.length ? (
         <div className="flex flex-wrap gap-1.5">
           {message.tools.map((t, i) => (
@@ -399,7 +429,7 @@ const AssistantMessage = memo(function AssistantMessage({
         <>
           {parts.map((p, i) =>
             p.type === 'tool' ? (
-              p.name === 'todo_update' ? (
+              planInPanel && (p.name === 'todo_update' || p.name === 'exit_plan') ? null : p.name === 'todo_update' ? (
                 // Only the latest list is drawn; earlier updates are replaced by it.
                 p.id === lastTodo ? <TodoList key={p.id} part={p} /> : null
               ) : (
@@ -448,27 +478,23 @@ const AssistantMessage = memo(function AssistantMessage({
       )}
 
       {!streaming && (message.content || isLast) && (
-        <div
-          className={cn(
-            'flex items-center gap-0.5 text-2xs text-muted-foreground transition-opacity',
-            isLast ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-          )}
-        >
-          {message.content && <CopyButton text={message.content} />}
-          {isLast && onRetry && message.status !== 'error' && (
-            <Button variant="ghost" size="icon-sm" title="Regenerate" onClick={onRetry}>
-              <RotateCcw className="size-3.5" />
-            </Button>
-          )}
-          {chatId && message.content && (
-            <PluginButtons where="message" context={() => ({ chatId, messageId: message.id, messageText: message.content, role: 'assistant' })} />
-          )}
+        <div className="flex min-h-7 items-center gap-1 text-[12.5px] font-medium text-muted-foreground">
           {message.model && !message.from && (
-            <span className="ms-1 inline-flex items-center gap-1">
-              <Sparkles className="size-3" />
-              {modelName(catalog, message.model)}
+            <span className="me-1">
+              {[message.plan ? 'Plan mode' : '', modelName(catalog, message.model), message.durationMs ? formatDuration(message.durationMs) : ''].filter(Boolean).join(' · ')}
             </span>
           )}
+          <span className={cn('flex items-center gap-0.5 transition-opacity', isLast ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')}>
+            {message.content && <CopyButton text={message.content} />}
+            {isLast && onRetry && message.status !== 'error' && (
+              <Button variant="ghost" size="icon-sm" title="Regenerate" onClick={onRetry}>
+                <RotateCcw className="size-3.5" />
+              </Button>
+            )}
+            {chatId && message.content && (
+              <PluginButtons where="message" context={() => ({ chatId, messageId: message.id, messageText: message.content, role: 'assistant' })} />
+            )}
+          </span>
         </div>
       )}
     </div>
@@ -511,7 +537,7 @@ function SuggestionsCard({ chatId, message }: { chatId: string; message: ChatMes
     api.chats.keepSuggestion(chatId, message.id, what).catch((e: unknown) => setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e)))
   }
   return (
-    <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-card px-3.5 py-3 text-sm">
+    <div className="flex flex-col gap-2 rounded-[12px] border border-border/70 bg-card px-3.5 py-3 text-sm">
       <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
         <Sparkles className="size-3.5" /> Keep for next time?
       </div>
@@ -572,11 +598,11 @@ function QuestionCard({ request }: { request: ApprovalRequest }) {
   const [text, setText] = useState('')
   const reply = (answer: string): void => void api.chats.answerQuestion(request.id, answer)
   return (
-    <div className="flex flex-col gap-2.5 rounded-xl border border-primary/40 bg-primary/5 px-3.5 py-3 text-sm">
-      <div className="flex items-center gap-2 font-medium">
-        <MessageCircleQuestion className="size-4 text-primary" /> {request.title}
+    <div className="glass-card flex flex-col gap-3 overflow-hidden rounded-2xl pb-3.5 text-sm shadow-[inset_0_1px_0_var(--glass-hl),0_12px_30px_-20px_var(--glass-drop)]">
+      <div className="flex items-center gap-2 bg-(--accent-soft) px-4 py-2.5 font-semibold text-primary">
+        <MessageCircleQuestion className="size-4" /> {request.title}
       </div>
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap gap-1.5 px-4">
         {(request.options ?? []).map((option) => (
           <Button key={option} size="sm" variant="outline" onClick={() => reply(option)}>
             {option}
@@ -585,14 +611,14 @@ function QuestionCard({ request }: { request: ApprovalRequest }) {
       </div>
       {request.other && (
         <form
-          className="flex gap-1.5"
+          className="flex gap-1.5 px-4"
           onSubmit={(e) => {
             e.preventDefault()
             if (text.trim()) reply(text.trim())
           }}
         >
           <input
-            className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm"
+            className="glass-chip min-w-0 flex-1 rounded-[10px] px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring/30"
             placeholder="Or type your answer"
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -602,33 +628,33 @@ function QuestionCard({ request }: { request: ApprovalRequest }) {
           </Button>
         </form>
       )}
-      <Button size="sm" variant="ghost" className="w-fit" onClick={() => void api.chats.answerApproval(request.id, 'deny')}>
+      <Button size="sm" variant="ghost" className="mx-4 w-fit" onClick={() => void api.chats.answerApproval(request.id, 'deny')}>
         Skip
       </Button>
     </div>
   )
 }
 
-/** The model's plan (exit_plan): start on it, or keep planning with what should change. */
+/** The model's plan (exit_plan) where there is no chat box sheet (the hotkey overlay): start on it, or keep planning. */
 function PlanCard({ request }: { request: ApprovalRequest }) {
   const [changes, setChanges] = useState('')
   return (
-    <div className="flex flex-col gap-2.5 rounded-xl border border-primary/40 bg-primary/5 px-3.5 py-3 text-sm">
-      <div className="flex items-center gap-2 font-medium">
-        <ClipboardList className="size-4 text-primary" /> {request.title}
+    <div className="glass-card flex flex-col gap-3 overflow-hidden rounded-2xl pb-3.5 text-sm">
+      <div className="flex items-center gap-2 bg-(--accent-soft) px-4 py-2.5 font-semibold text-primary">
+        <ListTodo className="size-4" /> {request.title}
       </div>
-      <div className="max-h-[50vh] overflow-y-auto rounded-lg bg-background/80 px-3 py-2">
+      <div className="mx-4 max-h-[50vh] overflow-y-auto rounded-[10px] border border-(--glass-edge) bg-(--code-background) px-3 py-2">
         <Markdown text={request.detail} />
       </div>
       <form
-        className="flex flex-col gap-1.5"
+        className="flex flex-col gap-1.5 px-4"
         onSubmit={(e) => {
           e.preventDefault()
           if (changes.trim()) void api.chats.answerQuestion(request.id, changes.trim())
         }}
       >
         <input
-          className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm"
+          className="glass-chip min-w-0 flex-1 rounded-[10px] px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring/30"
           placeholder="What should change? (Enter to keep planning)"
           value={changes}
           onChange={(e) => setChanges(e.target.value)}
@@ -654,15 +680,15 @@ function ApprovalCard({ request }: { request: ApprovalRequest }) {
   if (request.kind === 'question') return <QuestionCard request={request} />
   if (request.kind === 'plan') return <PlanCard request={request} />
   return (
-    <div className="flex flex-col gap-2.5 rounded-xl border border-primary/40 bg-primary/5 px-3.5 py-3 text-sm">
-      <div className="flex items-center gap-2 font-medium">
-        <ShieldQuestion className="size-4 text-primary" /> {request.title}
+    <div className="glass-card flex flex-col gap-3 overflow-hidden rounded-2xl pb-3.5 text-sm shadow-[inset_0_1px_0_var(--glass-hl),0_12px_30px_-20px_var(--glass-drop)]">
+      <div className="flex items-center gap-2 bg-(--accent-soft) px-4 py-2.5 font-semibold text-primary">
+        <ShieldQuestion className="size-4" /> {request.title}
       </div>
-      <pre className="overflow-x-auto rounded-lg bg-background/80 px-3 py-2 font-mono text-xs whitespace-pre-wrap" data-selectable>
+      <pre className="mx-4 overflow-x-auto rounded-[10px] border border-(--glass-edge) bg-(--code-background) px-3 py-2 font-mono text-[12.5px] whitespace-pre-wrap" data-selectable>
         {request.command}
       </pre>
-      <p className="text-xs text-muted-foreground">{request.detail}</p>
-      <div className="flex flex-wrap gap-1.5">
+      <p className="mx-4 text-[13px] text-muted-foreground">{request.detail}</p>
+      <div className="flex flex-wrap gap-1.5 px-4">
         <Button size="sm" onClick={() => answer('once')}>
           Allow once
         </Button>
@@ -702,7 +728,7 @@ function CompactionDivider({ compaction }: { compaction: ChatCompaction }) {
         <span className="h-px flex-1 bg-border" />
       </button>
       {open && (
-        <div className="rounded-xl border border-border/70 bg-card px-4 py-3 text-sm">
+        <div className="rounded-[12px] border border-border/70 bg-card px-4 py-3 text-sm">
           <p className="mb-2 text-2xs text-muted-foreground">The model sees this summary instead of the messages above.</p>
           <Markdown text={compaction.summary} />
         </div>
@@ -725,7 +751,10 @@ export function MessageList({
   compact,
   compaction,
   compacting,
-  approval
+  approval,
+  planInComposer,
+  planInPanel,
+  bottomSpace = 0
 }: {
   chatId?: string
   messages: ChatMessage[]
@@ -737,11 +766,28 @@ export function MessageList({
   compaction?: ChatCompaction
   compacting?: boolean
   approval?: ApprovalRequest | null
+  /** The plan to approve shows as a sheet in the chat box, not as a card here. */
+  planInComposer?: boolean
+  /** Room left under the last message for the chat box that floats over the thread (px). */
+  bottomSpace?: number
+  /** The side panel is showing the plan: its cards stay out of the thread. */
+  planInPanel?: boolean
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const last = messages[messages.length - 1]
   const lastLength = last?.content.length ?? 0
+  // Which prompts started plan mode: the reply after them was written in plan mode and the one before wasn't.
+  const planStarts = useMemo(() => {
+    let before = false
+    return messages.map((m, i) => {
+      if (m.role !== 'user') {
+        before = !!m.plan
+        return false
+      }
+      return !before && !!messages[i + 1]?.plan
+    })
+  }, [messages])
   // For each message: did a later reply change files that are still changed? (One pass, not one per message.)
   const changesAfter = useMemo(() => {
     const out: boolean[] = new Array(messages.length).fill(false)
@@ -770,20 +816,20 @@ export function MessageList({
         const el = e.currentTarget
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
       }}
-      className={cn('min-h-0 flex-1 overflow-y-auto', compact ? 'px-4' : 'px-5', className)}
+      className={cn('min-h-0 flex-1 overflow-y-auto', compact ? 'px-4' : 'px-6', className)}
     >
-      <div className={cn('mx-auto flex w-full max-w-3xl flex-col', compact ? 'gap-4 py-3' : 'gap-6 py-6')}>
+      <div className={cn('mx-auto flex w-full flex-col', compact ? 'max-w-3xl gap-4 py-3' : 'max-w-[680px] gap-6 pt-[18px] pb-6')} style={bottomSpace ? { paddingBottom: bottomSpace } : undefined}>
         {messages.map((m, i) => (
           <Fragment key={m.id}>
             {m.role === 'user' ? (
-              <UserMessage message={m} chatId={chatId} busy={busy} changesAfter={changesAfter[i]} />
+              <UserMessage message={m} chatId={chatId} busy={busy} changesAfter={changesAfter[i]} planStart={planStarts[i]} />
             ) : (
-              <AssistantMessage chatId={chatId} message={m} isLast={i === messages.length - 1} busy={busy} onRetry={onRetry} onContinue={onContinue} />
+              <AssistantMessage chatId={chatId} message={m} isLast={i === messages.length - 1} busy={busy} onRetry={onRetry} onContinue={onContinue} planInPanel={planInPanel} />
             )}
             {compaction?.throughMessageId === m.id && <CompactionDivider compaction={compaction} />}
           </Fragment>
         ))}
-        {approval && <ApprovalCard request={approval} />}
+        {approval && !(planInComposer && approval.kind === 'plan') && <ApprovalCard request={approval} />}
         {compacting ? (
           <span className="shimmer-text inline-flex w-fit items-center gap-1.5 text-sm">
             <FoldVertical className="size-3.5" /> Compacting conversation…

@@ -55,6 +55,8 @@ export default defineConfig({
           settings: resolve('src/renderer/settings.html'),
           onboarding: resolve('src/renderer/onboarding.html'),
           chat: resolve('src/renderer/chat.html'),
+          // The tray icon's flyout (see src/main/windows/trayFlyout.ts).
+          tray: resolve('src/renderer/tray.html'),
           hud: resolve('src/renderer/hud.html'),
           dialog: resolve('src/renderer/dialog.html'),
           'plugin-view': resolve('src/renderer/plugin-view.html'),

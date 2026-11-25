@@ -74,7 +74,7 @@ export function ContextRing({
               strokeLinecap="round"
               strokeDasharray={c}
               strokeDashoffset={c * (1 - Math.max(0.02, usage.percent / 100))}
-              className={near ? 'text-amber-500' : 'text-primary'}
+              className={near ? 'text-primary' : 'text-muted-foreground'}
             />
           </svg>
         </button>

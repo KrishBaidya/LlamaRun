@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { app, BrowserWindow, nativeTheme, shell, systemPreferences } from 'electron'
 import type { AppearanceInfo } from '@shared/types'
 
-export type Page = 'overlay' | 'model-menu' | 'settings' | 'onboarding' | 'chat' | 'hud' | 'dialog' | 'plugin-view'
+export type Page = 'overlay' | 'model-menu' | 'settings' | 'onboarding' | 'chat' | 'hud' | 'dialog' | 'plugin-view' | 'tray'
 
 function preloadPath(): string {
   return join(__dirname, '../preload/index.js')
@@ -52,7 +52,7 @@ export function materialOptions(material: 'acrylic' | 'mica'): Partial<Electron.
   if (process.platform === 'win32') {
     return supportsMaterial()
       ? { backgroundMaterial: material, backgroundColor: '#00000000' }
-      : { backgroundColor: nativeTheme.shouldUseDarkColors ? '#0a0a0a' : '#fcfcfc' }
+      : { backgroundColor: nativeTheme.shouldUseDarkColors ? '#0c1114' : '#e6ecef' }
   }
   if (process.platform === 'darwin') {
     return { vibrancy: material === 'acrylic' ? 'hud' : 'sidebar', visualEffectState: 'active', transparent: true }
@@ -70,12 +70,13 @@ export function appearance(): AppearanceInfo & { dark: boolean } {
   }
 }
 
-const TITLEBAR_HEIGHT = 40
+/** The page's top bar (--titlebar-height): Windows draws its own caption buttons at its right end. */
+const TITLEBAR_HEIGHT = 46
 
 function overlayColors(): Electron.TitleBarOverlay {
   return {
     color: '#00000000',
-    symbolColor: nativeTheme.shouldUseDarkColors ? '#e5e5e5' : '#27272a',
+    symbolColor: nativeTheme.shouldUseDarkColors ? '#e3ecef' : '#1b2930',
     height: TITLEBAR_HEIGHT
   }
 }
