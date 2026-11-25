@@ -108,11 +108,26 @@ export function describeUsage(u: TokenUsage | undefined, title = 'This chat'): s
   return `${title}: ${formatCount(u.inputTokens)} tokens in${cached}, ${formatCount(u.outputTokens)} out${reasoning}, over ${u.requests} request${u.requests === 1 ? '' : 's'}.`
 }
 
+/** The account's totals per model across all its devices (GET /api/v1/usage), for /usage. */
+export interface AccountModelUsage {
+  model: string
+  in: number
+  out: number
+  cached: number
+  thinking: number
+  requests: number
+}
+
+export function describeAccount(byModel: AccountModelUsage[]): string {
+  if (!byModel.length) return ''
+  return `Cloud models on all your devices, last 30 days:\n${byModel.map((m) => `- ${m.model}: ${formatCount(m.in)} in, ${formatCount(m.out)} out, ${m.requests} requests`).join('\n')}`
+}
+
 /** The last days' totals per model, for /usage. */
 export function describeDays(days: UsageDay[]): string {
   const byModel = new Map<string, TokenUsage>()
   for (const { models } of days) for (const [model, u] of Object.entries(models)) addUsage(byModel.get(model) ?? byModel.set(model, emptyUsage()).get(model)!, u)
   if (!byModel.size) return ''
   const rows = [...byModel.entries()].sort((a, b) => b[1].inputTokens + b[1].outputTokens - (a[1].inputTokens + a[1].outputTokens))
-  return `Last 30 days by model:\n${rows.map(([m, u]) => `- ${m}: ${formatCount(u.inputTokens)} in, ${formatCount(u.outputTokens)} out, ${u.requests} requests`).join('\n')}`
+  return `On this computer, last 30 days by model:\n${rows.map(([m, u]) => `- ${m}: ${formatCount(u.inputTokens)} in, ${formatCount(u.outputTokens)} out, ${u.requests} requests`).join('\n')}`
 }

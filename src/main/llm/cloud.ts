@@ -205,6 +205,7 @@ export async function generateCloud(
       const body: Record<string, unknown> = { ...cloudBody(turns, system, structured), model: opts.model }
       // A level only: off/on are Ollama's, and the server takes levels.
       if (opts.thinking && opts.thinking !== 'off' && opts.thinking !== 'on') body.thinking = opts.thinking
+      if (opts.source) body.source = opts.source
       // Read each round: the tools can change mid-reply (leaving plan mode). Without a way to pause,
       // the last round goes without tools so the model has to answer.
       const tools = bridge ? toolSpecs(bridge.tools) : undefined

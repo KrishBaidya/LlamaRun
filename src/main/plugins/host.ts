@@ -1040,7 +1040,8 @@ class PluginHost extends EventEmitter<{
       // Headless and event-free: calling this from a hook never re-enters plugin hooks.
       'llm.generate': (p) => {
         need('llm')
-        return generate(String(p.prompt ?? ''), { model: String(p.model || settings.get('selectedModel')) })
+        // Counted against the account as this plugin's, in /usage.
+        return generate(String(p.prompt ?? ''), { model: String(p.model || settings.get('selectedModel')), source: `plugin:${record.id}`.slice(0, 80) })
       },
       // A chat turn, exactly as if the user typed it: history, MCP tools (with the "mcp"
       // permission), plugin hooks and the tool-call limit. It appears in the chat window.

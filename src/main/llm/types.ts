@@ -70,6 +70,8 @@ export function toHistory(input: GenerateInput, budget = MAX_HISTORY_CHARS): His
 
 export interface GenerateOptions {
   model: string
+  /** Cloud models: what asked, for the account's usage by source ("plugin:<id>"; typed chats are "chat"). */
+  source?: string
   signal?: AbortSignal
   onToken?: (text: string) => void
   /** A thinking model's summary of its reasoning, as it streams (shown to the user, not part of the reply). */
