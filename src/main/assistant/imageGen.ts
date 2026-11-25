@@ -1,11 +1,9 @@
-import { BASE_SERVER_URL } from '@shared/constants'
+import { request } from '../server/client'
 
 /**
  * image_generate: makes or edits an image through the Llama Run server
  * (Gemini's image model), like ChatGPT's and Codex's image generation.
  */
-
-const IMAGES_URL = `${BASE_SERVER_URL}/api/v1/images`
 
 export interface GeneratedImage {
   bytes: Buffer
@@ -16,12 +14,7 @@ export interface GeneratedImage {
 
 export async function generateImage(prompt: string, inputs: { data: string; mediaType: string }[], token: string, signal?: AbortSignal): Promise<GeneratedImage> {
   if (!token) throw new Error('Making images needs the user to sign in to Llama Run.')
-  const res = await fetch(IMAGES_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ prompt, ...(inputs.length ? { images: inputs } : {}) }),
-    signal: signal ?? AbortSignal.timeout(120_000)
-  })
+  const res = await request('/api/v1/images', { body: { prompt, ...(inputs.length ? { images: inputs } : {}) }, auth: 'required', token, signal, timeoutMs: 120_000 })
   const data = (await res.json().catch(() => ({}))) as { images?: { data: string; mediaType: string }[]; text?: string; error?: string; code?: string }
   if (!res.ok) {
     if (res.status === 404) throw new Error('Image generation is not available on this server yet.')

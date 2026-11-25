@@ -1,31 +1,19 @@
 import { EventEmitter } from 'node:events'
-import { BASE_SERVER_URL } from '@shared/constants'
+import { request, serverUrl } from '../server/client'
 import { keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
 import { JsonObjectStreamParser } from './streamParser'
 import { SupersededResults, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
 import { GenerationError, MAX_TOOL_ROUNDS, toHistory, type GenerateInput, type GenerateOptions, type ToolPause } from './types'
 
-export const GENERATE_URL = `${BASE_SERVER_URL}/api/v1/llm/generate`
-/** Servers from before /api/v1. */
-export const LEGACY_GENERATE_URL = `${BASE_SERVER_URL}/api/llm/generate`
+const GENERATE_PATH = '/api/v1/llm/generate'
+export const GENERATE_URL = serverUrl(GENERATE_PATH)
 
 /**
  * Fires when the server has counted a request against the account's usage
  * (a reply started, or the plan/quota check answered), so the account can be re-read.
  */
 export const cloudUsage = new EventEmitter<{ changed: [] }>()
-
-/** A 404 for the route itself (an older server), not a JSON error the new route chose to send. */
-async function isMissingRoute(res: Response): Promise<boolean> {
-  if (res.status !== 404) return false
-  try {
-    const body = (await res.clone().json()) as { error?: unknown; code?: unknown } | null
-    return !body || (body.error === undefined && body.code === undefined)
-  } catch {
-    return true
-  }
-}
 
 /** Turns a non-OK generate response into the error the chat shows. */
 async function responseError(res: Response): Promise<GenerationError> {
@@ -208,7 +196,6 @@ export async function generateCloud(
   }
 
   let output = ''
-  let url = GENERATE_URL
   if (resumed) await runTools(resumed.pending)
   if (opts.signal?.aborted) return output
 
@@ -227,28 +214,17 @@ export async function generateCloud(
 
     let res: Response
     try {
-      const request = (target: string): Promise<Response> =>
-        fetch(target, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opts.token}` },
-          body: JSON.stringify(bodyFor()),
-          signal: opts.signal
-        })
-      res = await request(url)
-      if (url === GENERATE_URL && (await isMissingRoute(res))) {
-        // An older server without /api/v1: use the legacy route for the rest of this reply.
-        url = LEGACY_GENERATE_URL
-        structured = structuredSupported = false
-        res = await request(url)
-      }
+      // Through the server client: a 401 refreshes the access token once and retries.
+      const send = (): Promise<Response> => request(GENERATE_PATH, { body: bodyFor(), auth: 'optional', token: opts.token, signal: opts.signal })
+      res = await send()
       if (structured && (await wantsPrompt(res))) {
         // A server from before structured messages: send prompts from now on.
         structured = structuredSupported = false
-        res = await request(url)
+        res = await send()
       }
     } catch (err) {
       if (opts.signal?.aborted) return output
-      throw new GenerationError(`Could not reach LlamaRun server: ${(err as Error).message}`)
+      throw new GenerationError((err as Error).message.startsWith('Could not reach') ? (err as Error).message : `Could not reach LlamaRun server: ${(err as Error).message}`)
     }
     if (!res.ok || !res.body) {
       const error = await responseError(res)
