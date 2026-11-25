@@ -5,6 +5,7 @@ import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js'
 import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
+import { escapeHtml } from '@shared/text'
 
 /**
  * Signing in to remote MCP servers that use OAuth (Linear, Notion, Atlassian,
@@ -15,7 +16,7 @@ import { userDataPath } from '../paths'
  */
 
 /** The loopback port the browser is sent back to. Fixed, because the server registers the redirect address. */
-export const CALLBACK_PORT = 47823
+const CALLBACK_PORT = 47823
 const REDIRECT = `http://127.0.0.1:${CALLBACK_PORT}/callback`
 /** How long a sign-in waits for the browser. */
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000
@@ -61,7 +62,6 @@ export function forgetSignIn(name: string): void {
 const waiting = new Map<string, { resolve: (code: string) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }>()
 let server: Server | null = null
 
-const escapeHtml = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
 
 function closeServer(): void {
   server?.close()

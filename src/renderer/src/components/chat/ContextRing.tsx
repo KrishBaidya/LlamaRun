@@ -3,9 +3,8 @@ import type { ContextUsage } from '@shared/types'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { api } from '@/hooks/use-llamarun'
 import { cn } from '@/lib/utils'
+import { formatTokens } from '@shared/text'
 
-export const formatTokens = (n: number): string =>
-  n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n)
 
 const SOURCE: Record<ContextUsage['source'], string> = {
   model: "the model's own size",

@@ -3,7 +3,7 @@ import { MCP_DIRECTORY_URL } from '@shared/constants'
 import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
 
-export const DIRECTORY_PAGE_SIZE = 12
+const DIRECTORY_PAGE_SIZE = 12
 /** Pages younger than this are served without asking the server again. */
 const FRESH_MS = 10 * 60_000
 /** Entries older than this are dropped from the disk cache. */

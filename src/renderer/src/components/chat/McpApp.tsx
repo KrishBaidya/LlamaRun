@@ -25,7 +25,7 @@ interface PanelState {
   show(open: { id: string; app: McpAppRef; full: boolean } | null): void
 }
 const PanelContext = createContext<PanelState>({ chatId: null, open: null, show: () => undefined })
-export const useAppPanel = (): PanelState => useContext(PanelContext)
+const useAppPanel = (): PanelState => useContext(PanelContext)
 
 export function McpAppPanelProvider({ chatId, children }: { chatId: string | null; children: ReactNode }) {
   const [open, setOpen] = useState<PanelState['open']>(null)

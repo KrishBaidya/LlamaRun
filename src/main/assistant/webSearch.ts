@@ -6,7 +6,7 @@ import { BASE_SERVER_URL } from '@shared/constants'
  * sources so the model can cite them or read a page with web_fetch.
  */
 
-export const SEARCH_URL = `${BASE_SERVER_URL}/api/v1/search`
+const SEARCH_URL = `${BASE_SERVER_URL}/api/v1/search`
 
 export interface SearchResponse {
   answer?: string

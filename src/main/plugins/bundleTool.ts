@@ -27,7 +27,7 @@ export const bundleInstallTool: McpToolInfo = {
 const text = (t: string, isError = false): McpToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) })
 
 /** The install card's list: what each part of the plugin becomes. */
-export function previewLines(p: BundlePreview): string {
+function previewLines(p: BundlePreview): string {
   const section = (title: string, items: string[]): string[] => (items.length ? [`${title} (${items.length}):`, ...items.slice(0, 40).map((i) => `  ${i}`), ...(items.length > 40 ? [`  …and ${items.length - 40} more`] : [])] : [])
   return [
     `${p.name}${p.version ? ` v${p.version}` : ''}${p.description ? `: ${p.description}` : ''}`,

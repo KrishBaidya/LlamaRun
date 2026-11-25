@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ApprovalRequest, Chat, ChatAttachment, ChatEvent, ChatMessage, ChatSetup, ChatSummary, MessagePart, QueuedMessage, ThinkingChoice, ToolPart } from '@shared/types'
+import type { ApprovalRequest, Chat, ChatAttachment, ChatEvent, ChatSetup, ChatSummary, MessagePart, QueuedMessage, ThinkingChoice, ToolPart } from '@shared/types'
 import { api } from './use-llamarun'
 
 /** Streamed text goes onto the last text part, or starts a new one after a tool call (mirrors chats/parts.ts). */
@@ -227,8 +227,4 @@ export function useChatList(): ChatSummary[] | null {
     return api.on('chats:changed', setList)
   }, [])
   return list
-}
-
-export function lastAssistant(chat: Chat | null): ChatMessage | undefined {
-  return chat ? [...chat.messages].reverse().find((m) => m.role === 'assistant') : undefined
 }

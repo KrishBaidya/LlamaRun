@@ -5,7 +5,7 @@ import { api } from '@/hooks/use-llamarun'
 import { cn } from '@/lib/utils'
 
 /** Built-in commands, plugin commands and skills, kept current as plugins start and skills change. */
-export function useSlashCommands(): SlashCommand[] {
+function useSlashCommands(): SlashCommand[] {
   const [commands, setCommands] = useState<SlashCommand[]>([])
   useEffect(() => {
     void api.commands.list().then(setCommands)
@@ -19,7 +19,7 @@ export function useSlashCommands(): SlashCommand[] {
  * them: names that start with it, then names that contain it (so "pdf" finds
  * "fill-pdf"), then ones whose description mentions it.
  */
-export function rankCommands(commands: SlashCommand[], query: string): SlashCommand[] {
+function rankCommands(commands: SlashCommand[], query: string): SlashCommand[] {
   const q = query.toLowerCase()
   if (!q) return commands
   const score = (c: SlashCommand): number => {

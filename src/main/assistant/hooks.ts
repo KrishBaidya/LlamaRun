@@ -40,7 +40,7 @@ const CLAUDE_NAMES: Record<string, string> = {
   todo_update: 'TodoWrite'
 }
 
-export const hooksPath = (): string => userDataPath('hooks.json')
+const hooksPath = (): string => userDataPath('hooks.json')
 
 export function loadHooks(): HookConfig {
   const data = readJson<{ hooks?: HookConfig }>(hooksPath(), {})

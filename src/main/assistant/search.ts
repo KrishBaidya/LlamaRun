@@ -131,7 +131,7 @@ export function listDir(dir: string, offset = 0, limit = 200): Page {
   return { lines: rows.slice(offset, offset + limit), total: rows.length, partial: false }
 }
 
-export function formatSize(bytes: number): string {
+function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`

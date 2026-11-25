@@ -41,7 +41,7 @@ const cb = (v: unknown): string | undefined =>
   v && typeof v === 'object' && '$cb' in v ? String((v as { $cb: unknown }).$cb) : undefined
 
 /** Every input's name and default in a tree. */
-export function collectDefaults(nodes: UiNode | UiNode[] | null | undefined, out: Values = {}): Values {
+function collectDefaults(nodes: UiNode | UiNode[] | null | undefined, out: Values = {}): Values {
   for (const node of Array.isArray(nodes) ? nodes : nodes ? [nodes] : []) {
     const name = node.props?.name
     if (typeof name === 'string') out[name] = node.props?.default ?? null

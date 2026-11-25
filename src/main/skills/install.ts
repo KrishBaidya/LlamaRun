@@ -47,7 +47,7 @@ export function findSkillFolders(root: string, depth = 0): string[] {
     .flatMap((e) => findSkillFolders(join(root, e.name), depth + 1))
 }
 
-export function skillIdFor(folder: string): string {
+function skillIdFor(folder: string): string {
   const { data } = parseFrontMatter(readFileSync(join(folder, 'SKILL.md'), 'utf8'))
   const name = (data.name || basename(folder)).toLowerCase()
   return name.replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'skill'

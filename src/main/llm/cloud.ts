@@ -28,7 +28,7 @@ async function isMissingRoute(res: Response): Promise<boolean> {
 }
 
 /** Turns a non-OK generate response into the error the chat shows. */
-export async function responseError(res: Response): Promise<GenerationError> {
+async function responseError(res: Response): Promise<GenerationError> {
   if (res.status === 401 || res.status === 403) {
     return new GenerationError('Not Authenticated. Try Signing In Again!!', 'NOT_AUTHENTICATED')
   }

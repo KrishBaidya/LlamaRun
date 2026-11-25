@@ -58,7 +58,7 @@ export interface PluginManifest {
   panels: Record<string, string>
 }
 
-export class ManifestError extends Error {}
+class ManifestError extends Error {}
 
 /** Compatible when majors match and the plugin's minor is not newer than ours. */
 export function checkSdkVersion(wanted: string, host = SDK_VERSION): void {

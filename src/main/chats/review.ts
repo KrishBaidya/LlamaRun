@@ -15,7 +15,7 @@ import { replyForModel } from './parts'
 /** Most characters of the task the reviewer reads. */
 const MAX_TRANSCRIPT = 12_000
 
-export const REVIEW_SYSTEM = [
+const REVIEW_SYSTEM = [
   "You review a finished task from a desktop assistant's chat and decide whether anything should be kept for later chats.",
   'Reply with JSON only, no prose: {"skill": null or {"name": string, "description": string, "body": string}, "memories": [{"text": string, "kind": "user" or "note"}]}.',
   'Propose a skill only when the task took several steps and a reusable procedure came out of it: "description" says in one line what it does and when to use it; "body" is Markdown with the steps that worked, the pitfalls that were hit, and how to check the result. Skip it when an existing skill already covers the task.',
@@ -24,7 +24,7 @@ export const REVIEW_SYSTEM = [
 ].join('\n')
 
 /** The user's request and what the reply did, tool calls included, cut to fit. */
-export function taskTranscript(chat: Chat, assistant: ChatMessage): string {
+function taskTranscript(chat: Chat, assistant: ChatMessage): string {
   const index = chat.messages.indexOf(assistant)
   const user = [...chat.messages.slice(0, index)].reverse().find((m) => m.role === 'user')
   const text = `User asked:\n${user?.skill ? `${user.content}\n${user.skill.instructions}` : (user?.content ?? '')}\n\nAssistant did:\n${replyForModel(assistant, true)}`

@@ -15,10 +15,10 @@ const PLACES: PluginButtonPlace[] = ['message', 'composer', 'sidebar']
 const MAX_PER_KIND = 20
 const ICON = /^[A-Za-z][A-Za-z0-9-]{0,47}$/
 
-export const MAX_HTML_CHARS = 2_000_000
+const MAX_HTML_CHARS = 2_000_000
 export const MAX_ATTACHMENTS = 10
 /** Per file, base64 or text. */
-export const MAX_ATTACHMENT_CHARS = 20_000_000
+const MAX_ATTACHMENT_CHARS = 20_000_000
 
 interface PluginEntries {
   renderers: Map<string, { label: string }>

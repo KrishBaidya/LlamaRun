@@ -12,6 +12,7 @@ import { PluginButtons, PluginToolCardBody, usePluginToolCard } from '@/componen
 import { AttachmentTile } from './attachments'
 import { McpAppInline } from './McpApp'
 import { modelName, useModelCatalog } from './ModelPicker'
+import { formatTokens } from '@shared/text'
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
@@ -256,7 +257,7 @@ function argHint(args: ToolPart['args']): string {
 
 /** One tool call in a reply, where it happened: name and status, with its input and result a click away. */
 /** Latest heading from a thinking block (Gemini titles each thought section with **Heading**), falling back to the first line. */
-export function thinkingTitle(text: string): string {
+function thinkingTitle(text: string): string {
   const lines = text.trim().split('\n')
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i].trim()
@@ -642,7 +643,6 @@ function ApprovalCard({ request }: { request: ApprovalRequest }) {
   )
 }
 
-const formatTokens = (n: number): string => (n >= 1000 ? `${Math.round(n / 100) / 10}k` : String(n))
 
 /** Where older messages were summarised: the model sees the summary instead of everything above. */
 function CompactionDivider({ compaction }: { compaction: ChatCompaction }) {

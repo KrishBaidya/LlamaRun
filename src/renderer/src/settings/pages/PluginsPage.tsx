@@ -29,7 +29,7 @@ import { errorMessage } from '@/lib/utils'
 import { EmptyState, Page, PageHeader } from '../components'
 import { PermissionConsentDialog, type ConsentRequest } from '../PermissionConsentDialog'
 
-export function RuntimeBadge({ status }: { status: PluginRuntimeStatus | null }) {
+function RuntimeBadge({ status }: { status: PluginRuntimeStatus | null }) {
   if (!status) return null
   if (status.state === 'running') {
     return <Badge variant="success">Python {status.pythonVersion ?? ''}</Badge>
@@ -78,7 +78,7 @@ export function StateBadge({ plugin }: { plugin: PluginInfo }) {
 }
 
 /** Install flow: pick → review permissions → install. Shared with the details page. */
-export function useInstaller(onInstalled?: (list: PluginInfo[]) => void) {
+function useInstaller(onInstalled?: (list: PluginInfo[]) => void) {
   const [inspection, setInspection] = useState<PluginInspection | null>(null)
   const [busy, setBusy] = useState(false)
 

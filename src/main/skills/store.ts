@@ -20,7 +20,7 @@ export { parseFrontMatter } from './frontMatter'
 export const skillsDir = (): string => process.env.LLAMARUN_SKILLS_DIR || join(homedir(), '.agents', 'skills')
 
 /** Every folder skills are read from, first match wins when two share a name. */
-export function skillRoots(): { dir: string; location: SkillLocation }[] {
+function skillRoots(): { dir: string; location: SkillLocation }[] {
   return [
     { dir: skillsDir(), location: 'shared' },
     // Claude Code's personal skills, so what you set up there works here too.

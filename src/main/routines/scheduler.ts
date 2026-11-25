@@ -69,7 +69,7 @@ export async function runRoutine(routine: Routine): Promise<void> {
 }
 
 /** Runs every routine that is due (one run at a time per routine). */
-export function tick(now = Date.now()): void {
+function tick(now = Date.now()): void {
   for (const r of routineStore.list()) {
     if (!r.paused && r.next !== null && r.next <= now) void runRoutine(r)
   }
@@ -83,9 +83,4 @@ export function startRoutines(): void {
   routineStore.on('changed', (list) => {
     if (list.some((r) => !r.paused && r.next !== null && r.next <= Date.now() && !running.has(r.id))) tick()
   })
-}
-
-export function stopRoutines(): void {
-  if (timer) clearInterval(timer)
-  timer = null
 }

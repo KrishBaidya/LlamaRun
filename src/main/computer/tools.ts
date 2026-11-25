@@ -388,13 +388,13 @@ export function appLabel(app: string, title: string): string {
  */
 const COMMAND_HOSTS = new Set(['cmd', 'powershell', 'pwsh', 'wt', 'windowsterminal', 'wscript', 'cscript', 'mshta', 'rundll32', 'regsvr32', 'regedit', 'bash', 'wsl', 'sh', 'python', 'pythonw', 'node', 'conhost'])
 
-export function isCommandHost(app: string): boolean {
+function isCommandHost(app: string): boolean {
   const key = appKey(app).replace(/\s+/g, '')
   return COMMAND_HOSTS.has(key) || /\b(command prompt|terminal|powershell)\b/i.test(app)
 }
 
 /** Only web pages open by URL: a file path or another scheme would run whatever Windows associates with it. */
-export function isWebUrl(url: string): boolean {
+function isWebUrl(url: string): boolean {
   try {
     const parsed = new URL(url)
     return parsed.protocol === 'http:' || parsed.protocol === 'https:'
@@ -556,7 +556,7 @@ const BROWSERS: [RegExp, string, string][] = [
   [/chrome|chromium/i, 'Google Chrome', 'chrome']
 ]
 
-export function browserName(app: string): string {
+function browserName(app: string): string {
   return BROWSERS.find(([re]) => re.test(app))?.[1] ?? app
 }
 

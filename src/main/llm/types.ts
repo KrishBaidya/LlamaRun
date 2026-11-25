@@ -50,7 +50,7 @@ export type GenerateInput = string | HistoryMessage[]
  * model's context window and compact before it fills (see chats/compact.ts),
  * so for them this cut is only a last safety net.
  */
-export const MAX_HISTORY_CHARS = 60_000
+const MAX_HISTORY_CHARS = 60_000
 
 export function toHistory(input: GenerateInput, budget = MAX_HISTORY_CHARS): HistoryMessage[] {
   if (typeof input === 'string') return [{ role: 'user', content: input }]

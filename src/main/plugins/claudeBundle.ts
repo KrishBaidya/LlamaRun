@@ -37,7 +37,7 @@ const staged = new Map<string, Staged>()
 const safeName = (name: string): string => name.toLowerCase().replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'plugin'
 
 /** The plugin's root: where .claude-plugin/plugin.json is (the folder itself, or one level down). */
-export function findBundleRoot(base: string): string | null {
+function findBundleRoot(base: string): string | null {
   const looks = (d: string): boolean =>
     existsSync(join(d, '.claude-plugin', 'plugin.json')) || ['commands', 'agents', 'hooks', '.mcp.json'].some((p) => existsSync(join(d, p)))
   if (looks(base)) return base
@@ -48,14 +48,14 @@ export function findBundleRoot(base: string): string | null {
 const mdFiles = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir).filter((f) => extname(f).toLowerCase() === '.md') : [])
 
 /** Replaces ${CLAUDE_PLUGIN_ROOT} (Claude Code's variable for the plugin folder) with where the plugin will live. */
-export const withRoot = (text: string, root: string): string => text.replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, root.replace(/\\/g, '/'))
+const withRoot = (text: string, root: string): string => text.replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, root.replace(/\\/g, '/'))
 
 /**
  * The plugin's command or agent files: the ones its plugin.json lists, when it
  * lists them (other files in the folder are shared parts, like _conventions.md),
  * else every .md in the folder.
  */
-export function listedFiles(dir: string, kind: 'commands' | 'agents'): string[] {
+function listedFiles(dir: string, kind: 'commands' | 'agents'): string[] {
   const manifest = readJson<Record<string, unknown>>(join(dir, '.claude-plugin', 'plugin.json'), {})
   const listed = manifest[kind]
   if (Array.isArray(listed) && listed.every((x) => typeof x === 'string')) {
@@ -78,7 +78,7 @@ function existingServer(config: McpServerConfig): McpServerConfig | undefined {
 }
 
 /** What a plugin folder holds, as the install card shows it. `root` is where it will be installed. */
-export function describeBundle(dir: string, root: string): BundlePreview {
+function describeBundle(dir: string, root: string): BundlePreview {
   const manifest = readJson<{ name?: string; description?: string; version?: string }>(join(dir, '.claude-plugin', 'plugin.json'), {})
   const name = manifest.name?.trim() || basename(dir)
   const skills = existsSync(join(dir, 'skills')) ? findSkillFolders(join(dir, 'skills')).map((f) => basename(f)) : []

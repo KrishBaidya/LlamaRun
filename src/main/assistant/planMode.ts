@@ -15,7 +15,7 @@ export const READ_ONLY_TOOLS = [
 ]
 
 /** What a chat in plan mode may still do: read, look up, plan out loud, ask, and hand read-only tasks to helpers. */
-export const PLAN_TOOLS = new Set([...READ_ONLY_TOOLS, 'ask_user', 'agent_run'])
+const PLAN_TOOLS = new Set([...READ_ONLY_TOOLS, 'ask_user', 'agent_run'])
 
 /** The tools a turn keeps: in plan mode only PLAN_TOOLS. Enforced on the tools offered and again on every call. */
 export function allowedTools<T extends { name: string }>(tools: T[], options: { plan?: boolean }): T[] {

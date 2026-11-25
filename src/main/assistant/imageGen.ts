@@ -5,7 +5,7 @@ import { BASE_SERVER_URL } from '@shared/constants'
  * (Gemini's image model), like ChatGPT's and Codex's image generation.
  */
 
-export const IMAGES_URL = `${BASE_SERVER_URL}/api/v1/images`
+const IMAGES_URL = `${BASE_SERVER_URL}/api/v1/images`
 
 export interface GeneratedImage {
   bytes: Buffer

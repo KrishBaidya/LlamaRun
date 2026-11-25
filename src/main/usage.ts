@@ -18,9 +18,9 @@ interface UsageFile {
   days: Record<string, Record<string, TokenUsage>>
 }
 
-export const emptyUsage = (): TokenUsage => ({ inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, requests: 0 })
+const emptyUsage = (): TokenUsage => ({ inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, requests: 0 })
 
-export function addUsage(into: TokenUsage, u: Partial<TokenUsage>): TokenUsage {
+function addUsage(into: TokenUsage, u: Partial<TokenUsage>): TokenUsage {
   into.inputTokens += u.inputTokens ?? 0
   into.outputTokens += u.outputTokens ?? 0
   into.cachedInputTokens += u.cachedInputTokens ?? 0
@@ -98,7 +98,7 @@ class UsageStore extends EventEmitter<{ changed: [] }> {
 
 export const usageStore = new UsageStore()
 
-export const formatCount = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
+const formatCount = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
 
 /** One chat's totals as /usage shows them. */
 export function describeUsage(u: TokenUsage | undefined, title = 'This chat'): string {

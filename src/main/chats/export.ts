@@ -1,6 +1,7 @@
 import { micromark } from 'micromark'
 import { gfm, gfmHtml } from 'micromark-extension-gfm'
 import type { Chat, ChatMessage, MessagePart } from '@shared/types'
+import { escapeHtml } from '@shared/text'
 
 /**
  * A chat as a file to keep or share, like OpenCode's share and Claude Code's
@@ -43,10 +44,9 @@ export function chatToMarkdown(chat: Chat): string {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
 }
 
-const escapeHtml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 /** Markdown as HTML; raw HTML in a message is shown as text, never run. */
-export const markdownHtml = (text: string): string => micromark(text, { extensions: [gfm()], htmlExtensions: [gfmHtml()] })
+const markdownHtml = (text: string): string => micromark(text, { extensions: [gfm()], htmlExtensions: [gfmHtml()] })
 
 const STYLE = `
 :root { color-scheme: light dark; --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --card: #f5f5f7; --line: #e3e3e8; --accent: #6b4de6; }

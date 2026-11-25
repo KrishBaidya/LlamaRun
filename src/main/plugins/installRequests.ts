@@ -37,7 +37,7 @@ function quote(arg: string): string {
 // ------------------------------------------------------------------- directory
 
 /** A directory entry for a plugin: the run config resolved, and whether it's already set up. */
-export function directoryEntry(server: McpDirectoryServer): Record<string, unknown> {
+function directoryEntry(server: McpDirectoryServer): Record<string, unknown> {
   const config = configFromDirectoryEntry(server.name, server.serverConfig)
   const installed = new Set(loadMcpConfig().map((s) => s.name.toLowerCase()))
   return {

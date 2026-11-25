@@ -145,7 +145,7 @@ export function menuCommands(commands: SlashCommand[], descriptionMax = 60): Bot
 type SkillEntry = { key: string; pack: SlashCommand[]; skill?: undefined } | { key: string; pack?: undefined; skill: SlashCommand }
 
 /** Skills as the menu lists them: packs sharing the part before the first dash (two or more), and lone skills. */
-export function skillMenu(commands: SlashCommand[]): SkillEntry[] {
+function skillMenu(commands: SlashCommand[]): SkillEntry[] {
   const skills = commands.filter((c) => c.kind === 'skill')
   const prefix = (name: string): string => menuName(name.includes('-') ? name.slice(0, name.indexOf('-')) : name)
   const counts = new Map<string, number>()

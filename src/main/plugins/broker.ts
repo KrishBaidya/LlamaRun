@@ -16,7 +16,7 @@ export interface BrokerPeer {
   subscriptions: string[]
 }
 
-export class BrokerError extends Error {}
+class BrokerError extends Error {}
 
 const SERVICE_TIMEOUT_MS = 60_000
 

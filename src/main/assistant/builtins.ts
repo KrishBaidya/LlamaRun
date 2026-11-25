@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, delimiter, dirname, extname, join, resolve } from 'node:path'
 import { nativeImage, type NativeImage } from 'electron'
 import type { CommandRule, McpToolInfo, MemoryKind } from '@shared/types'
 import { analytics } from '../analytics'
@@ -17,7 +17,7 @@ import { webSearch } from './webSearch'
 import { generateImage } from './imageGen'
 import type { McpToolResult } from '../mcp/manager'
 import { kindOf, MEMORY_BUDGET, memoryStore } from '../memory/store'
-import { pythonExecutable, userDataPath } from '../paths'
+import { isInside as inside, pythonExecutable, userDataPath } from '../paths'
 import { settings } from '../settings'
 import { cut, skillsDir, skillStore, skillWorkspace } from '../skills/store'
 import { approvals, askApproval } from './approval'
@@ -419,11 +419,6 @@ const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'imag
 /** Folders the user let the model read or write in, per chat ("Allow this folder"). */
 const allowedFolders = new Map<string, Set<string>>()
 
-const inside = (path: string, folder: string): boolean => {
-  const rel = relative(folder, path)
-  return !rel.startsWith('..') && !isAbsolute(rel)
-}
-
 /**
  * Files in the skill workspace (where scripts and their output go) and, for
  * reading, the chat's attachments are the model's own; anything else is the
@@ -755,7 +750,7 @@ export interface ToolContext {
 }
 
 /** Where relative paths and commands start: the chat's project folder, else the skill workspace. */
-export const baseOf = (context: ToolContext): string => context.project ?? skillWorkspace()
+const baseOf = (context: ToolContext): string => context.project ?? skillWorkspace()
 
 export async function callBuiltinTool(name: string, args: Record<string, unknown>, context: ToolContext = {}): Promise<McpToolResult> {
   // The tool's fixed name only (memory_save, skill_load, web_fetch...), never its arguments.

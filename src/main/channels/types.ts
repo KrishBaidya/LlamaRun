@@ -1,4 +1,5 @@
 import type { ApprovalAnswer, ApprovalRequest } from '@shared/types'
+import { escapeHtmlText as escapeHtml } from '@shared/text'
 
 /**
  * A messaging app Llama Run can be reached through, like Hermes' and
@@ -123,7 +124,6 @@ export function approvalText(request: ApprovalRequest): string {
   return `🔐 ${request.title}\n\n${request.command}${request.detail ? `\n\n${request.detail}` : ''}`
 }
 
-const escapeHtml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 /**
  * The model's Markdown as Telegram's HTML subset: code blocks, inline code,

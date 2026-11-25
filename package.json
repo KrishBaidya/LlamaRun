@@ -49,6 +49,8 @@
     "lucide-react": "^1.48.0",
     "mammoth": "^1.13.0",
     "mermaid": "^12.2.0",
+    "micromark": "^4.0.2",
+    "micromark-extension-gfm": "^3.0.0",
     "ollama": "^0.6.3",
     "posthog-node": "^5.59.0",
     "radix-ui": "^1.6.7",

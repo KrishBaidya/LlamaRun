@@ -57,7 +57,7 @@ export function setTitle(title: string): void {
   void bridge().setTitle(title)
 }
 
-/** Which plugin and panel this is. */
+/** Which plugin and panel this is (part of the panel SDK, see sdk/ts). */
 export function usePanel(): PanelInfo {
   return useContext(PanelContext)
 }

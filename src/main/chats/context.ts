@@ -10,7 +10,7 @@ export const OLLAMA_DEFAULT_MAX_CONTEXT = 32_768
 const IMAGE_TOKENS = 1000
 
 /** About four characters per token across English text and code. */
-export const estimateTextTokens = (text: string): number => Math.ceil(text.length / 4)
+const estimateTextTokens = (text: string): number => Math.ceil(text.length / 4)
 
 /** Where the next request's tokens go. */
 export function estimateParts(history: HistoryMessage[], system?: string, tools: McpToolInfo[] = []): ContextBreakdown {
@@ -55,7 +55,7 @@ export function contextWindowFor(
   return { model: modelId, tokens: FALLBACK_CONTEXT_TOKENS, source: 'fallback', compactAtPercent }
 }
 
-export function clampPercent(value: number): number {
+function clampPercent(value: number): number {
   return Math.min(95, Math.max(50, Math.round(value)))
 }
 

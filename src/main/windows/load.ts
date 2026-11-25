@@ -5,7 +5,7 @@ import type { AppearanceInfo } from '@shared/types'
 
 export type Page = 'overlay' | 'model-menu' | 'settings' | 'onboarding' | 'chat' | 'hud' | 'dialog' | 'plugin-view'
 
-export function preloadPath(): string {
+function preloadPath(): string {
   return join(__dirname, '../preload/index.js')
 }
 
@@ -42,7 +42,7 @@ export const baseWebPreferences = (): Electron.WebPreferences => ({
 })
 
 /** Mica/Acrylic via backgroundMaterial need Windows 11 22H2 (build 22621) or newer. */
-export function supportsMaterial(): boolean {
+function supportsMaterial(): boolean {
   if (process.platform !== 'win32') return false
   const build = Number(release().split('.')[2] ?? 0)
   return build >= 22621
@@ -70,7 +70,7 @@ export function appearance(): AppearanceInfo & { dark: boolean } {
   }
 }
 
-export const TITLEBAR_HEIGHT = 40
+const TITLEBAR_HEIGHT = 40
 
 function overlayColors(): Electron.TitleBarOverlay {
   return {

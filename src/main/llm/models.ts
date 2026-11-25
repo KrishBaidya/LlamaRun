@@ -23,7 +23,7 @@ const CAPABILITIES: readonly ModelCapability[] = ['tools', 'vision', 'thinking',
 const TIERS: readonly ModelTier[] = ['free', 'pro']
 const STATUSES: readonly ModelStatus[] = ['stable', 'preview', 'dev']
 
-export const FETCH_TIMEOUT_MS = 8_000
+const FETCH_TIMEOUT_MS = 8_000
 /** A cached catalog younger than this is used without asking the server. */
 export const FRESH_MS = 10 * 60_000
 /** After a failed fetch, wait this long before trying again so pickers don't stall. */
@@ -205,7 +205,7 @@ function fallback(): LoadedCatalog {
   return { version: SNAPSHOT.version, groups: visibleGroups(SNAPSHOT), source: 'snapshot' }
 }
 
-export function catalogUrl(): string {
+function catalogUrl(): string {
   return `${BASE_SERVER_URL}/api/v1/models${app.isPackaged ? '' : '?includeDev=1'}`
 }
 

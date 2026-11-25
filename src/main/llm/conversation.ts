@@ -21,7 +21,7 @@ export interface TurnToolCall {
 }
 
 /** Most screenshots kept in a conversation: older ones are dropped, the newest is what the model needs. */
-export const MAX_TURN_IMAGES = 1
+const MAX_TURN_IMAGES = 1
 
 /**
  * The tool result as a turn. Images go along only for models that can see

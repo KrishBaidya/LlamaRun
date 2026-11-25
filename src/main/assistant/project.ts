@@ -10,7 +10,7 @@ import { basename, join } from 'node:path'
  */
 
 /** Instruction files a project folder may have, in the order they're looked for. */
-export const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md']
+const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md']
 /** Most characters of instructions the prompt carries. */
 const MAX_INSTRUCTIONS = 20_000
 

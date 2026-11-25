@@ -5,8 +5,8 @@ import type { ChatAttachment } from '@shared/types'
 import { userDataPath } from '../paths'
 
 /** Text kept per document; it shares the context window with the rest of the chat. */
-export const MAX_DOCUMENT_CHARS = 40_000
-export const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024
+const MAX_DOCUMENT_CHARS = 40_000
+const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024
 
 const TEXT_EXTENSIONS = new Set(
   (
@@ -15,7 +15,7 @@ const TEXT_EXTENSIONS = new Set(
   ).split(' ')
 )
 
-export function isTextFile(name: string, mimeType: string): boolean {
+function isTextFile(name: string, mimeType: string): boolean {
   return (
     mimeType.startsWith('text/') ||
     /json|xml|javascript|yaml|csv/.test(mimeType) ||

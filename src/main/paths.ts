@@ -1,6 +1,12 @@
 import { app } from 'electron'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
+
+/** True when `path` is `folder` or anywhere under it. */
+export function isInside(path: string, folder: string): boolean {
+  const rel = relative(folder, path)
+  return !rel.startsWith('..') && !isAbsolute(rel)
+}
 
 /** Directory holding bundled, non-asar resources (python/, sdk/, icons). */
 export function resourcesDir(): string {
@@ -15,7 +21,7 @@ export function sdkDir(): string {
   return app.isPackaged ? join(process.resourcesPath, 'sdk') : join(app.getAppPath(), 'sdk', 'python')
 }
 
-export function pythonPlatformDir(): string {
+function pythonPlatformDir(): string {
   const os = ({ win32: 'win', darwin: 'mac' } as Record<string, string>)[process.platform] ?? process.platform
   return `${os}-${process.arch}`
 }

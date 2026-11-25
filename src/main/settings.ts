@@ -4,7 +4,7 @@ import { DEFAULT_HOTKEY } from '@shared/constants'
 import { readJson, writeJson } from './jsonFile'
 import { userDataPath } from './paths'
 
-export const DEFAULT_SETTINGS: Settings = {
+const DEFAULT_SETTINGS: Settings = {
   isFirstRun: true,
   selectedModel: '',
   appOpacity: 15,
