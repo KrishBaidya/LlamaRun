@@ -1,7 +1,7 @@
 import { memo, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import rehypeHighlight from 'rehype-highlight'
+import { rehypeCode } from './highlight'
 import { cn } from '@/lib/utils'
 import { MermaidDiagram, SvgImage } from './Diagram'
 import { HtmlPreview, ZoomableImage } from './HtmlPreview'
@@ -61,7 +61,7 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
     <div className={cn('markdown', className)} data-selectable>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true }]]}
+        rehypePlugins={[rehypeCode]}
         components={components}
         // data: images are allowed so plugins and models can show pictures inline.
         urlTransform={(url) => (/^(https?:|mailto:|data:image\/)/i.test(url) || !/^[a-z][a-z0-9+.-]*:/i.test(url) ? url : '')}

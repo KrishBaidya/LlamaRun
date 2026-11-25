@@ -39,7 +39,16 @@ export default defineConfig({
     },
     plugins: [react(), tailwindcss()],
     build: {
+      // electron-vite leaves output unminified unless asked.
+      minify: true,
       rollupOptions: {
+        output: {
+          // React is in every window: one chunk, instead of folded into whichever page loads first.
+          manualChunks(id) {
+            if (/node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'react'
+            return undefined
+          }
+        },
         input: {
           overlay: resolve('src/renderer/overlay.html'),
           'model-menu': resolve('src/renderer/model-menu.html'),

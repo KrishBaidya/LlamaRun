@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useRef, useState } from 'react'
 import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FoldVertical, Loader2, MessageCircleQuestion, Mic, Pencil, Play, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
 import type { ApprovalAnswer, ApprovalRequest, ChatCompaction, ChatMessage, ToolPart } from '@shared/types'
-import { Markdown } from '@/components/markdown'
+import { Markdown } from '@/components/LazyMarkdown'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Textarea } from '@/components/ui/textarea'

@@ -11,19 +11,7 @@ import { usePluginSurfaces } from '@/hooks/use-plugin-surfaces'
 import { Icon as PluginIcon } from '@/plugin-kit/icons'
 import { cn } from '@/lib/utils'
 import { TitleBar } from '@/components/TitleBar'
-import { ChannelsPage } from './pages/ChannelsPage'
-import { ComputerPage } from './pages/ComputerPage'
-import { HooksPage } from './pages/HooksPage'
 import { HomePage } from './pages/HomePage'
-import { PluginDetailsPage } from './pages/PluginDetailsPage'
-import { PluginPage } from './pages/PluginPage'
-import { PluginsPage } from './pages/PluginsPage'
-import { McpPage } from './pages/McpPage'
-import { ModelsPage } from './pages/ModelsPage'
-import { McpServerDetailsPage } from './pages/McpServerDetailsPage'
-import { MemoryPage } from './pages/MemoryPage'
-import { RoutinesPage } from './pages/RoutinesPage'
-import { SkillsPage } from './pages/SkillsPage'
 import { toast } from 'sonner'
 
 const NAV_LINK =
@@ -126,20 +114,12 @@ function Layout() {
                 key={to}
                 to={to}
                 end={end}
-                className={({ isActive }) =>
-                  cn(
-                    'flex h-8 items-center gap-2.5 rounded-control px-2.5 text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-row-hover [&>svg]:text-sidebar-muted-foreground',
-                    isActive && 'bg-sidebar-row-selected font-medium shadow-xs'
-                  )
-                }
+                className={({ isActive }) => cn(NAV_LINK, isActive && 'bg-sidebar-row-selected font-medium shadow-xs')}
               >
                 <Icon className="size-4" /> {label}
               </NavLink>
             ))}
-            <button
-              onClick={() => void api.app.openChat()}
-              className="flex h-8 items-center gap-2.5 rounded-control px-2.5 text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-row-hover [&>svg]:text-sidebar-muted-foreground"
-            >
+            <button onClick={() => void api.app.openChat()} className={NAV_LINK}>
               <MessagesSquare className="size-4" /> Chats
             </button>
             <PluginPagesNav />
@@ -166,18 +146,19 @@ const router = createHashRouter([
     element: <Layout />,
     children: [
       { index: true, element: <HomePage /> },
-      { path: 'models', element: <ModelsPage /> },
-      { path: 'memory', element: <MemoryPage /> },
-      { path: 'skills', element: <SkillsPage /> },
-      { path: 'routines', element: <RoutinesPage /> },
-      { path: 'hooks', element: <HooksPage /> },
-      { path: 'channels', element: <ChannelsPage /> },
-      { path: 'computer', element: <ComputerPage /> },
-      { path: 'plugins', element: <PluginsPage /> },
-      { path: 'plugins/:id', element: <PluginDetailsPage /> },
-      { path: 'plugin-page/:plugin/:page', element: <PluginPage /> },
-      { path: 'mcp', element: <McpPage /> },
-      { path: 'mcp/server/:id', element: <McpServerDetailsPage /> }
+      // Other pages load when first opened.
+      { path: 'models', lazy: async () => ({ Component: (await import('./pages/ModelsPage')).ModelsPage }) },
+      { path: 'memory', lazy: async () => ({ Component: (await import('./pages/MemoryPage')).MemoryPage }) },
+      { path: 'skills', lazy: async () => ({ Component: (await import('./pages/SkillsPage')).SkillsPage }) },
+      { path: 'routines', lazy: async () => ({ Component: (await import('./pages/RoutinesPage')).RoutinesPage }) },
+      { path: 'hooks', lazy: async () => ({ Component: (await import('./pages/HooksPage')).HooksPage }) },
+      { path: 'channels', lazy: async () => ({ Component: (await import('./pages/ChannelsPage')).ChannelsPage }) },
+      { path: 'computer', lazy: async () => ({ Component: (await import('./pages/ComputerPage')).ComputerPage }) },
+      { path: 'plugins', lazy: async () => ({ Component: (await import('./pages/PluginsPage')).PluginsPage }) },
+      { path: 'plugins/:id', lazy: async () => ({ Component: (await import('./pages/PluginDetailsPage')).PluginDetailsPage }) },
+      { path: 'plugin-page/:plugin/:page', lazy: async () => ({ Component: (await import('./pages/PluginPage')).PluginPage }) },
+      { path: 'mcp', lazy: async () => ({ Component: (await import('./pages/McpPage')).McpPage }) },
+      { path: 'mcp/server/:id', lazy: async () => ({ Component: (await import('./pages/McpServerDetailsPage')).McpServerDetailsPage }) }
     ]
   }
 ])

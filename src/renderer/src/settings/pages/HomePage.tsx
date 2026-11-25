@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { Boxes, ExternalLink, LogIn, RotateCcw, Save, Sparkles } from 'lucide-react'
+import { Boxes, ExternalLink, Heart, LogIn, RotateCcw, Save, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Settings, UserProfile } from '@shared/types'
 import { findModel, useModelCatalog } from '@/components/chat/ModelPicker'
@@ -16,7 +16,6 @@ import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { api, useProfile, useSettings } from '@/hooks/use-llamarun'
 import { cn, errorMessage } from '@/lib/utils'
-import heart from '@/assets/heart.gif'
 import { Page, PageHeader, SettingRow } from '../components'
 import { HotkeyRecorder, prettyAccelerator } from '../HotkeyRecorder'
 
@@ -399,7 +398,7 @@ export function HomePage() {
       </Card>
 
       <footer className="flex items-center justify-center gap-1.5 pt-2 text-sm text-muted-foreground">
-        Made with <img src={heart} alt="love" className="size-5" /> by
+        Made with <Heart aria-label="love" className="size-4 animate-pulse fill-red-500 text-red-500" /> by
         <button className="text-primary hover:underline" onClick={() => void api.app.openExternal('https://github.com/krishbaidya')}>
           Krish Baidya
         </button>
