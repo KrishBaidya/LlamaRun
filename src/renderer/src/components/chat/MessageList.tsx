@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FoldVertical, Loader2, MessageCircleQuestion, Mic, Pencil, Play, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
+import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Copy, FoldVertical, Loader2, MessageCircleQuestion, Mic, Pencil, Play, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
 import type { ApprovalAnswer, ApprovalRequest, ChatCompaction, ChatMessage, ToolPart } from '@shared/types'
 import { Markdown } from '@/components/LazyMarkdown'
 import { Button } from '@/components/ui/button'
@@ -609,9 +609,50 @@ function QuestionCard({ request }: { request: ApprovalRequest }) {
   )
 }
 
+/** The model's plan (exit_plan): start on it, or keep planning with what should change. */
+function PlanCard({ request }: { request: ApprovalRequest }) {
+  const [changes, setChanges] = useState('')
+  return (
+    <div className="flex flex-col gap-2.5 rounded-xl border border-primary/40 bg-primary/5 px-3.5 py-3 text-sm">
+      <div className="flex items-center gap-2 font-medium">
+        <ClipboardList className="size-4 text-primary" /> {request.title}
+      </div>
+      <div className="max-h-[50vh] overflow-y-auto rounded-lg bg-background/80 px-3 py-2">
+        <Markdown text={request.detail} />
+      </div>
+      <form
+        className="flex flex-col gap-1.5"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (changes.trim()) void api.chats.answerQuestion(request.id, changes.trim())
+        }}
+      >
+        <input
+          className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm"
+          placeholder="What should change? (Enter to keep planning)"
+          value={changes}
+          onChange={(e) => setChanges(e.target.value)}
+        />
+        <div className="flex flex-wrap gap-1.5">
+          <Button size="sm" type="button" onClick={() => void api.chats.answerApproval(request.id, 'once')}>
+            Approve and start
+          </Button>
+          <Button size="sm" variant="outline" type="submit" disabled={!changes.trim()}>
+            Keep planning
+          </Button>
+          <Button size="sm" variant="ghost" type="button" onClick={() => void api.chats.answerApproval(request.id, 'deny')}>
+            Dismiss
+          </Button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
 function ApprovalCard({ request }: { request: ApprovalRequest }) {
   const answer = (a: ApprovalAnswer): void => void api.chats.answerApproval(request.id, a)
   if (request.kind === 'question') return <QuestionCard request={request} />
+  if (request.kind === 'plan') return <PlanCard request={request} />
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-primary/40 bg-primary/5 px-3.5 py-3 text-sm">
       <div className="flex items-center gap-2 font-medium">

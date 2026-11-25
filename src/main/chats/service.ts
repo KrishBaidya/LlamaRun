@@ -44,6 +44,7 @@ import { COMPACT_SYSTEM, compactionRequest, splitForCompaction, SUMMARY_INTRO, t
 import { contextWindowFor, estimateParts, estimateTokens, usageOf } from './context'
 import { appendText, appendThinking, finishTool, recallLimits, replaceText, replyForModel, textOf, toolPart } from './parts'
 import { chatStore, titleFrom } from './store'
+import { EXIT_PLAN, exitPlanTool, runExitPlan } from '../assistant/exitPlan'
 
 const FLUSH_MS = 16
 
@@ -95,7 +96,8 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
   { name: 'new', description: 'Start a new chat', kind: 'builtin', plugin: 'Llama Run' },
   { name: 'learn', description: 'Save what worked in this chat as a skill', kind: 'builtin', plugin: 'Llama Run', args: '[what to focus on]' },
   { name: 'usage', description: 'Tokens this chat has used, and the last 30 days by model', kind: 'builtin', plugin: 'Llama Run' },
-  { name: 'export', description: 'Save this chat as Markdown or a web page', kind: 'builtin', plugin: 'Llama Run' }
+  { name: 'export', description: 'Save this chat as Markdown or a web page', kind: 'builtin', plugin: 'Llama Run' },
+  { name: 'plan', description: 'Plan before changing anything: only reading tools until you approve a plan', kind: 'builtin', plugin: 'Llama Run', args: '[what to plan]' }
 ]
 
 /** What /learn asks the model (Hermes' /learn): turn this chat's working procedure into a skill. */
@@ -145,7 +147,9 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
     // Tools the MCP Apps open in this chat offer (the user's own messages only).
     ...(options.shell ? appTools.toolsFor(options.chatId) : []),
     // Installing Claude Code plugins into Llama Run itself, with an approval card.
-    ...(options.shell && !options.routine ? [bundleInstallTool] : [])
+    ...(options.shell && !options.routine ? [bundleInstallTool] : []),
+    // Asks to leave plan mode with a plan card; offered only while plan mode is on.
+    ...(options.chatId && !options.routine ? [exitPlanTool] : [])
   ]
   const ownNames = new Set(own.map((t) => t.name))
   mcp.ensureStarted()
@@ -153,9 +157,11 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
   const pluginTools = pluginHost.modelTools(new Set([...own, ...mcpTools].map((t) => t.name)))
   if (!own.length && !mcpTools.length && !pluginTools.length) return undefined
   const fromPlugins = new Set(pluginTools.map((t) => t.name))
-  const tools = allowedTools([...own, ...mcpTools, ...pluginTools], options)
-  if (!tools.length) return undefined
-  const offered = new Set(tools.map((t) => t.name))
+  const all = [...own, ...mcpTools, ...pluginTools]
+  // Plan mode is read on every call and every model round: approving a plan turns it off mid-reply.
+  const planNow = (): boolean => (options.chatId ? Boolean(chatStore.get(options.chatId)?.plan) : Boolean(options.plan))
+  const current = (): typeof all => allowedTools(all, { plan: planNow() })
+  if (!current().length) return undefined
   // Tool-call hooks (the user's hooks.json and plugins') wrap every call, including those from scripts and sub-agents.
   const watched = Boolean(options.chatId) && pluginHost.hasToolHooks()
   const hooked: ToolBridge['call'] = async (name, args) => {
@@ -168,8 +174,10 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
     return notes.length ? { ...result, content: [...result.content, { type: 'text', text: `\n[hook] ${notes.join('\n')}` }] } : result
   }
   const call: ToolBridge['call'] = (name, args) =>
-    !offered.has(name)
-      ? Promise.resolve({ content: [{ type: 'text', text: `${name} is not available in this chat${options.plan ? ' while plan mode is on' : ''}.` }], isError: true })
+    !current().some((t) => t.name === name)
+      ? Promise.resolve({ content: [{ type: 'text', text: `${name} is not available in this chat${planNow() ? ' while plan mode is on' : ''}.` }], isError: true })
+      : name === EXIT_PLAN && options.chatId
+      ? runExitPlan(args, options.chatId, () => chatService.setPlan(options.chatId!, false), options.signal)
       : isBuiltinTool(name)
       ? callBuiltinTool(name, args, { chatId: options.chatId, messageId: options.messageId, project: options.project, signal: options.signal })
       : options.computer && isComputerTool(name)
@@ -177,23 +185,25 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
         : fromPlugins.has(name)
           ? pluginHost.callModelTool(name, args)
           : name === RUN_CODE
-            ? runCode(args, { tools: tools.filter((t) => t.name !== RUN_CODE), call: hooked }, { chatId: options.chatId, project: options.project })
+            ? runCode(args, { tools: current().filter((t) => t.name !== RUN_CODE), call: hooked }, { chatId: options.chatId, project: options.project })
             : name === BUNDLE_INSTALL
               ? runBundleInstall(args, options.chatId, { addMcpServer: (s) => mcp.saveServer(s), removeMcpServer: (n) => mcp.remove(n) }, options.signal)
               : options.chatId && appTools.has(options.chatId, name)
               ? appTools.call(options.chatId, name, args, options.signal)
               : name === AGENT_RUN && options.model
               ? runSubagent(args, {
-                  bridge: { tools: tools.filter((t) => t.name !== AGENT_RUN), call: hooked, sequential: (n) => isComputerTool(n) || n === RUN_CODE },
+                  bridge: { tools: current().filter((t) => t.name !== AGENT_RUN), call: hooked, sequential: (n) => isComputerTool(n) || n === RUN_CODE },
                   model: options.model,
                   thinking: options.thinking,
                   signal: options.signal,
                   generate,
-                  readOnly: options.plan
+                  readOnly: planNow()
                 })
               : mcp.callTool(name, args)
   return {
-    tools,
+    get tools() {
+      return current()
+    },
     // One desktop, one action at a time; other tools in the same step run together. A script may drive the desktop too.
     sequential: (name) => isComputerTool(name) || name === RUN_CODE,
     call: hooked
@@ -466,6 +476,8 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
       if (!chatId || !chatStore.get(chatId)?.messages.length) throw new Error('Nothing to learn from yet: /learn saves what worked in a chat.')
       return this.start(chatId, text.trim(), { model, skill: { name: 'learn', instructions: learnRequest(learn[1]) } }).chatId
     }
+    const plan = !attachments?.length ? /^\/plan(?:\s+([\s\S]*))?$/i.exec(text.trim()) : null
+    if (plan) return this.planCommand(chatId, plan[1]?.trim() ?? '', model, thinking, setup)
     const command = !attachments?.length ? pluginHost.matchCommand(text) : null
     if (command) {
       analytics.track('plugin_command_used')
@@ -474,6 +486,20 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     const skill = await this.slashSkill(text)
     if (skill) return this.start(chatId, text.trim(), { model, attachments, thinking, setup, skill }).chatId
     return this.start(chatId, text, { model, attachments, thinking, setup }).chatId
+  }
+
+  /**
+   * /plan turns plan mode on (only reading tools until the user approves a plan the model shows
+   * with exit_plan); /plan <task> also sends the task. Without a chat, it starts one in plan mode.
+   */
+  private planCommand(chatId: string | null, task: string, model?: string, thinking?: ThinkingChoice, setup?: ChatSetup): string {
+    const existing = chatId && chatStore.get(chatId) ? chatId : null
+    if (existing) this.setPlan(existing, true)
+    if (task) return this.start(existing, task, { model, thinking, setup: { ...setup, plan: true } }).chatId
+    if (existing) return existing
+    const chat = this.create()
+    this.setPlan(chat.id, true)
+    return chat.id
   }
 
   /** A skill or an MCP server's prompt run as /command: what the model gets instead of the typed text. Null for anything else. */

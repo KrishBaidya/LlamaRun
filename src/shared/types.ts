@@ -444,8 +444,9 @@ export interface ApprovalRequest {
   alwaysLabel: string
   /** Label of an "allow for the rest of this chat" button, when there is one. */
   chatLabel?: string
-  /** "question": the model asks the user (title) to pick one of `options`, or to type an answer when `other`. */
-  kind?: 'question'
+  /** "question": the model asks the user (title) to pick one of `options`, or to type an answer when `other`.
+   *  "plan": the model asks to leave plan mode; `detail` is its plan in Markdown. */
+  kind?: 'question' | 'plan'
   options?: string[]
   other?: boolean
 }
@@ -660,6 +661,8 @@ export interface McpToolInfo {
   description: string
   server: string
   inputSchema: Record<string, unknown>
+  /** The server says the tool only reads (MCP readOnlyHint), so plan mode keeps it. */
+  readOnly?: boolean
 }
 
 export interface McpDirectoryServer {

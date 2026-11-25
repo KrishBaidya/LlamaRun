@@ -110,6 +110,7 @@ export function chunks(text: string, max: number): string[] {
 /** The buttons for an approval: what the desktop card offers. */
 export function approvalButtons(request: ApprovalRequest): { label: string; answer: ApprovalAnswer | { text: string } }[] {
   if (request.kind === 'question') return (request.options ?? []).map((o) => ({ label: o, answer: { text: o } }))
+  if (request.kind === 'plan') return [{ label: 'Approve and start', answer: 'once' as const }, { label: 'Keep planning', answer: 'deny' as const }]
   return [
     { label: 'Allow once', answer: 'once' as const },
     ...(request.chatLabel ? [{ label: request.chatLabel, answer: 'chat' as const }] : []),
@@ -121,6 +122,7 @@ export function approvalButtons(request: ApprovalRequest): { label: string; answ
 /** An approval as text for a chat app. */
 export function approvalText(request: ApprovalRequest): string {
   if (request.kind === 'question') return `❓ ${request.title}${request.other !== false ? '\n(Or reply with your own answer.)' : ''}`
+  if (request.kind === 'plan') return `📋 ${request.title}\n\n${request.detail}\n\n(Or reply with what should change.)`
   return `🔐 ${request.title}\n\n${request.command}${request.detail ? `\n\n${request.detail}` : ''}`
 }
 

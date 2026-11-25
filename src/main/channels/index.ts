@@ -703,7 +703,7 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
 
     // An open question in their chat: this message is the answer.
     const open = paired.chatId ? approvals.current(paired.chatId) : null
-    if (open?.kind === 'question' && open.other !== false && !attachments.length) {
+    if (((open?.kind === 'question' && open.other !== false) || open?.kind === 'plan') && !attachments.length) {
       approvals.reply(open.id, message)
       return
     }

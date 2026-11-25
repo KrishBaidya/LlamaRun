@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FoldVertical, MessageSquare } from 'lucide-react'
 import type { ChatAttachment, ChatSetup, ThinkingChoice } from '@shared/types'
-import { PlanToggle } from '@/components/chat/PlanToggle'
 import { McpAppFullScreen, McpAppPanelProvider, McpAppSidePanel } from '@/components/chat/McpApp'
 import { ProjectPicker } from '@/components/chat/ProjectPicker'
 import { Composer, type ComposerHandle } from '@/components/chat/Composer'
@@ -215,13 +214,14 @@ const ChatComposer = memo(function ChatComposer(props: {
       onQueue={chatId ? props.onQueue : undefined}
       plugins
       chatId={chatId}
+      planMode={props.plan}
+      onPlanModeChange={props.setPlan}
       above={<QueuedMessages items={props.queued} busy={busy} onSteer={props.onSteer} onRemove={props.onUnqueue} />}
       toolbar={
         <>
           <ModelPicker value={model} onChange={props.setModel} />
           <ThinkingPicker model={model} value={props.thinking} onChange={props.setThinking} />
           <ProjectPicker value={props.project} recent={props.recentProjects} onChange={props.setProject} />
-          <PlanToggle value={props.plan} onChange={props.setPlan} />
         </>
       }
       status={

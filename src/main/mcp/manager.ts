@@ -415,7 +415,8 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
           name: t.name,
           description: t.description ?? '',
           server: config.name,
-          inputSchema: t.inputSchema as Record<string, unknown>
+          inputSchema: t.inputSchema as Record<string, unknown>,
+          ...(t.annotations?.readOnlyHint === true ? { readOnly: true } : {})
         }))
       if (client.getServerCapabilities()?.prompts) {
         const listed = await client.listPrompts().catch(() => null)

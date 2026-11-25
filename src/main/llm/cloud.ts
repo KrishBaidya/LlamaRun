@@ -185,8 +185,6 @@ export async function generateCloud(
     throw new GenerationError('Not Authenticated. Try Signing In Again!!', 'NOT_AUTHENTICATED')
   }
 
-  const tools = opts.tools ? toolSpecs(opts.tools.tools) : undefined
-
   const resumed = opts.resume?.backend === 'cloud' ? (opts.resume.state as CloudPauseState) : undefined
   const turns: Turn[] = resumed ? [...resumed.turns] : toHistory(input, opts.historyChars).map((m) => ({ ...m }))
   const system = resumed ? resumed.system : opts.system
@@ -220,7 +218,9 @@ export async function generateCloud(
       const body: Record<string, unknown> = { ...cloudBody(turns, system, structured), model: opts.model }
       // A level only: off/on are Ollama's, and the server takes levels.
       if (opts.thinking && opts.thinking !== 'off' && opts.thinking !== 'on') body.thinking = opts.thinking
-      // Without a way to pause, the last round goes without tools so the model has to answer.
+      // Read each round: the tools can change mid-reply (leaving plan mode). Without a way to pause,
+      // the last round goes without tools so the model has to answer.
+      const tools = bridge ? toolSpecs(bridge.tools) : undefined
       if (tools?.length && (opts.onPause || round < maxRounds)) body.Tools = tools
       return body
     }

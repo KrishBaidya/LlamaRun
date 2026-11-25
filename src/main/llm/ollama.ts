@@ -128,12 +128,15 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
           ...(m.images?.length ? { images: m.images.map((i) => i.data) } : {})
         }))
       ]
-  let tools: Tool[] | undefined = opts.tools?.tools.length
-    ? toolSpecs(opts.tools.tools).map((t) => ({
-        type: 'function',
-        function: { name: t.name, description: t.description, parameters: t.parameters as Tool['function']['parameters'] }
-      }))
-    : undefined
+  // Read each round: the tools can change mid-reply (leaving plan mode).
+  let toolsSupported = true
+  const toolsNow = (): Tool[] | undefined =>
+    toolsSupported && opts.tools?.tools.length
+      ? toolSpecs(opts.tools.tools).map((t) => ({
+          type: 'function',
+          function: { name: t.name, description: t.description, parameters: t.parameters as Tool['function']['parameters'] }
+        }))
+      : undefined
 
   const bridge = opts.tools
   const maxRounds = opts.maxToolRounds ?? MAX_TOOL_ROUNDS
@@ -169,14 +172,14 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
     if (resumed) await runTools(resumed.pending)
     for (let round = 0; !opts.signal?.aborted; round++) {
       // Without a way to pause, the last round goes without tools so the model has to answer.
-      const roundTools = opts.onPause || round < maxRounds ? tools : undefined
+      const roundTools = opts.onPause || round < maxRounds ? toolsNow() : undefined
       let stream
       try {
         stream = await client.chat({ model: opts.model, messages, tools: roundTools, stream: true, options, ...think })
       } catch (err) {
         // Models without tool support reject the request; retry as plain chat.
         if (roundTools && /does not support tools/i.test(String((err as Error)?.message))) {
-          tools = undefined
+          toolsSupported = false
           stream = await client.chat({ model: opts.model, messages, stream: true, options, ...think })
         } else throw err
       }

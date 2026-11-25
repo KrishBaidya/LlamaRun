@@ -1,5 +1,5 @@
 import { forwardRef, useImperativeHandle, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, Square } from 'lucide-react'
+import { ArrowUp, ClipboardList, Square, X } from 'lucide-react'
 import type { ChatAttachment } from '@shared/types'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -12,6 +12,9 @@ export interface ComposerHandle {
 }
 
 interface Props {
+  /** Plan mode is on: shows a chip that turns it off. With onPlanModeChange, Shift+Tab switches it. */
+  planMode?: boolean
+  onPlanModeChange?: (on: boolean) => void
   busy: boolean
   onSend: (text: string, attachments: ChatAttachment[]) => Promise<unknown> | void
   onStop: () => void
@@ -37,7 +40,7 @@ interface Props {
 
 /** T3 Code-style glass composer: rounded card, auto-growing prompt, attachments, / commands, round send button. */
 export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
-  { busy, onSend, onStop, placeholder = 'Ask anything…', toolbar, status, onEscape, autoFocus, className, size = 'default', onQueue, above, plugins, chatId },
+  { busy, onSend, onStop, placeholder = 'Ask anything…', toolbar, status, onEscape, autoFocus, className, size = 'default', onQueue, above, plugins, chatId, planMode, onPlanModeChange },
   ref
 ) {
   const [text, setText] = useState('')
@@ -87,6 +90,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (slash.onKeyDown(e)) return
+          if (e.key === 'Tab' && e.shiftKey && onPlanModeChange) {
+            // Shift+Tab switches plan mode, as in Claude Code.
+            e.preventDefault()
+            onPlanModeChange(!planMode)
+            return
+          }
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault()
             submit()
@@ -105,6 +114,18 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
         <AttachButton onFiles={files.add} plugins={plugins} chatId={chatId} />
         <div className="flex min-w-0 flex-1 items-center gap-1">
           {toolbar}
+          {planMode && onPlanModeChange && (
+            <button
+              type="button"
+              onClick={() => onPlanModeChange(false)}
+              title="Plan mode: only reading tools until you approve a plan. Click (or Shift+Tab) to leave it."
+              className="group inline-flex h-7 items-center gap-1.5 rounded-full border border-primary/40 bg-primary/10 px-2.5 text-xs font-medium text-primary transition-colors hover:bg-primary/15"
+            >
+              <ClipboardList className="size-3.5" />
+              Plan mode
+              <X className="size-3 opacity-60 group-hover:opacity-100" />
+            </button>
+          )}
           {plugins && (
             <PluginButtons
               where="composer"

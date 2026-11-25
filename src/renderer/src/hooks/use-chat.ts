@@ -164,8 +164,8 @@ export function useChat(chatId: string | null, onCreated?: (id: string) => void)
     async (text: string, model?: string, attachments?: ChatAttachment[], thinking?: ThinkingChoice, setup?: ChatSetup) => {
       setError(null)
       try {
-        // /compact runs before replying to anything, so there is no reply to wait for.
-        setAwaitingReply(!/^\/compact\b/i.test(text))
+        // /compact runs before replying to anything, and /plan on its own only turns plan mode on: no reply to wait for.
+        setAwaitingReply(!/^\/(compact\b|plan\s*$)/i.test(text))
         const id = await api.chats.send(idRef.current, text, model, attachments?.length ? attachments : undefined, thinking, setup)
         if (id !== idRef.current) {
           idRef.current = id

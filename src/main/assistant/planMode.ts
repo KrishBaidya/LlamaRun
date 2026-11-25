@@ -14,10 +14,16 @@ export const READ_ONLY_TOOLS = [
   'wait'
 ]
 
-/** What a chat in plan mode may still do: read, look up, plan out loud, ask, and hand read-only tasks to helpers. */
-const PLAN_TOOLS = new Set([...READ_ONLY_TOOLS, 'ask_user', 'agent_run'])
+/** The tool that shows the plan and asks to leave plan mode (exitPlan.ts). */
+const EXIT_PLAN = 'exit_plan'
 
-/** The tools a turn keeps: in plan mode only PLAN_TOOLS. Enforced on the tools offered and again on every call. */
-export function allowedTools<T extends { name: string }>(tools: T[], options: { plan?: boolean }): T[] {
-  return options.plan ? tools.filter((t) => PLAN_TOOLS.has(t.name)) : tools
+/**
+ * What a chat in plan mode may still do: read, look up, plan out loud, ask, hand read-only tasks
+ * to helpers, and ask to leave plan mode. MCP tools their server marks read-only stay too.
+ */
+const PLAN_TOOLS = new Set([...READ_ONLY_TOOLS, 'ask_user', 'agent_run', EXIT_PLAN])
+
+/** The tools a turn keeps: in plan mode only PLAN_TOOLS and read-only tools; exit_plan only in plan mode. Enforced on the tools offered and again on every call. */
+export function allowedTools<T extends { name: string; readOnly?: boolean }>(tools: T[], options: { plan?: boolean }): T[] {
+  return options.plan ? tools.filter((t) => PLAN_TOOLS.has(t.name) || t.readOnly === true) : tools.filter((t) => t.name !== EXIT_PLAN)
 }
