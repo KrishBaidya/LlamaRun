@@ -1,7 +1,7 @@
 import { memo, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { rehypeCode } from './highlight'
+import { rehypeCode } from '@shared/codeHighlight'
 import { cn } from '@/lib/utils'
 import { MermaidDiagram, SvgImage } from './Diagram'
 import { HtmlPreview, ZoomableImage } from './HtmlPreview'
