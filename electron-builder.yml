@@ -30,6 +30,10 @@ extraResources:
   - from: bundled-plugins
     to: plugins
     filter: ['**/*', '!**/__pycache__/**']
+# The update feed (src/main/updates.ts sets it at run time too); electron-builder writes latest.yml for each release.
+publish:
+  provider: generic
+  url: https://llamarun.krishbaidya.me/api/v1/updates/${os}/${arch}
 protocols:
   - name: Llama Run
     schemes: [llama-run]

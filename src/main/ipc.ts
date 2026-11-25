@@ -44,6 +44,7 @@ import { appearance } from './windows/load'
 import { closeModelMenu, openModelMenu, resizeModelMenu } from './windows/modelMenu'
 import { getOverlay, hideOverlay, holdOverlayOpen, resizeOverlay, setOverlayChat, showOverlay } from './windows/overlay'
 import { hideTrayFlyout, resizeTrayFlyout } from './windows/trayFlyout'
+import { updates } from './updates'
 import { openSettings } from './windows/settings'
 
 export function broadcast<E extends EventChannel>(channel: E, payload: EventChannels[E]): void {
@@ -271,6 +272,9 @@ export function registerIpc(): void {
 
   handle('overlay:hide', () => hideOverlay())
   handle('tray:hide', () => hideTrayFlyout())
+  handle('updates:status', () => updates.status)
+  handle('updates:check', () => updates.check())
+  handle('updates:install', () => updates.install())
   handle('tray:resize', (_e, height) => resizeTrayFlyout(Number(height)))
   handle('overlay:holdOpen', (e) => holdOverlayOpen(e.sender))
   handle('overlay:resize', (_e, height) => resizeOverlay(Number(height)))
@@ -448,5 +452,6 @@ export function registerIpc(): void {
   chatService.on('changed', (list) => broadcast('chats:changed', list))
   if (process.platform === 'win32') {
     systemPreferences.on('accent-color-changed', () => broadcast('settings:changed', settings.all))
+    updates.on('changed', (status) => broadcast('updates:changed', status))
   }
 }

@@ -14,6 +14,7 @@ import type {
   ContextUsage,
   ChatEvent,
   ChatSearchHit,
+  UpdateStatus,
   ChatSummary,
   McpDirectoryPage,
   McpDirectoryQuery,
@@ -180,6 +181,10 @@ export interface InvokeChannels {
   'modelMenu:close': () => void
   'modelMenu:resize': (height: number) => void
   'overlay:setChat': (chatId: string | null) => void
+  /** App updates: where they stand, look now, and restart into a downloaded version. */
+  'updates:status': () => UpdateStatus
+  'updates:check': () => UpdateStatus
+  'updates:install': () => void
   /** The tray flyout: hide it, and follow its content's height. */
   'tray:hide': () => void
   'tray:resize': (height: number) => void
@@ -271,6 +276,7 @@ export interface EventChannels {
   'overlay:modelMenu': OverlayModelMenuPayload
   /** The tray flyout opened: refresh its status and recent chats. */
   'tray:shown': void
+  'updates:changed': UpdateStatus
   'modelMenu:show': { value: string }
   'auth:changed': UserProfile
   'settings:changed': Settings
@@ -397,6 +403,9 @@ export const INVOKE_CHANNELS = [
   'overlay:setChat',
   'tray:hide',
   'tray:resize',
+  'updates:status',
+  'updates:check',
+  'updates:install',
   'onboarding:finish',
   'auth:signIn',
   'auth:signOut',
@@ -464,6 +473,7 @@ export const EVENT_CHANNELS = [
   'overlay:shown',
   'overlay:modelMenu',
   'tray:shown',
+  'updates:changed',
   'modelMenu:show',
   'auth:changed',
   'settings:changed',

@@ -399,6 +399,20 @@ export interface ChatSetup {
   project?: string
 }
 
+/** Where updating the app stands (Settings > General, the tray menu). */
+export interface UpdateStatus {
+  /** unsupported: a development build, which never updates itself. */
+  state: 'unsupported' | 'idle' | 'checking' | 'downloading' | 'ready' | 'error'
+  /** The running version. */
+  version: string
+  /** The newer version being downloaded or ready to install. */
+  available?: string
+  /** Download progress, 0 to 100. */
+  progress?: number
+  checkedAt?: number
+  error?: string
+}
+
 /** A chat whose messages match a search, with the best matching bit. */
 export interface ChatSearchHit {
   chatId: string
