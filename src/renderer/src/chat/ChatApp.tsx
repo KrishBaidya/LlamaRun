@@ -24,6 +24,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Toaster } from '@/components/ui/sonner'
+import { toast } from 'sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useChat, useChatList } from '@/hooks/use-chat'
 import { api, useIpcEvent, useSettings } from '@/hooks/use-llamarun'
@@ -49,8 +50,8 @@ function loadPinned(): boolean {
 /** Below these widths the side panel hides and a pinned chat list floats instead of docking. */
 const PANEL_MIN_WIDTH = 1100
 const DOCK_MIN_WIDTH = 960
-/** Room under the last message for the chat box floating over the thread. */
-const COMPOSER_SPACE = 168
+/** How long the pointer rests on the rail before the chat list peeks open (ms). */
+const PEEK_DELAY = 300
 
 export function ChatApp() {
   const [settings] = useSettings()
@@ -67,7 +68,19 @@ export function ChatApp() {
   const [pinned, setPinned] = useState(loadPinned)
   const [listOpen, setListOpen] = useState(loadPinned)
   const docked = pinned && listOpen && width >= DOCK_MIN_WIDTH
-  const floating = listOpen && !docked
+  // Resting the pointer on the rail for a moment peeks the list open over the chat; it closes when the pointer leaves.
+  const [peek, setPeek] = useState(false)
+  const peekTimer = useRef<number | undefined>(undefined)
+  const floating = (listOpen && !docked) || (peek && !docked)
+  const hover = useCallback(
+    (inside: boolean) => {
+      window.clearTimeout(peekTimer.current)
+      if (inside && !docked && !listOpen) peekTimer.current = window.setTimeout(() => setPeek(true), PEEK_DELAY)
+      else if (!inside) peekTimer.current = window.setTimeout(() => setPeek(false), 250)
+    },
+    [docked, listOpen]
+  )
+  useEffect(() => () => window.clearTimeout(peekTimer.current), [])
   // The side panel: Plan, Activity, Context.
   const [panelOpen, setPanelOpen] = useState(false)
   const [panelTab, setPanelTab] = useState<PanelTab>('plan')
@@ -85,12 +98,18 @@ export function ChatApp() {
     if (settings) setDraftModel((m) => m || settings.selectedModel)
   }, [settings])
 
+  // Something the chat couldn't do (send, compact) is a small notice, not text over the chat.
+  useEffect(() => {
+    if (error) toast(error)
+  }, [error])
+
   useIpcEvent(
     'chat:open',
     useCallback((id: string | null) => select(id), [select])
   )
 
   const togglePin = useCallback(() => {
+    setPeek(false)
     setPinned((p) => {
       try {
         localStorage.setItem(PIN_KEY, String(!p))
@@ -101,7 +120,13 @@ export function ChatApp() {
     })
     setListOpen(true)
   }, [])
-  const toggleList = useCallback(() => setListOpen((o) => !o), [])
+  const toggleList = useCallback(() => {
+    // A peeking list that gets clicked stays open.
+    window.clearTimeout(peekTimer.current)
+    setPeek(false)
+    if (peek) return setListOpen(true)
+    setListOpen((o) => !o)
+  }, [peek])
   const searchChats = useCallback(() => {
     setListOpen(true)
     requestAnimationFrame(() => drawer.current?.focusSearch())
@@ -111,6 +136,7 @@ export function ChatApp() {
   const pick = useCallback(
     (id: string) => {
       select(id)
+      setPeek(false)
       if (!docked) setListOpen(false)
     },
     [select, docked]
@@ -131,6 +157,7 @@ export function ChatApp() {
         searchChats()
       } else if (key === 'escape' && floating) {
         setListOpen(false)
+        setPeek(false)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -295,6 +322,7 @@ export function ChatApp() {
               onSearch={searchChats}
               recentProjects={recentProjects}
               onNewInProject={onNewInProject}
+              onNavHover={hover}
             />
             {docked && <ChatDrawer ref={drawer} chats={chats} activeId={chatId} docked onSelect={pick} onNew={onNew} onTogglePin={togglePin} />}
 
@@ -317,18 +345,14 @@ export function ChatApp() {
                       approval={approval}
                       planInComposer
                       planInPanel={panelVisible && panelTab === 'plan'}
-                      bottomSpace={COMPOSER_SPACE + (planApproval ? 110 : 0)}
+                      className="[mask-image:linear-gradient(to_bottom,black_calc(100%-28px),transparent)]"
                     />
                   </McpAppFullScreen>
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 px-6 pb-4">
-                    <div className="pointer-events-auto">
-                      {error && <p className="mx-auto mb-2 max-w-[680px] px-2 text-xs text-destructive">{error}</p>}
-                      {composerEl}
-                    </div>
-                  </div>
+                  {/* The box sits under the thread: messages end above it and never scroll behind it. */}
+                  <div className="shrink-0 px-6 pb-4">{composerEl}</div>
                 </>
               ) : (
-                <Hero composer={composerEl} error={error} onStarter={(text) => composer.current?.insert(text)} onPickFolder={setProject} />
+                <Hero composer={composerEl} onStarter={(text) => composer.current?.insert(text)} onPickFolder={setProject} />
               )}
             </main>
 
@@ -339,8 +363,8 @@ export function ChatApp() {
 
             {floating && (
               <>
-                <div className="absolute inset-0 z-20" aria-hidden onClick={() => setListOpen(false)} />
-                <ChatDrawer ref={drawer} chats={chats} activeId={chatId} docked={false} onSelect={pick} onNew={onNew} onTogglePin={togglePin} />
+                {listOpen && <div className="absolute inset-0 z-20" aria-hidden onClick={() => setListOpen(false)} />}
+                <ChatDrawer ref={drawer} chats={chats} activeId={chatId} docked={false} onSelect={pick} onNew={onNew} onTogglePin={togglePin} onHover={peek ? hover : undefined} />
               </>
             )}
           </div>
@@ -458,16 +482,16 @@ const STARTERS: { icon: ReactNode; label: string; text?: string; folder?: boolea
 ]
 
 /** A new chat: a greeting, the chat box and a few ways to start. */
-function Hero({ composer, error, onStarter, onPickFolder }: { composer: ReactNode; error: string | null; onStarter: (text: string) => void; onPickFolder: (folder: string) => void }) {
+function Hero({ composer, onStarter, onPickFolder }: { composer: ReactNode; onStarter: (text: string) => void; onPickFolder: (folder: string) => void }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-[22px] overflow-y-auto px-6 pb-[7%]">
       <div className="flex flex-col items-center gap-3 text-center">
         <h1 className="text-[36px] leading-[1.1] font-semibold tracking-[-0.03em]">Good to see you. What’s next?</h1>
         <p className="text-muted-foreground">Ask, attach a project folder, or begin with /plan.</p>
       </div>
-      {composer}
-      {error && <p className="text-xs text-destructive">{error}</p>}
-      <div className="flex max-w-[680px] flex-wrap justify-center gap-2">
+      {/* Above the starters, so the / menu that opens under the box covers them. */}
+      <div className="relative z-20 w-full">{composer}</div>
+      <div className="relative z-0 flex max-w-[680px] flex-wrap justify-center gap-2">
         {STARTERS.map((s) => (
           <button
             key={s.label}

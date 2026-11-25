@@ -67,6 +67,12 @@ function CodeFrame({ lang, text, children }: { lang: string | undefined; text: s
 
 const components: Components = {
   a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
+  // Wide tables scroll inside a rounded frame instead of pushing the reply sideways.
+  table: ({ node: _node, ...props }) => (
+    <div className="table-frame">
+      <table {...props} />
+    </div>
+  ),
   img: ({ src, alt }) =>
     typeof src === 'string' && src ? (
       <ZoomableImage src={src} alt={alt} className="my-2 inline-block max-h-96 max-w-full rounded-lg border border-border/60" />

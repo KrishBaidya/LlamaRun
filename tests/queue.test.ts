@@ -55,4 +55,27 @@ describe('queued and steered messages', () => {
     ])
     expect(chatService.queuedFor(chatId)).toEqual([])
   })
+
+  it('queues a message sent while a reply runs, instead of refusing it, and sends it when the reply ends', async () => {
+    vi.spyOn(pluginHost, 'beforeTextGeneration').mockImplementation(async (text: string) => ({ cancel: false, input_text: text, model: '' }) as never)
+    vi.spyOn(pluginHost, 'afterTextGeneration').mockImplementation(async (_i, response) => ({ response_text: response }) as never)
+    model.calls.length = 0
+    let open!: () => void
+    model.gate = new Promise<void>((r) => (open = r))
+    const chatId = await chatService.send(null, 'draft the email', 'm')
+    await new Promise((r) => setTimeout(r, 20))
+
+    await expect(chatService.send(chatId, 'make it shorter', 'm')).resolves.toBe(chatId)
+    expect(chatService.queuedFor(chatId).map((i) => i.text)).toEqual(['make it shorter'])
+    open()
+
+    await vi.waitFor(() =>
+      expect(chatService.get(chatId)!.messages.map((m) => [m.role, m.content])).toEqual([
+        ['user', 'draft the email'],
+        ['assistant', 'first reply'],
+        ['user', 'make it shorter'],
+        ['assistant', 'second reply']
+      ])
+    )
+  })
 })

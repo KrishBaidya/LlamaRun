@@ -359,13 +359,13 @@ function ToolCard({ part }: { part: ToolPart }) {
   )
 }
 
-/** A prompt as typed, with a leading /plan drawn as the plum command token. */
+/** A prompt as typed, with a leading /command (as picked in the box) drawn as the plum command token. */
 function PromptText({ text }: { text: string }) {
-  const m = /^\/plan\b\s*/.exec(text)
+  const m = /^\/([\w:.-]+)(?=\s|$)\s*/.exec(text)
   if (!m) return <>{text}</>
   return (
     <>
-      <code className="me-1 rounded-md bg-(--accent-soft) px-1.5 py-px font-mono text-[0.88em] font-medium text-primary">/plan</code>
+      <code className="me-1 rounded-md bg-(--accent-soft) px-1.5 py-px font-mono text-[0.88em] font-medium text-primary">/{m[1]}</code>
       {text.slice(m[0].length)}
     </>
   )
@@ -753,8 +753,7 @@ export function MessageList({
   compacting,
   approval,
   planInComposer,
-  planInPanel,
-  bottomSpace = 0
+  planInPanel
 }: {
   chatId?: string
   messages: ChatMessage[]
@@ -768,8 +767,6 @@ export function MessageList({
   approval?: ApprovalRequest | null
   /** The plan to approve shows as a sheet in the chat box, not as a card here. */
   planInComposer?: boolean
-  /** Room left under the last message for the chat box that floats over the thread (px). */
-  bottomSpace?: number
   /** The side panel is showing the plan: its cards stay out of the thread. */
   planInPanel?: boolean
 }) {
@@ -818,7 +815,7 @@ export function MessageList({
       }}
       className={cn('min-h-0 flex-1 overflow-y-auto', compact ? 'px-4' : 'px-6', className)}
     >
-      <div className={cn('mx-auto flex w-full flex-col', compact ? 'max-w-3xl gap-4 py-3' : 'max-w-[680px] gap-6 pt-[18px] pb-6')} style={bottomSpace ? { paddingBottom: bottomSpace } : undefined}>
+      <div className={cn('mx-auto flex w-full flex-col', compact ? 'max-w-3xl gap-4 py-3' : 'max-w-[680px] gap-6 pt-[18px] pb-6')}>
         {messages.map((m, i) => (
           <Fragment key={m.id}>
             {m.role === 'user' ? (

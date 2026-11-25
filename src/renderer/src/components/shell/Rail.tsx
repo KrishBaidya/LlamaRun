@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { forwardRef, useEffect, useState, type ComponentProps, type ReactNode } from 'react'
 import { BarChart3, Blocks, CircleHelp, Folder, FolderOpen, LogIn, LogOut, MessageSquare, Search, Settings, SquarePen, User } from 'lucide-react'
 import { folderName } from '@/components/chat/ProjectPicker'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -8,24 +8,36 @@ import { api, useProfile } from '@/hooks/use-llamarun'
 import { cn } from '@/lib/utils'
 import { SHELL } from './SplitBar'
 
-/** A rail button: 32px, quiet until hovered; plum when its panel is open. */
-function RailButton({ title, active, onClick, children }: { title: string; active?: boolean; onClick?: () => void; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      title={title}
-      aria-label={title}
-      aria-pressed={active}
-      onClick={onClick}
-      className={cn(
-        'relative inline-flex size-8 shrink-0 items-center justify-center rounded-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground [&_svg]:size-4',
-        active && 'bg-(--accent-soft) text-primary hover:bg-(--accent-soft) hover:text-primary'
-      )}
-    >
-      {children}
-    </button>
-  )
-}
+/** A rail item: an icon in a soft square with its name under it; plum when its panel is open (or a menu is). */
+const RailButton = forwardRef<HTMLButtonElement, { title: string; label: string; active?: boolean; children: ReactNode } & Omit<ComponentProps<'button'>, 'title' | 'children'>>(
+  function RailButton({ title, label, active, children, className, ...rest }, ref) {
+    return (
+      <button
+        ref={ref}
+        type="button"
+        title={title}
+        aria-label={title}
+        aria-pressed={active}
+        className={cn(
+          'group/item flex w-full shrink-0 flex-col items-center gap-0.5 py-0.5 text-[10.5px] font-medium text-muted-foreground transition-colors hover:text-foreground data-[state=open]:text-primary',
+          active && 'text-primary hover:text-primary',
+          className
+        )}
+        {...rest}
+      >
+        <span
+          className={cn(
+            'grid size-9 place-items-center rounded-[10px] transition-colors group-hover/item:bg-accent group-data-[state=open]/item:bg-(--accent-soft) [&_svg]:size-[18px]',
+            active && 'bg-(--accent-soft) group-hover/item:bg-(--accent-soft)'
+          )}
+        >
+          {children}
+        </span>
+        {label}
+      </button>
+    )
+  }
+)
 
 const SHORTCUTS: [string, string][] = [
   ['Ctrl N', 'New chat'],
@@ -131,7 +143,8 @@ export function Rail({
   onToggleDrawer,
   onSearch,
   recentProjects,
-  onNewInProject
+  onNewInProject,
+  onNavHover
 }: {
   drawerOpen: boolean
   onNew: () => void
@@ -139,6 +152,8 @@ export function Rail({
   onSearch: () => void
   recentProjects: string[]
   onNewInProject: (folder: string) => void
+  /** The pointer is over the top of the rail (or left it): the chat list peeks open after a moment. */
+  onNavHover?: (inside: boolean) => void
 }) {
   const profile = useProfile()
   const [account, setAccount] = useState(false)
@@ -166,26 +181,22 @@ export function Rail({
   const chooseFolder = (): void => void api.chats.pickFolder().then((folder) => folder && onNewInProject(folder))
 
   return (
-    <nav className="glass-side flex shrink-0 flex-col items-center gap-1 py-3" style={{ width: SHELL.rail }} aria-label="Llama Run">
-      <RailButton title="New chat (Ctrl N)" onClick={onNew}>
+    <nav className="glass-side flex shrink-0 flex-col items-center gap-2 py-3" style={{ width: SHELL.rail }} aria-label="Llama Run">
+      <div className="flex w-full flex-col items-center gap-2" onMouseEnter={() => onNavHover?.(true)} onMouseLeave={() => onNavHover?.(false)}>
+      <RailButton title="New chat (Ctrl N)" label="New" onClick={onNew}>
         <SquarePen />
       </RailButton>
-      <RailButton title="Chats (Ctrl B)" active={drawerOpen} onClick={onToggleDrawer}>
+      <RailButton title="Chats (Ctrl B)" label="Chats" active={drawerOpen} onClick={onToggleDrawer}>
         <MessageSquare />
       </RailButton>
-      <RailButton title="Search chats (Ctrl K)" onClick={onSearch}>
+      <RailButton title="Search chats (Ctrl K)" label="Search" onClick={onSearch}>
         <Search />
       </RailButton>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            title="Projects"
-            aria-label="Projects"
-            className="inline-flex size-8 items-center justify-center rounded-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground data-[state=open]:bg-(--accent-soft) data-[state=open]:text-primary [&_svg]:size-4"
-          >
+          <RailButton title="Projects" label="Projects">
             <Folder />
-          </button>
+          </RailButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent side="right" align="start" sideOffset={14} className="w-64">
           <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">New chat in a project</DropdownMenuLabel>
@@ -201,10 +212,11 @@ export function Rail({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      </div>
 
       <span className="flex-1" />
 
-      <RailButton title="Plugins" onClick={() => void api.app.openSettings('/plugins')}>
+      <RailButton title="Plugins" label="Plugins" onClick={() => void api.app.openSettings('/plugins')}>
         <Blocks />
       </RailButton>
       <Popover open={account} onOpenChange={setAccount}>

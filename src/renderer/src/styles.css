@@ -258,6 +258,8 @@
 }
 
 /* ---- Markdown ------------------------------------------------------------ */
+/* Replies read like a document: prose at 15px/1.7, quiet headings, lists that
+   breathe, tables in a rounded frame. */
 .markdown {
   font-size: 15px;
   line-height: 1.7;
@@ -265,28 +267,59 @@
   overflow-wrap: anywhere;
 }
 .markdown > * + * {
-  margin-top: 0.75em;
+  margin-top: 0.85em;
+}
+.markdown > :first-child {
+  margin-top: 0;
+}
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4 {
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
 }
 .markdown h1 {
-  @apply mt-5 text-xl font-semibold tracking-tight;
+  margin-top: 1.4em;
+  font-size: 1.4em;
 }
 .markdown h2 {
-  @apply mt-5 text-lg font-semibold tracking-tight;
+  margin-top: 1.3em;
+  font-size: 1.22em;
 }
 .markdown h3 {
-  @apply mt-4 text-base font-semibold;
+  margin-top: 1.2em;
+  font-size: 1.06em;
+}
+.markdown h4 {
+  margin-top: 1em;
+  font-size: 1em;
+}
+.markdown strong {
+  font-weight: 600;
 }
 .markdown ul {
-  @apply list-disc space-y-1 pl-5;
+  @apply list-disc pl-6;
 }
 .markdown ol {
-  @apply list-decimal space-y-1 pl-5;
+  @apply list-decimal pl-6;
+}
+.markdown li + li,
+.markdown li > ul,
+.markdown li > ol {
+  margin-top: 0.3em;
+}
+.markdown li::marker {
+  color: var(--muted-foreground);
 }
 .markdown a {
-  @apply text-primary underline underline-offset-2;
+  @apply text-primary underline decoration-[color-mix(in_srgb,var(--primary)_40%,transparent)] underline-offset-2 hover:decoration-current;
 }
 .markdown blockquote {
-  @apply border-l-2 pl-4 text-muted-foreground;
+  border-left: 3px solid var(--accent-soft);
+  padding-left: 1em;
+  color: var(--muted-foreground);
 }
 .markdown :not(pre) > code {
   @apply rounded-md border border-border bg-(--code-background) px-[5px] py-px font-mono text-[0.86em];
@@ -297,15 +330,36 @@
 .markdown .code-frame pre {
   @apply m-0 rounded-none border-0 bg-transparent;
 }
+.markdown .table-frame {
+  overflow-x: auto;
+  border: 1px solid var(--glass-edge);
+  border-radius: 12px;
+  background: var(--glass-surface);
+  box-shadow: inset 0 1px 0 var(--glass-hl);
+}
 .markdown table {
-  @apply w-full border-collapse text-sm;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.markdown th {
+  background: var(--glass-chip);
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
 }
 .markdown th,
 .markdown td {
-  @apply border px-2 py-1 text-left;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.markdown tr:last-child td {
+  border-bottom: 0;
 }
 .markdown hr {
-  @apply border-t;
+  margin: 1.5em 0;
+  border-color: var(--line);
 }
 
 .hljs-keyword,

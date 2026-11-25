@@ -453,6 +453,12 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
   }
 
   async send(chatId: string | null, text: string, model?: string, attachments?: ChatAttachment[], thinking?: ThinkingChoice, setup?: ChatSetup): Promise<string> {
+    // While a reply runs, a message (or a /command) waits its turn and goes when the reply ends.
+    if (chatId && this.running.has(chatId)) {
+      if (attachments?.length) throw new Error('Files can be sent once this reply finishes.')
+      this.queue(chatId, text)
+      return chatId
+    }
     const compact = !attachments?.length ? /^\/compact(?:\s+([\s\S]*))?$/i.exec(text.trim()) : null
     if (compact) {
       if (!chatId || !chatStore.get(chatId)?.messages.length) throw new Error('Nothing to compact yet')

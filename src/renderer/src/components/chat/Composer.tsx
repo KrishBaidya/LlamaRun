@@ -1,6 +1,6 @@
 import { forwardRef, useImperativeHandle, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, ListTodo } from 'lucide-react'
-import type { ChatAttachment } from '@shared/types'
+import { ArrowUp, ListTodo, X } from 'lucide-react'
+import type { ChatAttachment, SlashCommand } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { PluginButtons } from '@/components/plugins/surfaces'
 import { AttachmentStrip, PlusMenu, useAttachments } from './attachments'
@@ -76,6 +76,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
   ref
 ) {
   const [text, setText] = useState('')
+  /** A /command picked from the menu, shown as a chip before the text; sent with it on Enter. */
+  const [command, setCommand] = useState<SlashCommand | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const files = useAttachments()
   useImperativeHandle(
@@ -97,22 +99,29 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
 
   const send = (value: string, attachments: ChatAttachment[]): void => {
     setText('')
+    setCommand(null)
     files.clear()
     void onSend(value, attachments)
   }
-  const slash = useSlashMenu(text, setText, (command) => send(command, []))
-  const canSend = (!!text.trim() || files.items.length > 0) && !files.pending
+  const slash = useSlashMenu(text, setText, (c) => {
+    setCommand(c)
+    input.current?.focus()
+  })
+  const canSend = (!!text.trim() || !!command || files.items.length > 0) && !files.pending
+  /** What goes out: the chip's command, then the text. */
+  const full = (): string => (command ? `/${command.name}${text.trim() ? ` ${text.trim()}` : ''}` : text.trim())
 
   const submit = (): void => {
     if (!canSend) return
     if (busy) {
       // Files can't go into a running reply; they wait in the box.
-      if (!onQueue || files.items.length || !text.trim()) return
-      onQueue(text.trim())
+      if (!onQueue || files.items.length || !full()) return
+      onQueue(full())
       setText('')
+      setCommand(null)
       return
     }
-    send(text.trim(), files.items)
+    send(full(), files.items)
   }
 
   const hero = size === 'hero'
@@ -130,16 +139,44 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
       {sheet}
       {above}
       <AttachmentStrip state={files} className="px-3 pt-3" />
+      <div className="flex items-start">
+      {command && (
+        <span
+          className={cn('group/chip ms-3.5 inline-flex shrink-0 items-center gap-1 rounded-md bg-(--accent-soft) py-0.5 ps-1.5 pe-1 font-mono text-[13px] font-medium text-primary', hero ? 'mt-[19px]' : 'mt-[13px]')}
+          title={command.description}
+        >
+          /{command.name}
+          <button type="button" aria-label={`Remove /${command.name}`} className="grid size-4 place-items-center rounded opacity-60 hover:opacity-100" onClick={() => (setCommand(null), input.current?.focus())}>
+            <X className="size-3" />
+          </button>
+        </span>
+      )}
       <textarea
         ref={input}
         value={text}
         autoFocus={autoFocus}
         rows={1}
         spellCheck
-        placeholder={files.dragging ? 'Drop to attach' : busy && onQueue ? 'Add a follow-up: it is sent when the reply finishes' : placeholder}
+        placeholder={
+          files.dragging
+            ? 'Drop to attach'
+            : command
+              ? command.args
+                ? `${command.args.replace(/^\[|\]$/g, '')}, or Enter to run it`
+                : 'Enter to run it'
+              : busy && onQueue
+                ? 'Add a follow-up: it is sent when the reply finishes'
+                : placeholder
+        }
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (slash.onKeyDown(e)) return
+          // Backspace at the start takes the chip off.
+          if (command && e.key === 'Backspace' && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0) {
+            e.preventDefault()
+            setCommand(null)
+            return
+          }
           if (e.key === 'Tab' && e.shiftKey && onPlanModeChange) {
             // Shift+Tab switches plan mode, as in Claude Code.
             e.preventDefault()
@@ -156,15 +193,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
           }
         }}
         className={cn(
-          'block max-h-60 w-full resize-none bg-transparent px-4 pb-1 outline-none [field-sizing:content] placeholder:text-muted-foreground',
+          'block max-h-60 min-w-0 flex-1 resize-none bg-transparent pb-1 outline-none [field-sizing:content] placeholder:text-muted-foreground',
+          command ? 'ps-2 pe-4' : 'px-4',
           hero ? 'min-h-16 pt-4 text-[17px]' : 'min-h-[46px] pt-3.5 text-sm'
         )}
       />
-      {planMode && (
-        <p className="mx-4 text-xs text-muted-foreground">
-          Nothing changes until you run it. Type <code className="rounded-md bg-(--accent-soft) px-1.5 py-px font-mono text-[0.92em] font-medium text-primary">/plan</code> to leave.
-        </p>
-      )}
+      </div>
       <div className="flex items-center gap-1.5 px-2 pt-1.5 pb-2">
         <PlusMenu
           onFiles={files.add}
@@ -178,7 +212,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
           <button
             type="button"
             onClick={() => onPlanModeChange(false)}
-            title="Plan mode: Llama Run reads and plans, and changes nothing until you approve the plan. Click (or Shift+Tab) to leave."
+            title="Plan mode: Llama Run reads and plans, and changes nothing until you approve the plan. Click, Shift+Tab or /plan to leave."
             className="inline-flex h-7 items-center gap-1.5 rounded-[10px] bg-(--accent-soft) px-2.5 text-[13px] font-semibold text-primary transition-opacity hover:opacity-80"
           >
             <ListTodo className="size-3.5" />

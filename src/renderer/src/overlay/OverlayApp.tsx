@@ -283,7 +283,7 @@ const SpotlightInput = forwardRef<
     files.clear()
     void onSend(value, attachments)
   }
-  const slash = useSlashMenu(text, setText, (command) => send(command, []))
+  const slash = useSlashMenu(text, setText)
   const canSend = (!!text.trim() || files.items.length > 0) && !files.pending
 
   const submit = (): void => {

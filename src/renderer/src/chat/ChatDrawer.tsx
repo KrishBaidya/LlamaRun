@@ -100,8 +100,10 @@ export const ChatDrawer = memo(
       onSelect: (id: string) => void
       onNew: () => void
       onTogglePin: () => void
+      /** The pointer entered or left the drawer (it peeks open from the rail on hover). */
+      onHover?: (inside: boolean) => void
     }
-  >(function ChatDrawer({ chats, activeId, docked, onSelect, onNew, onTogglePin }, ref) {
+  >(function ChatDrawer({ chats, activeId, docked, onSelect, onNew, onTogglePin, onHover }, ref) {
     const [query, setQuery] = useState('')
     const [toDelete, setToDelete] = useState<ChatSummary | null>(null)
     const search = useRef<HTMLInputElement>(null)
@@ -122,9 +124,14 @@ export const ChatDrawer = memo(
 
     return (
       <aside
-        className={cn('flex shrink-0 flex-col', docked ? 'glass-side' : 'glass-raised absolute top-0 bottom-3 z-30 rounded-2xl shadow-[inset_0_1px_0_var(--glass-hl),0_30px_60px_-20px_var(--glass-drop)]')}
+        className={cn(
+          'flex shrink-0 flex-col',
+          docked ? 'glass-side' : 'glass-raised animate-in fade-in slide-in-from-left-2 absolute top-0 bottom-3 z-30 rounded-2xl shadow-[inset_0_1px_0_var(--glass-hl),0_30px_60px_-20px_var(--glass-drop)] duration-150'
+        )}
         style={{ width: SHELL.drawer, ...(docked ? {} : { left: SHELL.pad + SHELL.rail + SHELL.pad }) }}
         aria-label="Chats"
+        onMouseEnter={() => onHover?.(true)}
+        onMouseLeave={() => onHover?.(false)}
       >
         <div className="flex h-12 shrink-0 items-center justify-between ps-3.5 pe-2.5">
           <b className="font-semibold">Chats</b>

@@ -330,7 +330,7 @@ export function McpAppFullScreen({ children }: { children: ReactNode }) {
   if (!panel.open?.full) return <>{children}</>
   const { id, app } = panel.open
   return (
-    <div className="flex min-h-0 flex-1 flex-col px-4 pt-4 pb-[168px]">
+    <div className="flex min-h-0 flex-1 flex-col px-4 pt-4 pb-3">
       <div className="glass-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-[12px]">
         <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-border px-3 text-xs">
           <AppHeader app={app}>

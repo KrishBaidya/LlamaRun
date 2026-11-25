@@ -886,8 +886,11 @@ function shorten(text: string): string {
 export function builtinInstructions(options: BuiltinOptions = {}): string {
   const parts: string[] = [
     [
-      '## Showing things',
-      'The chat draws some code blocks instead of printing them: ```mermaid as a diagram, ```svg as a picture, ```html as a live page.',
+      '## How replies look',
+      'The chat renders GitHub-flavored Markdown: headings, bold, links, lists, tables, `inline code` and fenced code blocks with syntax highlighting and a copy button.',
+      'Put code, commands, file contents and logs in fenced blocks with their language (```ts, ```powershell, ```json).',
+      'Use lists, tables and short headings when the content has several parts (steps, options, comparisons); answer simple questions and casual messages in plain prose. When the user asks for little or no formatting, use none.',
+      'The chat also draws some code blocks instead of printing them: ```mermaid as a diagram, ```svg as a picture, ```html as a live page.',
       'For flowcharts, sequence diagrams, timelines, mind maps and similar, use a ```mermaid block. Use ```html only for something interactive.'
     ].join('\n')
   ]
