@@ -14,6 +14,7 @@ import type {
   ContextUsage,
   ChatEvent,
   ChatSearchHit,
+  MarketplacePlugin,
   UpdateStatus,
   ChatSummary,
   McpDirectoryPage,
@@ -181,6 +182,9 @@ export interface InvokeChannels {
   'modelMenu:close': () => void
   'modelMenu:resize': (height: number) => void
   'overlay:setChat': (chatId: string | null) => void
+  /** The plugin marketplace: what it has (optionally matching a search), and a version downloaded, checked and read for the permission review. */
+  'marketplace:list': (query?: string) => MarketplacePlugin[]
+  'marketplace:download': (id: string, version?: string) => PluginInspection
   /** App updates: where they stand, look now, and restart into a downloaded version. */
   'updates:status': () => UpdateStatus
   'updates:check': () => UpdateStatus
@@ -403,6 +407,8 @@ export const INVOKE_CHANNELS = [
   'overlay:setChat',
   'tray:hide',
   'tray:resize',
+  'marketplace:list',
+  'marketplace:download',
   'updates:status',
   'updates:check',
   'updates:install',

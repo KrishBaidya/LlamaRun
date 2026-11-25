@@ -399,6 +399,37 @@ export interface ChatSetup {
   project?: string
 }
 
+/** One version of a marketplace plugin (GET /api/v1/plugins/{id}). */
+export interface MarketplaceVersion {
+  version: string
+  url: string
+  /** Hex SHA-256 of the .zip; a download that doesn't match is refused. */
+  sha256: string
+  size?: number
+  sdkVersion?: string
+  permissions: string[]
+  /** What it adds: commands, tools, MCP servers, skills, surfaces. */
+  contributes: Record<string, string[]>
+  signature?: string
+  releasedAt?: string
+  notes?: string
+}
+
+/** A plugin in the marketplace, with its latest version (GET /api/v1/plugins). */
+export interface MarketplacePlugin {
+  id: string
+  name: string
+  description: string
+  publisher: string
+  /** Reviewed by LlamaRun: verified plugins may update themselves. */
+  verified: boolean
+  icon?: string
+  homepage?: string
+  tags: string[]
+  installs: number
+  latest: MarketplaceVersion
+}
+
 /** Where updating the app stands (Settings > General, the tray menu). */
 export interface UpdateStatus {
   /** unsupported: a development build, which never updates itself. */

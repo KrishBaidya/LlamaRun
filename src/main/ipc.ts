@@ -45,6 +45,7 @@ import { closeModelMenu, openModelMenu, resizeModelMenu } from './windows/modelM
 import { getOverlay, hideOverlay, holdOverlayOpen, resizeOverlay, setOverlayChat, showOverlay } from './windows/overlay'
 import { hideTrayFlyout, resizeTrayFlyout } from './windows/trayFlyout'
 import { updates } from './updates'
+import { downloadPlugin, listMarketplace } from './plugins/marketplace'
 import { openSettings } from './windows/settings'
 
 export function broadcast<E extends EventChannel>(channel: E, payload: EventChannels[E]): void {
@@ -272,6 +273,8 @@ export function registerIpc(): void {
 
   handle('overlay:hide', () => hideOverlay())
   handle('tray:hide', () => hideTrayFlyout())
+  handle('marketplace:list', (_e, query) => listMarketplace(typeof query === 'string' ? query : ''))
+  handle('marketplace:download', (_e, id, version) => downloadPlugin(String(id), typeof version === 'string' ? version : 'latest'))
   handle('updates:status', () => updates.status)
   handle('updates:check', () => updates.check())
   handle('updates:install', () => updates.install())

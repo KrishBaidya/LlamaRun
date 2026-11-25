@@ -2,7 +2,14 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 
 /** electron-updater, faked: an emitter that records what the app asked of it. */
-const updater = vi.hoisted(() => ({ fake: null as null | (EventEmitter & Record<string, unknown>) }))
+type FakeUpdater = EventEmitter & {
+  setFeedURL: ReturnType<typeof vi.fn>
+  checkForUpdates: ReturnType<typeof vi.fn>
+  quitAndInstall: ReturnType<typeof vi.fn>
+  autoDownload: boolean
+  autoInstallOnAppQuit: boolean
+}
+const updater = vi.hoisted(() => ({ fake: null as FakeUpdater | null }))
 vi.mock('electron-updater', async () => {
   const { EventEmitter } = await import('node:events')
   const fake = Object.assign(new EventEmitter(), {
@@ -12,7 +19,7 @@ vi.mock('electron-updater', async () => {
     autoDownload: false,
     autoInstallOnAppQuit: false
   })
-  updater.fake = fake
+  updater.fake = fake as unknown as FakeUpdater
   return { autoUpdater: fake }
 })
 
@@ -27,7 +34,8 @@ describe('app updates', () => {
   it('read the server’s feed for this platform, download in the background, and restart only when asked', async () => {
     vi.resetModules()
     const { app } = await import('electron')
-    app.isPackaged = true
+    const packaged = app as { isPackaged: boolean }
+    packaged.isPackaged = true
     try {
       const { updates } = await import('../src/main/updates')
       const { BASE_SERVER_URL } = await import('../src/shared/constants')
@@ -47,7 +55,7 @@ describe('app updates', () => {
       updates.install()
       expect(fake.quitAndInstall).toHaveBeenCalledWith(false, true)
     } finally {
-      app.isPackaged = false
+      packaged.isPackaged = false
     }
   })
 })
