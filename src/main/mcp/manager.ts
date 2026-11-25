@@ -144,7 +144,15 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
    * `signIn` names a server that may open the browser to sign in (one the
    * user just added, or clicked Sign in on); others only say they need it.
    */
+  private started = false
+
+  /** Connects the configured servers the first time anything needs them (later calls do nothing). */
+  ensureStarted(): void {
+    if (!this.started) void this.start()
+  }
+
   async start(signIn?: string): Promise<void> {
+    this.started = true
     const gen = ++this.generation
     await this.stop()
     const servers = loadMcpConfig()

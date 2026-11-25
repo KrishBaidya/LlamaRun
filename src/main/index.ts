@@ -148,15 +148,50 @@ if (!app.requestSingleInstanceLock()) {
     analytics.start(settings.get('isFirstRun'))
     registerIpc()
     createTray()
-    createOverlay()
     registerHotkey()
     applyStartup(settings.get('startupEnabled'))
-
-    void mcp.start()
-    void pluginHost.start()
-    void installBundledPlugins()
-    startRoutines()
     startApprovalNotices((id) => chatService.get(id)?.title ?? '')
+
+    // Everything below can wait until the first window is up. A chat that needs MCP tools sooner
+    // starts the servers itself (mcp.ensureStarted), and the hotkey creates the overlay if needed.
+    const later = (ms: number, task: () => unknown): void => {
+      setTimeout(() => {
+        try {
+          const result = task()
+          if (result instanceof Promise) result.catch((err) => logCrash('deferred startup', err))
+        } catch (err) {
+          logCrash('deferred startup', err)
+        }
+      }, ms)
+    }
+    later(1500, createOverlay)
+    later(2500, () => mcp.ensureStarted())
+    later(3000, async () => {
+      await installBundledPlugins()
+      await pluginHost.start()
+    })
+    later(4000, startRoutines)
+    later(4500, startChannels)
+    if (settings.get('computerUse')) later(6000, warmDriver)
+    settings.on('changed', (_all, patch) => {
+      if (patch.computerUse) warmDriver()
+    })
+    // Re-read plan usage shortly after cloud replies (and plan/quota refusals).
+    cloudUsage.on('changed', () => auth.scheduleRefresh())
+    void auth.refreshProfile({ maxAgeMs: PROFILE_FRESH_MS })
+    if (pendingUrl) handleProtocolUrl(pendingUrl)
+
+    const hidden = process.argv.includes('--hidden')
+    if (settings.get('isFirstRun')) openOnboarding()
+    else if (!hidden && !app.isPackaged) showOverlay('launch')
+  }).catch((err) => {
+    logCrash('startup', err)
+    dialog.showErrorBox('Llama Run failed to start', String(err))
+    app.exit(1)
+  })
+
+  /** Telegram and Discord bots the user connected. */
+  function startChannels(): void {
     channelHub.start({
       ask: async (chatId, text, via, options) => {
         const skill = await chatService.slashSkill(text)
@@ -208,23 +243,7 @@ if (!app.requestSingleInstanceLock()) {
         notice.show()
       }
     })
-    if (settings.get('computerUse')) warmDriver()
-    settings.on('changed', (_all, patch) => {
-      if (patch.computerUse) warmDriver()
-    })
-    // Re-read plan usage shortly after cloud replies (and plan/quota refusals).
-    cloudUsage.on('changed', () => auth.scheduleRefresh())
-    void auth.refreshProfile({ maxAgeMs: PROFILE_FRESH_MS })
-    if (pendingUrl) handleProtocolUrl(pendingUrl)
-
-    const hidden = process.argv.includes('--hidden')
-    if (settings.get('isFirstRun')) openOnboarding()
-    else if (!hidden && !app.isPackaged) showOverlay('launch')
-  }).catch((err) => {
-    logCrash('startup', err)
-    dialog.showErrorBox('Llama Run failed to start', String(err))
-    app.exit(1)
-  })
+  }
 
   app.on('web-contents-created', (_e, contents) => {
     contents.on('render-process-gone', (_ev, details) => logCrash('render-process-gone', details.reason))

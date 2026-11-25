@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FoldVertical, Loader2, MessageCircleQuestion, Mic, Pencil, Play, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
 import type { ApprovalAnswer, ApprovalRequest, ChatCompaction, ChatMessage, ToolPart } from '@shared/types'
 import { Markdown } from '@/components/LazyMarkdown'
@@ -72,7 +72,7 @@ function EditBox({ message, changesAfter, onSave, onCancel }: { message: ChatMes
   )
 }
 
-function UserMessage({
+const UserMessage = memo(function UserMessage({
   message,
   chatId,
   busy,
@@ -169,7 +169,7 @@ function UserMessage({
       )}
     </div>
   )
-}
+})
 
 /** Extra line under a plan or quota error explaining the way out. */
 function planHint(message: ChatMessage, pro: boolean, resets: string | null): string | null {
@@ -412,7 +412,7 @@ const AssistantMessage = memo(function AssistantMessage({
                 {p.text}
               </div>
             ) : p.text.trim() ? (
-              <Markdown key={i} text={p.text} />
+              <Markdown key={i} text={p.text} streaming={streaming && i === parts.length - 1} />
             ) : null
           )}
           {streaming && parts[parts.length - 1]?.type === 'tool' && (parts[parts.length - 1] as ToolPart).status !== 'running' && (
@@ -420,7 +420,7 @@ const AssistantMessage = memo(function AssistantMessage({
           )}
         </>
       ) : message.content ? (
-        <Markdown text={message.content} />
+        <Markdown text={message.content} streaming={streaming} />
       ) : streaming ? (
         <span className="shimmer-text w-fit text-sm">{message.tools?.length ? 'Using tools…' : 'Thinking…'}</span>
       ) : null}
@@ -701,6 +701,16 @@ export function MessageList({
   const stick = useRef(true)
   const last = messages[messages.length - 1]
   const lastLength = last?.content.length ?? 0
+  // For each message: did a later reply change files that are still changed? (One pass, not one per message.)
+  const changesAfter = useMemo(() => {
+    const out: boolean[] = new Array(messages.length).fill(false)
+    let seen = false
+    for (let i = messages.length - 1; i >= 0; i--) {
+      out[i] = seen
+      if (messages[i].changedFiles?.length && !messages[i].undoneFiles) seen = true
+    }
+    return out
+  }, [messages])
 
   useEffect(() => {
     const el = scroller.current
@@ -725,7 +735,7 @@ export function MessageList({
         {messages.map((m, i) => (
           <Fragment key={m.id}>
             {m.role === 'user' ? (
-              <UserMessage message={m} chatId={chatId} busy={busy} changesAfter={messages.slice(i + 1).some((n) => n.changedFiles?.length && !n.undoneFiles)} />
+              <UserMessage message={m} chatId={chatId} busy={busy} changesAfter={changesAfter[i]} />
             ) : (
               <AssistantMessage chatId={chatId} message={m} isLast={i === messages.length - 1} busy={busy} onRetry={onRetry} onContinue={onContinue} />
             )}

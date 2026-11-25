@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { Download, Folder, LoaderCircle, MoreHorizontal, Pencil, Search, Settings2, SquarePen, Trash2 } from 'lucide-react'
 import type { ChatSummary } from '@shared/types'
 import {
@@ -97,7 +97,7 @@ function ChatRow({
   )
 }
 
-export function ChatSidebar({
+export const ChatSidebar = memo(function ChatSidebar({
   chats,
   activeId,
   onSelect,
@@ -206,4 +206,4 @@ export function ChatSidebar({
       </AlertDialog>
     </aside>
   )
-}
+})

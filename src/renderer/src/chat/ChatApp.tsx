@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FoldVertical, MessageSquare } from 'lucide-react'
 import type { ChatAttachment, ChatSetup, ThinkingChoice } from '@shared/types'
 import { PlanToggle } from '@/components/chat/PlanToggle'
@@ -61,63 +61,59 @@ export function ChatApp() {
     return () => window.removeEventListener('keydown', onKey)
   }, [select])
 
+  // Everything the composer shows comes from these, which don't change while a reply streams in,
+  // so the composer (and its pickers) skip re-rendering on every token.
+  const id = chat?.id ?? null
   const model = chat?.model || draftModel
-  const setModel = (m: string): void => {
-    if (chat) void api.chats.setModel(chat.id, m)
-    else setDraftModel(m)
-  }
-  // Before the chat exists, the choice waits here and goes with its first message.
+  // Before the chat exists, the choices wait here and go with its first message.
   const thinking = chat ? chat.thinking : draftThinking
-  const setThinking = (t: ThinkingChoice | undefined): void => {
-    if (chat) void api.chats.setThinking(chat.id, t ?? null)
-    else setDraftThinking(t)
-  }
   const plan = chat ? !!chat.plan : !!draftSetup.plan
-  const setPlan = (p: boolean): void => {
-    if (chat) void api.chats.setPlan(chat.id, p)
-    else setDraftSetup((s) => ({ ...s, plan: p }))
-  }
   const project = chat ? chat.project : draftSetup.project
-  const setProject = (folder: string | undefined): void => {
-    if (chat) void api.chats.setProject(chat.id, folder ?? null)
-    else setDraftSetup((s) => ({ ...s, project: folder }))
-  }
-  const recentProjects = [...new Set((chats ?? []).map((c) => c.project).filter((p): p is string => !!p))]
   const hasThread = !!chat?.messages.length
-  const onSend = (text: string, attachments: ChatAttachment[]): Promise<unknown> | void => {
-    if (/^\/new\s*$/i.test(text)) return select(null)
-    return send(text, model, attachments, chat ? undefined : draftThinking, chat ? undefined : draftSetup)
-  }
   const last = chat?.messages[chat.messages.length - 1]
-  const version = `${chat?.id}:${chat?.messages.length}:${last?.status}:${chat?.compaction?.createdAt ?? 0}`
+  const version = `${id}:${chat?.messages.length}:${last?.status}:${chat?.compaction?.createdAt ?? 0}`
+  const recentProjects = useMemo(() => [...new Set((chats ?? []).map((c) => c.project).filter((p): p is string => !!p))], [chats])
+
+  const setModel = useCallback((m: string) => (id ? void api.chats.setModel(id, m) : setDraftModel(m)), [id])
+  const setThinking = useCallback((t: ThinkingChoice | undefined) => (id ? void api.chats.setThinking(id, t ?? null) : setDraftThinking(t)), [id])
+  const setPlan = useCallback((p: boolean) => (id ? void api.chats.setPlan(id, p) : setDraftSetup((s) => ({ ...s, plan: p }))), [id])
+  const setProject = useCallback(
+    (folder: string | undefined) => (id ? void api.chats.setProject(id, folder ?? null) : setDraftSetup((s) => ({ ...s, project: folder }))),
+    [id]
+  )
+  const onSend = useCallback(
+    (text: string, attachments: ChatAttachment[]): Promise<unknown> | void => {
+      if (/^\/new\s*$/i.test(text)) return select(null)
+      return send(text, model, attachments, id ? undefined : draftThinking, id ? undefined : draftSetup)
+    },
+    [select, send, model, id, draftThinking, draftSetup]
+  )
+  const onCompact = useCallback(() => void compact(), [compact])
+  const onNew = useCallback(() => select(null), [select])
 
   const composerEl = (
-    <Composer
-      ref={composer}
+    <ChatComposer
+      composerRef={composer}
+      chatId={id}
       busy={busy}
-      autoFocus
-      size={hasThread ? 'default' : 'hero'}
-      placeholder={hasThread ? 'Reply…' : 'Ask anything…'}
+      hasThread={hasThread}
+      model={model}
+      thinking={thinking}
+      plan={plan}
+      project={project}
+      recentProjects={recentProjects}
+      version={version}
+      queued={queued}
       onSend={onSend}
       onStop={stop}
-      onQueue={chat ? queue : undefined}
-      plugins
-      chatId={chat?.id ?? null}
-      above={<QueuedMessages items={queued} busy={busy} onSteer={steer} onRemove={unqueue} />}
-      toolbar={
-        <>
-          <ModelPicker value={model} onChange={setModel} />
-          <ThinkingPicker model={model} value={thinking} onChange={setThinking} />
-          <ProjectPicker value={project} recent={recentProjects} onChange={setProject} />
-          <PlanToggle value={plan} onChange={setPlan} />
-        </>
-      }
-      status={
-        <>
-          <PluginStatusItems />
-          <ContextRing chatId={hasThread ? chat!.id : null} model={model} version={version} onCompact={() => void compact()} />
-        </>
-      }
+      onQueue={queue}
+      onSteer={steer}
+      onUnqueue={unqueue}
+      onCompact={onCompact}
+      setModel={setModel}
+      setThinking={setThinking}
+      setPlan={setPlan}
+      setProject={setProject}
     />
   )
 
@@ -125,7 +121,7 @@ export function ChatApp() {
     <TooltipProvider>
       <McpAppPanelProvider chatId={hasThread ? chat!.id : null}>
       <div className="flex h-full">
-        <ChatSidebar chats={chats} activeId={chatId} onSelect={select} onNew={() => select(null)} />
+        <ChatSidebar chats={chats} activeId={chatId} onSelect={select} onNew={onNew} />
         <main className="flex min-w-0 flex-1 flex-col">
           <TitleBar>
             <span className="min-w-0 truncate text-sm font-medium">{hasThread ? chat!.title : 'New chat'}</span>
@@ -182,3 +178,58 @@ export function ChatApp() {
     </TooltipProvider>
   )
 }
+
+const ChatComposer = memo(function ChatComposer(props: {
+  composerRef: React.RefObject<ComposerHandle | null>
+  chatId: string | null
+  busy: boolean
+  hasThread: boolean
+  model: string
+  thinking: ThinkingChoice | undefined
+  plan: boolean
+  project: string | undefined
+  recentProjects: string[]
+  version: string
+  queued: ReturnType<typeof useChat>['queued']
+  onSend: (text: string, attachments: ChatAttachment[]) => Promise<unknown> | void
+  onStop: () => void
+  onQueue: ReturnType<typeof useChat>['queue']
+  onSteer: ReturnType<typeof useChat>['steer']
+  onUnqueue: ReturnType<typeof useChat>['unqueue']
+  onCompact: () => void
+  setModel: (m: string) => void
+  setThinking: (t: ThinkingChoice | undefined) => void
+  setPlan: (p: boolean) => void
+  setProject: (folder: string | undefined) => void
+}) {
+  const { chatId, busy, hasThread, model } = props
+  return (
+    <Composer
+      ref={props.composerRef}
+      busy={busy}
+      autoFocus
+      size={hasThread ? 'default' : 'hero'}
+      placeholder={hasThread ? 'Reply…' : 'Ask anything…'}
+      onSend={props.onSend}
+      onStop={props.onStop}
+      onQueue={chatId ? props.onQueue : undefined}
+      plugins
+      chatId={chatId}
+      above={<QueuedMessages items={props.queued} busy={busy} onSteer={props.onSteer} onRemove={props.onUnqueue} />}
+      toolbar={
+        <>
+          <ModelPicker value={model} onChange={props.setModel} />
+          <ThinkingPicker model={model} value={props.thinking} onChange={props.setThinking} />
+          <ProjectPicker value={props.project} recent={props.recentProjects} onChange={props.setProject} />
+          <PlanToggle value={props.plan} onChange={props.setPlan} />
+        </>
+      }
+      status={
+        <>
+          <PluginStatusItems />
+          <ContextRing chatId={hasThread ? chatId : null} model={model} version={props.version} onCompact={props.onCompact} />
+        </>
+      }
+    />
+  )
+})

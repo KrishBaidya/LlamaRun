@@ -148,6 +148,7 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
     ...(options.shell && !options.routine ? [bundleInstallTool] : [])
   ]
   const ownNames = new Set(own.map((t) => t.name))
+  mcp.ensureStarted()
   const mcpTools = mcp.tools().filter((t) => !isBuiltinTool(t.name) && !ownNames.has(t.name))
   const pluginTools = pluginHost.modelTools(new Set([...own, ...mcpTools].map((t) => t.name)))
   if (!own.length && !mcpTools.length && !pluginTools.length) return undefined

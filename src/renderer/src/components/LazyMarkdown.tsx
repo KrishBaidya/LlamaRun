@@ -1,4 +1,5 @@
 import { lazy, memo, Suspense } from 'react'
+import { markdownBlocks } from '@shared/markdownBlocks'
 import { cn } from '@/lib/utils'
 
 const load = () => import('./markdown')
@@ -10,11 +11,22 @@ if (typeof window !== 'undefined') (window.requestIdleCallback ?? setTimeout)(()
 /**
  * Markdown, with the parser and highlighter loaded on first use instead of when
  * the window opens. Until then the text shows as it is.
+ *
+ * While a reply streams, each finished paragraph is parsed once and kept; only
+ * the paragraph still being written is parsed again as text arrives.
  */
-export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
+export const Markdown = memo(function Markdown({ text, className, streaming }: { text: string; className?: string; streaming?: boolean }) {
   return (
     <Suspense fallback={<div className={cn('markdown whitespace-pre-wrap', className)}>{text}</div>}>
-      <Real text={text} className={className} />
+      {streaming ? (
+        <div className="flex flex-col">
+          {markdownBlocks(text).map((block, i) => (
+            <Real key={i} text={block} className={className} />
+          ))}
+        </div>
+      ) : (
+        <Real text={text} className={className} />
+      )}
     </Suspense>
   )
 })
