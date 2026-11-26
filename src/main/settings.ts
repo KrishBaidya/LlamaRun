@@ -36,7 +36,8 @@ const DEFAULT_SETTINGS: Settings = {
   computerAllowedApps: [],
   computerBlockedApps: [],
   telemetryEnabled: true,
-  tintedGlass: false
+  tintedGlass: false,
+  pluginAutoUpdate: true
 }
 
 class SettingsStore extends EventEmitter<{ changed: [Settings, Partial<Settings>] }> {

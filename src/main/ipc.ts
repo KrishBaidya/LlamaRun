@@ -47,6 +47,10 @@ import { hideTrayFlyout, resizeTrayFlyout } from './windows/trayFlyout'
 import { updates } from './updates'
 import { downloadPlugin, listMarketplace } from './plugins/marketplace'
 import { sync, syncLocalChats } from './sync'
+import { checkPluginUpdates } from './plugins/updater'
+import { rollbackPlugin } from './plugins/evolve'
+import { listVersions } from './plugins/versions'
+import { healthOf } from './plugins/health'
 import { openSettings } from './windows/settings'
 
 export function broadcast<E extends EventChannel>(channel: E, payload: EventChannels[E]): void {
@@ -275,6 +279,13 @@ export function registerIpc(): void {
 
   handle('overlay:hide', () => hideOverlay())
   handle('tray:hide', () => hideTrayFlyout())
+  handle('plugins:checkUpdates', () => checkPluginUpdates())
+  handle('plugins:versions', (_e, id) => listVersions(String(id)))
+  handle('plugins:rollback', async (_e, id, version) => {
+    await rollbackPlugin(String(id), String(version))
+    return pluginHost.list
+  })
+  handle('plugins:health', (_e, id) => healthOf(String(id)))
   handle('marketplace:list', (_e, query) => listMarketplace(typeof query === 'string' ? query : ''))
   handle('marketplace:download', (_e, id, version) => downloadPlugin(String(id), typeof version === 'string' ? version : 'latest'))
   handle('updates:status', () => updates.status)

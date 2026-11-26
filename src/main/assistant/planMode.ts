@@ -10,6 +10,7 @@ export const READ_ONLY_TOOLS = [
   'chat_read',
   'skill_load',
   'skill_read_file',
+  'plugin_source',
   'todo_update',
   'wait'
 ]

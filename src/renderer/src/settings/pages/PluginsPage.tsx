@@ -13,7 +13,8 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
-  ShieldCheck
+  ShieldCheck,
+  Sparkles
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ClaudePlugins } from '../ClaudePlugins'
@@ -27,7 +28,7 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { api, useIpcEvent } from '@/hooks/use-llamarun'
+import { api, useIpcEvent, useSettings } from '@/hooks/use-llamarun'
 import { errorMessage } from '@/lib/utils'
 import { EmptyState, Page, PageHeader } from '../components'
 import { PermissionConsentDialog, type ConsentRequest } from '../PermissionConsentDialog'
@@ -96,7 +97,8 @@ function useInstaller(onInstalled?: (list: PluginInfo[]) => void) {
     previouslyGranted: inspection.existing?.granted,
     note: [
       inspection.kind === 'link' ? 'Linked plugins run from their folder and restart when you save a file.' : '',
-      inspection.hasRequirements ? 'Its Python packages (requirements.txt) will be downloaded now.' : ''
+      inspection.hasRequirements ? 'Its Python packages (requirements.txt) will be downloaded now.' : '',
+      inspection.contributes ? `It adds ${contributionText(inspection.contributes)}.` : ''
     ]
       .filter(Boolean)
       .join(' '),
@@ -158,6 +160,16 @@ function PluginRow({ plugin, onToggle, onOpen, update, onUpdate }: { plugin: Plu
             </Badge>
           )}
           {plugin.legacy && <Badge variant="outline">Full access</Badge>}
+          {plugin.evolved && (
+            <Badge variant="outline" title="Llama Run changed this version here; updates wait for you">
+              <Sparkles /> Improved here
+            </Badge>
+          )}
+          {!!plugin.failures && (
+            <Badge variant="outline" className="border-warning/40 text-warning" title="Crashes, failed loads, hooks and tools that threw in the last day">
+              {plugin.failures} failure{plugin.failures === 1 ? '' : 's'} today
+            </Badge>
+          )}
           {update && (
             <Badge className="border-transparent bg-(--accent-soft) text-primary">
               <Download /> Update available · {update}
@@ -279,6 +291,8 @@ function InstalledPlugins({ market }: { market: MarketplacePlugin[] | null }) {
         </Button>
       </div>
 
+      <AutoUpdate />
+
       {status?.state === 'unavailable' && (
         <Card className="border-destructive/40 px-5 py-4 text-sm">
           <div className="font-medium text-destructive">Python runtime unavailable</div>
@@ -314,6 +328,43 @@ function InstalledPlugins({ market }: { market: MarketplacePlugin[] | null }) {
       )}
       {installer.dialog}
     </div>
+  )
+}
+
+/** Verified plugins update themselves; this turns that off, or looks for updates now. */
+function AutoUpdate() {
+  const [settings, update] = useSettings()
+  const [checking, setChecking] = useState(false)
+  if (!settings) return null
+  const check = async (): Promise<void> => {
+    setChecking(true)
+    try {
+      const result = await api.plugins.checkUpdates()
+      const parts = [
+        result.updated.length ? `Updated ${result.updated.map((u) => `${u.name} ${u.version}`).join(', ')}` : '',
+        result.available.length ? `${result.available.length} waiting for you to update` : '',
+        result.failed.length ? `${result.failed.length} couldn’t update` : ''
+      ].filter(Boolean)
+      toast.success(parts.join(' · ') || 'Every plugin is up to date')
+    } catch (err) {
+      toast.error(errorMessage(err))
+    } finally {
+      setChecking(false)
+    }
+  }
+  return (
+    <Card className="flex-row items-center gap-4 px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-medium">Update verified plugins automatically</div>
+        <div className="text-xs text-muted-foreground">
+          Daily, when the new version asks for nothing more. The version it replaces is kept, and put back if the new one doesn’t load.
+        </div>
+      </div>
+      <Button variant="outline" size="sm" disabled={checking} onClick={() => void check()}>
+        {checking ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} Check now
+      </Button>
+      <Switch checked={settings.pluginAutoUpdate !== false} onCheckedChange={(on) => void update({ pluginAutoUpdate: on })} aria-label="Update verified plugins automatically" />
+    </Card>
   )
 }
 

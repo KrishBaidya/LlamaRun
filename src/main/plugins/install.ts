@@ -7,6 +7,7 @@ import { pluginsDir, pythonExecutable } from '../paths'
 import { settings } from '../settings'
 import { readManifest } from './manifest'
 import { describePermissions } from './permissions'
+import { backupVersion } from './versions'
 
 const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules'])
 
@@ -103,7 +104,8 @@ export async function inspectPlugin(source: string, kind: PluginInspection['kind
       sdkVersion: manifest.sdkVersion,
       permissions: describePermissions(manifest.permissions),
       existing,
-      hasRequirements: existsSync(join(root, 'requirements.txt'))
+      hasRequirements: existsSync(join(root, 'requirements.txt')),
+      ...(Object.keys(manifest.contributes).length ? { contributes: manifest.contributes } : {})
     }
     inspected.set(`${kind}:${source}`, inspection)
     return inspection
@@ -136,6 +138,8 @@ export async function installPlugin(source: string, kind: PluginInspection['kind
       const manifest = readManifest(root)
       id = idFor(kind, source, root, tmp)
       const dest = join(pluginsDir(), id)
+      // The version being replaced stays available to go back to.
+      backupVersion(id, dest)
       rmSync(dest, { recursive: true, force: true })
       cpSync(root, dest, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
       await installRequirements(dest)

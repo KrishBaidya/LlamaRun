@@ -1,0 +1,190 @@
+import { generateKeyPairSync, sign } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PluginInfo } from '../src/shared/types'
+
+const host = vi.hoisted(() => ({ plugins: [] as Partial<PluginInfo>[], next: 'running' as string, swaps: 0 }))
+vi.mock('../src/main/plugins/host', () => ({
+  pluginHost: {
+    get list() {
+      return host.plugins
+    },
+    swap: vi.fn(async (id: string, replace: () => unknown) => {
+      await replace()
+      host.swaps++
+      const p = host.plugins.find((x) => x.id === id)!
+      const version = JSON.parse(readFileSync(join(p.folder!, 'plugin.json'), 'utf8')).version
+      Object.assign(p, { version, state: host.swaps === 1 ? host.next : 'running', error: host.swaps === 1 && host.next === 'error' ? 'ImportError: no module' : undefined })
+      return { ...p }
+    }),
+    log: vi.fn()
+  }
+}))
+const asked = vi.hoisted(() => ({ requests: [] as { kind?: string; title: string; detail: string }[], answer: 'once' as 'once' | 'deny' }))
+vi.mock('../src/main/assistant/approval', () => ({
+  askApproval: vi.fn(async (_chat: string | undefined, request: { kind?: string; title: string; detail: string }) => {
+    asked.requests.push(request)
+    return asked.answer
+  })
+}))
+
+const { bumpPatch, evolvePlugin, unifiedDiff } = await import('../src/main/plugins/evolve')
+const { backupVersion, listVersions, replaceFolder } = await import('../src/main/plugins/versions')
+const { describeHealth, recentFailures, recordHealth } = await import('../src/main/plugins/health')
+const { verifyPublisher } = await import('../src/main/plugins/marketplace')
+const { validateManifest } = await import('../src/main/plugins/manifest')
+const { pluginsDir } = await import('../src/main/paths')
+
+const manifest = (version: string, extra: Record<string, unknown> = {}) => ({
+  name: 'Word Count',
+  description: 'Counts words',
+  version,
+  author: 'Test',
+  sdk_version: '1.7',
+  entry: { module: 'word_count', class: 'WordCount' },
+  permissions: [],
+  ...extra
+})
+
+/** An installed plugin folder, and the host's view of it. */
+function install(id: string, version = '1.0.0', code = 'def count(text):\n    return len(text.split())\n'): string {
+  const folder = join(pluginsDir(), id)
+  mkdirSync(join(folder, '.deps'), { recursive: true })
+  writeFileSync(join(folder, 'plugin.json'), JSON.stringify(manifest(version)))
+  writeFileSync(join(folder, 'word_count.py'), code)
+  writeFileSync(join(folder, '.deps', 'kept.txt'), 'installed package')
+  host.plugins = [{ id, name: 'Word Count', folder, version, linked: false, permissions: [], granted: [], state: 'running', sdkVersion: '1.7' }]
+  return folder
+}
+
+beforeEach(() => {
+  host.next = 'running'
+  host.swaps = 0
+  asked.requests = []
+  asked.answer = 'once'
+})
+
+describe('plugins that improve themselves', () => {
+  it('stage the model’s change, show the diff, and apply it as the next patch version with the old one kept', async () => {
+    const folder = install('word_count')
+    const result = await evolvePlugin(
+      { plugin: 'Word Count', goal: 'Count words split by any whitespace', files: { 'word_count.py': 'def count(text):\n    return len(text.split(None))\n' } },
+      'chat-1'
+    )
+    expect(asked.requests[0]).toMatchObject({ kind: 'change', title: 'Update Word Count to 1.0.1?' })
+    expect(asked.requests[0].detail).toContain('-    return len(text.split())\n+    return len(text.split(None))')
+    expect(asked.requests[0].detail).toContain('It has no tests of its own')
+    expect(result).toMatch(/now 1\.0\.1/)
+    expect(readFileSync(join(folder, 'word_count.py'), 'utf8')).toContain('split(None)')
+    // Installed packages stay, and 1.0.0 is kept to go back to.
+    expect(readFileSync(join(folder, '.deps', 'kept.txt'), 'utf8')).toBe('installed package')
+    expect(listVersions('word_count').map((v) => v.version)).toEqual(['1.0.0'])
+  }, 30_000)
+
+  it('change nothing when the new version doesn’t compile, and tell the model why', async () => {
+    const folder = install('broken_fix')
+    const result = await evolvePlugin({ plugin: 'broken_fix', goal: 'Faster', files: { 'word_count.py': 'def count(text)\n    return 0\n' } })
+    expect(result).toMatch(/doesn’t compile, so nothing was changed/)
+    expect(result).toMatch(/SyntaxError/)
+    expect(asked.requests).toHaveLength(0)
+    expect(readFileSync(join(folder, 'word_count.py'), 'utf8')).toContain('text.split()')
+  }, 30_000)
+
+  it('leave the plugin as it was when the user doesn’t apply the change', async () => {
+    const folder = install('declined')
+    asked.answer = 'deny'
+    expect(await evolvePlugin({ plugin: 'declined', goal: 'x', files: { 'word_count.py': 'X = 1\n' } })).toMatch(/chose not to apply/)
+    expect(readFileSync(join(folder, 'word_count.py'), 'utf8')).toContain('text.split()')
+  }, 30_000)
+
+  it('put the previous version back at once when the new one doesn’t load', async () => {
+    const folder = install('rolls_back')
+    host.next = 'error'
+    const result = await evolvePlugin({ plugin: 'rolls_back', goal: 'Use a helper', files: { 'word_count.py': 'import missing_helper\n' } })
+    expect(result).toMatch(/didn't load \(ImportError: no module\), so 1\.0\.0 was put back/)
+    expect(readFileSync(join(folder, 'word_count.py'), 'utf8')).toContain('text.split()')
+    expect(JSON.parse(readFileSync(join(folder, 'plugin.json'), 'utf8')).version).toBe('1.0.0')
+  }, 30_000)
+
+  it('refuse paths outside the plugin and a changed entry module', async () => {
+    install('guarded')
+    await expect(evolvePlugin({ plugin: 'guarded', goal: 'x', files: { '../escape.py': 'X = 1\n' } })).rejects.toThrow(/isn't a path inside the plugin/)
+    await expect(evolvePlugin({ plugin: 'guarded', goal: 'x', files: { 'plugin.json': JSON.stringify(manifest('1.0.0', { entry: { module: 'other', class: 'WordCount' } })) } })).rejects.toThrow(/Keep "entry.module"/)
+  }, 30_000)
+
+  it('write diffs with context, and number versions', () => {
+    expect(unifiedDiff('a\nb\nc\nd\ne\nf\ng\nh\ni', 'a\nb\nc\nd\nE\nf\ng\nh\ni')).toBe('@@ -2,7 +2,7 @@\n b\n c\n d\n-e\n+E\n f\n g\n h')
+    expect(bumpPatch('1.4.2')).toBe('1.4.3')
+    expect(bumpPatch('2.0')).toBe('2.0.1')
+  })
+})
+
+describe('earlier plugin versions', () => {
+  it('keep the last three, newest first, without installed packages', async () => {
+    const folder = install('kept_versions', '1.0.0')
+    for (const v of ['1.0.0', '1.1.0', '1.2.0', '1.3.0']) {
+      writeFileSync(join(folder, 'plugin.json'), JSON.stringify(manifest(v)))
+      backupVersion('kept_versions', folder)
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    expect(listVersions('kept_versions').map((v) => v.version)).toEqual(['1.3.0', '1.2.0', '1.1.0'])
+  })
+
+  it('replace a folder’s files but keep its installed packages', () => {
+    const folder = install('replaced')
+    const source = join(pluginsDir(), '..', 'replacement')
+    mkdirSync(source, { recursive: true })
+    writeFileSync(join(source, 'plugin.json'), JSON.stringify(manifest('2.0.0')))
+    replaceFolder(folder, source)
+    expect(existsSync(join(folder, 'word_count.py'))).toBe(false)
+    expect(existsSync(join(folder, '.deps', 'kept.txt'))).toBe(true)
+  })
+})
+
+describe('plugin health log', () => {
+  it('keeps failures for the installed version and starts over with a new one', () => {
+    recordHealth('flaky', '1.0.0', 'crash', 'process exited (code 1)', 1000)
+    recordHealth('flaky', '1.0.0', 'tool', 'summarize: timed out', 2000)
+    expect(recentFailures('flaky', '1.0.0', 3000)).toBe(2)
+    expect(describeHealth('flaky', '1.0.0')).toMatch(/\[crash\] process exited \(code 1\)\n.*\[tool\] summarize: timed out/)
+    recordHealth('flaky', '1.0.1', 'hook', 'on_before_text_generation: KeyError', 4000)
+    expect(recentFailures('flaky', '1.0.0', 5000)).toBe(0)
+    expect(recentFailures('flaky', '1.0.1', 5000)).toBe(1)
+  })
+})
+
+describe('publisher signatures', () => {
+  const pair = () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    const raw = publicKey.export({ format: 'der', type: 'spki' }).subarray(12)
+    return { key: raw.toString('base64'), sign: (bytes: Buffer) => sign(null, bytes, privateKey).toString('base64') }
+  }
+  const zip = Buffer.from('PK plugin bytes')
+
+  it('accept a version signed with the publisher’s key and remember the key', () => {
+    const p = pair()
+    expect(() => verifyPublisher('signed_one', '1.0.0', p.key, p.sign(zip), zip)).not.toThrow()
+    // Remembered: a listing that later drops the key still needs the signature.
+    expect(() => verifyPublisher('signed_one', '1.0.1', undefined, undefined, zip)).toThrow(/isn't signed/)
+  })
+
+  it('refuse a different key, a bad signature, or tampered bytes', () => {
+    const p = pair()
+    const other = pair()
+    verifyPublisher('signed_two', '1.0.0', p.key, p.sign(zip), zip)
+    expect(() => verifyPublisher('signed_two', '1.1.0', other.key, other.sign(zip), zip)).toThrow(/publisher key changed/)
+    expect(() => verifyPublisher('signed_two', '1.1.0', p.key, other.sign(zip), zip)).toThrow(/doesn't match its publisher's key/)
+    expect(() => verifyPublisher('signed_two', '1.1.0', p.key, p.sign(zip), Buffer.from('PK other bytes'))).toThrow(/doesn't match/)
+  })
+
+  it('let unsigned plugins through when no key was ever listed', () => {
+    expect(() => verifyPublisher('unsigned', '1.0.0', undefined, undefined, zip)).not.toThrow()
+  })
+})
+
+describe('manifest contributes (SDK 1.7)', () => {
+  it('lists what a plugin adds, leaving out empty kinds', () => {
+    expect(validateManifest(manifest('1.0.0', { contributes: { tools: ['count_words'], commands: [], skills: ['wordsmith'] } })).contributes).toEqual({ tools: ['count_words'], skills: ['wordsmith'] })
+  })
+})

@@ -1,0 +1,79 @@
+import { Notification } from 'electron'
+import type { PluginInfo, PluginUpdateCheck } from '@shared/types'
+import { isNewer } from '@shared/semver'
+import { iconPath } from '../paths'
+import { settings } from '../settings'
+import { rollbackPlugin } from './evolve'
+import { pluginHost } from './host'
+import { installPlugin } from './install'
+import { downloadPlugin, listMarketplace } from './marketplace'
+
+/**
+ * Installed plugins keep up with the marketplace: checked a minute after launch and then
+ * daily. A verified plugin updates itself when the new version asks for nothing it wasn't
+ * already given; anything else (unverified, new permissions, changed here by the model)
+ * waits for the user's "Update" in Settings › Plugins. An update that doesn't load is
+ * rolled back to the version it replaced.
+ */
+
+const FIRST_CHECK_MS = 60_000
+const PERIOD_MS = 24 * 60 * 60_000
+
+const failed = (info: PluginInfo | undefined): boolean => !info || info.state === 'error' || info.state === 'crashed'
+
+/** Downloads (checked against the listed SHA-256 and the publisher's signature), installs with the same grants, and rolls back if it doesn't load. */
+export async function updatePlugin(plugin: PluginInfo, version: string): Promise<PluginInfo | undefined> {
+  const inspection = await downloadPlugin(plugin.id, version)
+  if (inspection.id !== plugin.id) throw new Error(`The download installs as "${inspection.id}", not "${plugin.id}".`)
+  const asksMore = inspection.permissions.map((p) => p.id).filter((p) => !plugin.granted.includes(p))
+  if (asksMore.length) throw new Error(`${plugin.name} ${version} asks for ${asksMore.join(', ')}: update it from Settings › Plugins to review that.`)
+  const info = await pluginHost.swap(plugin.id, async () => {
+    await installPlugin(inspection.source, 'zip', plugin.granted)
+  })
+  if (failed(info)) {
+    await rollbackPlugin(plugin.id, plugin.version)
+    throw new Error(`${plugin.name} ${version} didn't load (${info?.error ?? info?.state}), so ${plugin.version} was put back.`)
+  }
+  return info
+}
+
+export async function checkPluginUpdates(auto = settings.get('pluginAutoUpdate') !== false): Promise<PluginUpdateCheck> {
+  const result: PluginUpdateCheck = { checkedAt: Date.now(), updated: [], available: [], failed: [] }
+  const installed = pluginHost.list.filter((p) => !p.linked && p.version)
+  if (!installed.length) return result
+  const market = await listMarketplace()
+  for (const plugin of installed) {
+    const listed = market.find((m) => m.id === plugin.id)
+    if (!listed || !isNewer(listed.latest.version, plugin.version)) continue
+    const entry = { id: plugin.id, name: plugin.name, version: listed.latest.version }
+    const asksMore = listed.latest.permissions.some((p) => !plugin.granted.includes(p as never))
+    if (!auto || !listed.verified || plugin.evolved || plugin.state === 'needs-consent' || asksMore) {
+      result.available.push(entry)
+      continue
+    }
+    try {
+      await updatePlugin(plugin, listed.latest.version)
+      result.updated.push(entry)
+      pluginHost.log('info', `updated to ${entry.version}`, plugin.name)
+    } catch (err) {
+      result.failed.push({ ...entry, error: (err as Error).message })
+      pluginHost.log('error', `update to ${entry.version} failed: ${(err as Error).message}`, plugin.name)
+    }
+  }
+  if (result.updated.length && Notification.isSupported()) {
+    const names = result.updated.map((u) => `${u.name} ${u.version}`).join(', ')
+    new Notification({ title: 'Plugins updated', body: names, icon: iconPath(), silent: true }).show()
+  }
+  return result
+}
+
+let timer: ReturnType<typeof setInterval> | undefined
+
+/** Checks a minute after launch, then once a day. */
+export function startPluginUpdates(): void {
+  if (timer) return
+  const check = (): void => void checkPluginUpdates().catch((err) => pluginHost.log('warning', `couldn't check for plugin updates: ${(err as Error).message}`))
+  setTimeout(check, FIRST_CHECK_MS).unref?.()
+  timer = setInterval(check, PERIOD_MS)
+  timer.unref?.()
+}

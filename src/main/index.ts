@@ -12,6 +12,7 @@ import { registerHotkey } from './hotkey'
 import { applyStartup, registerIpc } from './ipc'
 import { updates } from './updates'
 import { startSync } from './sync'
+import { startPluginUpdates } from './plugins/updater'
 import { cloudUsage } from './llm/cloud'
 import { mcp } from './mcp/manager'
 import { logsDir } from './paths'
@@ -171,6 +172,8 @@ if (!app.requestSingleInstanceLock()) {
     later(3000, async () => {
       await installBundledPlugins()
       await pluginHost.start()
+      // Then keep them up to date with the marketplace.
+      startPluginUpdates()
     })
     later(4000, startRoutines)
     later(4500, startChannels)

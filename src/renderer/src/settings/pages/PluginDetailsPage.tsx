@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { ArrowLeft, Blocks, FolderOpen, LoaderCircle, MoreHorizontal, Play, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
+import { ArrowLeft, Blocks, FolderOpen, History, LoaderCircle, MoreHorizontal, Play, RefreshCw, ShieldAlert, Sparkles, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import type { PermissionInfo, PluginInfo, PluginPermission, PluginSettingsView } from '@shared/types'
+import type { PermissionInfo, PluginHealth, PluginInfo, PluginPermission, PluginSettingsView, PluginVersionInfo } from '@shared/types'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -144,6 +144,81 @@ function Permissions({
           </div>
         ))}
     </Card>
+  )
+}
+
+/** What went wrong lately, and a way to have Llama Run fix it (it reads these, proposes a change, and you review the diff). */
+function Failures({ plugin }: { plugin: PluginInfo }) {
+  const [health, setHealth] = useState<PluginHealth | null>(null)
+  useEffect(() => void api.plugins.health(plugin.id).then(setHealth), [plugin.id, plugin.failures])
+  const events = (health?.version === plugin.version ? health.events : []).slice(-8).reverse()
+  if (!events.length) return null
+  const fix = async (): Promise<void> => {
+    try {
+      const chatId = await api.chats.send(null, `The ${plugin.name} plugin keeps failing. Find out why from its failures and code, and propose a fix.`)
+      await api.app.openChat(chatId)
+    } catch (err) {
+      toast.error(errorMessage(err))
+    }
+  }
+  return (
+    <Section title="Recent failures" description="Crashes, failed loads, and hooks or tools that threw, for this version.">
+      <Card className="gap-0 py-2">
+        {events.map((e) => (
+          <div key={`${e.at}-${e.message}`} className="flex gap-4 px-5 py-1.5 text-xs">
+            <span className="w-32 shrink-0 text-muted-foreground">{new Date(e.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</span>
+            <span className="w-12 shrink-0 text-muted-foreground">{e.kind}</span>
+            <span className="min-w-0 break-words" data-selectable>
+              {e.message}
+            </span>
+          </div>
+        ))}
+        {!plugin.linked && (
+          <div className="px-5 pt-2 pb-1">
+            <Button size="sm" variant="outline" onClick={() => void fix()}>
+              <Sparkles /> Fix with Llama Run
+            </Button>
+          </div>
+        )}
+      </Card>
+    </Section>
+  )
+}
+
+/** Versions kept when another replaced this one: going back is one click. */
+function EarlierVersions({ plugin, onRestored }: { plugin: PluginInfo; onRestored: (list: PluginInfo[]) => void }) {
+  const [versions, setVersions] = useState<PluginVersionInfo[]>([])
+  const [busy, setBusy] = useState<string | null>(null)
+  useEffect(() => void api.plugins.versions(plugin.id).then(setVersions), [plugin.id, plugin.version])
+  const shown = versions.filter((v) => v.version !== plugin.version)
+  if (plugin.linked || !shown.length) return null
+  const restore = async (version: string): Promise<void> => {
+    setBusy(version)
+    try {
+      onRestored(await api.plugins.rollback(plugin.id, version))
+      toast.success(`${plugin.name} is back on ${version}`)
+    } catch (err) {
+      toast.error(errorMessage(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+  return (
+    <Section title="Earlier versions" description="Kept when an update or an improvement replaced them.">
+      <Card className="gap-0 divide-y py-0">
+        {shown.map((v) => (
+          <div key={v.version} className="flex items-center gap-3 px-5 py-2.5 text-sm">
+            <History className="size-4 text-muted-foreground" />
+            <span className="flex-1">
+              {v.version} <span className="text-xs text-muted-foreground">· kept {new Date(v.savedAt).toLocaleDateString()}</span>
+            </span>
+            <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void restore(v.version)}>
+              {busy === v.version && <LoaderCircle className="animate-spin" />} Go back to this
+            </Button>
+          </div>
+        ))}
+      </Card>
+    </Section>
   )
 }
 
@@ -314,9 +389,13 @@ export function PluginDetailsPage() {
         <Permissions plugin={plugin} catalog={catalog} onChange={(grants) => void run(() => api.plugins.setGrants(plugin.id, grants))} />
       </Section>
 
+      <Failures plugin={plugin} />
+
       <Section title="Details">
         <Facts plugin={plugin} />
       </Section>
+
+      <EarlierVersions plugin={plugin} onRestored={pick} />
 
       <PermissionConsentDialog
         request={consent}

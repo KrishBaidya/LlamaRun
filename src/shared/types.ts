@@ -64,6 +64,8 @@ export interface Settings {
   telemetryEnabled: boolean
   /** Appearance: plum-tinted glass instead of the neutral grey (colours only). */
   tintedGlass: boolean
+  /** Verified marketplace plugins update themselves when the new version asks for nothing more. */
+  pluginAutoUpdate: boolean
 }
 
 export interface ModelContextOverride {
@@ -432,6 +434,18 @@ export interface MarketplacePlugin {
   tags: string[]
   installs: number
   latest: MarketplaceVersion
+  /** The publisher's Ed25519 public key (base64, 32 bytes). Remembered at first install; later versions must be signed with it. */
+  publisherKey?: string
+}
+
+/** What a plugin update check found and did. */
+export interface PluginUpdateCheck {
+  checkedAt: number
+  /** Verified plugins that updated themselves. */
+  updated: { id: string; name: string; version: string }[]
+  /** Newer versions waiting for the user (unverified, new permissions, or changed here). */
+  available: { id: string; name: string; version: string }[]
+  failed: { id: string; name: string; version: string; error: string }[]
 }
 
 /** Where updating the app stands (Settings > General, the tray menu). */
@@ -528,8 +542,9 @@ export interface ApprovalRequest {
   /** Label of an "allow for the rest of this chat" button, when there is one. */
   chatLabel?: string
   /** "question": the model asks the user (title) to pick one of `options`, or to type an answer when `other`.
-   *  "plan": the model asks to leave plan mode; `detail` is its plan in Markdown. */
-  kind?: 'question' | 'plan'
+   *  "plan": the model asks to leave plan mode; `detail` is its plan in Markdown.
+   *  "change": the model proposes a change to review (a plugin it improved); `detail` is Markdown with the diff. */
+  kind?: 'question' | 'plan' | 'change'
   options?: string[]
   other?: boolean
 }
@@ -901,6 +916,29 @@ export interface PluginInfo {
   linked: boolean
   /** Permissions the sandbox recently had to refuse (so the user can see why something failed). */
   blocked: PluginPermission[]
+  /** Failures in the last day (crashes, failed loads, hooks or tools that threw), when there were any. */
+  failures?: number
+  /** This version is one Llama Run's model changed here (plugin_evolve): updates don't replace it on their own. */
+  evolved?: boolean
+}
+
+/** One failure in a plugin's health log. */
+export interface PluginHealthEvent {
+  at: number
+  kind: 'crash' | 'load' | 'hook' | 'tool' | 'error'
+  message: string
+}
+
+/** A plugin's recent failures, for the version that's installed. */
+export interface PluginHealth {
+  version: string
+  events: PluginHealthEvent[]
+}
+
+/** An earlier version of a plugin kept for going back to. */
+export interface PluginVersionInfo {
+  version: string
+  savedAt: number
 }
 
 export interface PluginInspection {
@@ -917,6 +955,8 @@ export interface PluginInspection {
   /** Already installed under the same id: its version and grants, to show what's new. */
   existing?: { version: string; granted: PluginPermission[] }
   hasRequirements: boolean
+  /** What it adds (SDK 1.7 "contributes"): commands, tools, MCP servers, skills, panels. */
+  contributes?: Record<string, string[]>
 }
 
 /** One node of a plugin UI tree (see llamarun.ui). Callback props are `{ $cb: id }`. */

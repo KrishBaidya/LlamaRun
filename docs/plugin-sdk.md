@@ -2,7 +2,7 @@
 
 LlamaRun plugins are Python packages that hook into chats, talk to your models in chats, and use MCP tools, storage and notifications. They can also build UI that the app draws with its own components: a settings page, status cards, dialogs, toasts and windows. Plugins run on the **bundled CPython 3.13**, so users don't need Python installed. Each plugin runs **in its own process with only the permissions the user allowed**.
 
-- SDK version: **1.6** (`llamarun.__version__`). 1.6 adds [the chat window and Settings](#the-chat-window-and-settings-sdk-16): code blocks a plugin draws, buttons, tool cards, status items, Settings pages and attach-menu entries. 1.5 added tool-call, session start and stop hooks, `llamarun.usage` and plugin skills. 1.3 added [tools for your models](#tools-for-your-models-needs-tools) and [installing MCP servers and plugins](#installing-mcp-servers-and-plugins-needs-install). 1.2 added [`llamarun.chats`](#llamarunchats-needs-chats) and [global shortcuts](#llamarunapp).
+- SDK version: **1.7** (`llamarun.__version__`). 1.7 adds [`contributes`, updates and plugins that improve themselves](#updates-versions-and-improvements-sdk-17). 1.6 added [the chat window and Settings](#the-chat-window-and-settings-sdk-16): code blocks a plugin draws, buttons, tool cards, status items, Settings pages and attach-menu entries. 1.5 added tool-call, session start and stop hooks, `llamarun.usage` and plugin skills. 1.3 added [tools for your models](#tools-for-your-models-needs-tools) and [installing MCP servers and plugins](#installing-mcp-servers-and-plugins-needs-install). 1.2 added [`llamarun.chats`](#llamarunchats-needs-chats) and [global shortcuts](#llamarunapp).
 - Examples:
   - [`examples/plugins/prompt_logger`](../examples/plugins/prompt_logger) uses the chat hooks and a settings page.
   - [`examples/plugins/ui_showcase`](../examples/plugins/ui_showcase) uses every kind of UI and exposes a service to other plugins.
@@ -74,6 +74,7 @@ To try it, go to **Settings → Plugins → Install from Disk** and pick the fol
 | `dependencies` | no | Other plugins this one uses, by module: `{"ui_showcase": ">=1.0"}`. Accepted ranges look like `>=1.2`, `^1.0`, `~1.2` or `1.4`. |
 | `shared` | no | `{"writers": ["module", …]}` or `["*"]`: which dependents may write to this plugin's [shared state](#shared-state). |
 | `ui.panels` | no | TSX panels: `{"History": "ui/History.tsx"}`. See [TSX panels](#tsx-panels). |
+| `contributes` | no | What the plugin adds, by kind: `{"tools": ["screenshot"], "commands": ["capture"]}`. Kinds are `commands`, `tools`, `mcpServers`, `skills` and `surfaces`. Shown on the install card before anything installs (SDK 1.7). |
 
 Validation errors are reported per field and shown on the plugin's card.
 
@@ -417,6 +418,37 @@ ui.add_attachment_source("Today's notes", todays_notes, icon="notebook")
 ```
 
 Callbacks run on the plugin's thread pool, like panel events, and an exception shows the user an error. Drawing a block or a card has 30 seconds; a click has 5 minutes, so a button can ask the user something with a dialog first.
+
+## Updates, versions and improvements (SDK 1.7)
+
+### Updates from the marketplace
+
+Installed plugins are checked against the marketplace a minute after launch and then daily. A plugin the marketplace marks **verified** updates itself when its new version asks for no permission the user hasn't already given; anything else (an unverified plugin, new permissions, a version the model changed here) shows **Update available** in Settings › Plugins and goes through the usual permission review. Users can turn automatic updates off on the same page.
+
+Every download is checked against the SHA-256 the marketplace lists. When the listing has a `publisherKey` (a base64 Ed25519 public key) each version must carry a `signature` of the .zip made with it; the key is remembered at first install, so later versions signed with a different key, or not signed at all, are refused. To sign a release:
+
+```python
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+import base64, pathlib
+key = Ed25519PrivateKey.from_private_bytes(pathlib.Path("publisher.key").read_bytes())
+print(base64.b64encode(key.sign(pathlib.Path("my_plugin.zip").read_bytes())).decode())
+```
+
+Plugins that ship inside Llama Run are refreshed when an app update brings a newer version.
+
+### Earlier versions
+
+Whenever one version replaces another (an update, a refresh, an improvement), the old one is kept in `PluginVersions/<id>/<version>` (the last three). A plugin's page in Settings lists them under **Earlier versions**; going back is one click. A version that fails to load right after an update or an improvement is rolled back on its own. Data in `PluginData/<module>` isn't touched, so keep its format readable by the previous version.
+
+### The health log
+
+The host records each plugin's failures in `PluginHealth/<id>.json`: crashes, failed loads, hooks and tools that threw, and messages it logged at error level (`self.log.error`). It holds the last 50 for the installed version and starts over when the version changes. Settings shows how many there were today, and the plugin's page lists them.
+
+### Plugins that improve themselves
+
+Llama Run's model has two tools for installed plugins: `plugin_source` reads a plugin's files, its permissions and its health log, and `plugin_evolve` proposes a new version: the complete new contents of the files it changes. The app stages the change in a copy, bumps the patch version (unless the model chose a higher one), checks every Python file compiles and runs the plugin's own tests (`tests/test_*.py`, with `unittest`), then shows the user the diff. Nothing changes until they apply it. New permissions stay off until the user turns them on; `entry.module` can't change, since it names the plugin's data folder.
+
+So that a plugin can be improved well: keep its code readable in a few files, write tests next to it, and log failures with enough detail to act on. Plugins linked for development are never changed this way; their source folder is the only copy.
 
 ## Working with other plugins
 

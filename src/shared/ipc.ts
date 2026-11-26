@@ -15,6 +15,9 @@ import type {
   ChatEvent,
   ChatSearchHit,
   MarketplacePlugin,
+  PluginHealth,
+  PluginUpdateCheck,
+  PluginVersionInfo,
   UpdateStatus,
   SyncStatus,
   ChatSummary,
@@ -244,6 +247,11 @@ export interface InvokeChannels {
   'plugins:setEnabled': (id: string, enabled: boolean) => PluginInfo[]
   'plugins:reload': (id?: string) => PluginInfo[]
   'plugins:remove': (id: string) => PluginInfo[]
+  /** Self-updating plugins: look for updates now (verified ones update themselves), earlier versions kept, going back to one, and recent failures. */
+  'plugins:checkUpdates': () => PluginUpdateCheck
+  'plugins:versions': (id: string) => PluginVersionInfo[]
+  'plugins:rollback': (id: string, version: string) => PluginInfo[]
+  'plugins:health': (id: string) => PluginHealth | null
   /** Pick a plugin folder/.zip (or a folder to link for development) and read it without installing. */
   'plugins:inspect': (kind: PluginInspection['kind']) => PluginInspection | null
   /** Install a plugin returned by plugins:inspect with the permissions the user approved. */
@@ -463,6 +471,10 @@ export const INVOKE_CHANNELS = [
   'plugins:setEnabled',
   'plugins:reload',
   'plugins:remove',
+  'plugins:checkUpdates',
+  'plugins:versions',
+  'plugins:rollback',
+  'plugins:health',
   'plugins:inspect',
   'plugins:install',
   'plugins:setGrants',
