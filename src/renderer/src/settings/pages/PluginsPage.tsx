@@ -32,25 +32,6 @@ import { errorMessage } from '@/lib/utils'
 import { EmptyState, Page, PageHeader } from '../components'
 import { PermissionConsentDialog, type ConsentRequest } from '../PermissionConsentDialog'
 
-function RuntimeBadge({ status }: { status: PluginRuntimeStatus | null }) {
-  if (!status) return null
-  if (status.state === 'running') {
-    return <Badge variant="success">Python {status.pythonVersion ?? ''}</Badge>
-  }
-  if (status.state === 'starting') {
-    return (
-      <Badge variant="secondary">
-        <LoaderCircle className="animate-spin" /> Starting Python…
-      </Badge>
-    )
-  }
-  return (
-    <Badge variant="destructive" title={status.error}>
-      Python {status.state}
-    </Badge>
-  )
-}
-
 export function StateBadge({ plugin }: { plugin: PluginInfo }) {
   switch (plugin.state) {
     case 'running':
@@ -271,7 +252,6 @@ function InstalledPlugins({ market }: { market: MarketplacePlugin[] | null }) {
           <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input className="pl-9" placeholder="Search plugins" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
-        <RuntimeBadge status={status} />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button disabled={working}>

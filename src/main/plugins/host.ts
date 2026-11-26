@@ -347,6 +347,8 @@ class PluginHost extends EventEmitter<{
         record.load = info
         record.error = info.error ?? undefined
         record.state = info.loaded ? 'running' : 'error'
+        // For the logs only: users don't need to know which Python plugins run on.
+        if (info.pythonVersion && info.pythonVersion !== this.runtime.pythonVersion) this.log('info', `plugins run on Python ${info.pythonVersion}`)
         this.setStatus({ pythonVersion: info.pythonVersion })
       } catch (err) {
         record.error = (err as Error).message
