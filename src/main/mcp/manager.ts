@@ -167,6 +167,11 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     await Promise.all(servers.map((s) => this.connect(s, gen, s.name === signIn)))
   }
 
+  /** Reconnects with the saved config if the servers were started (sync changed mcp.json). */
+  async reload(): Promise<void> {
+    if (this.started) await this.start()
+  }
+
   async stop(): Promise<void> {
     const old = [...this.connections.values()]
     this.connections.clear()

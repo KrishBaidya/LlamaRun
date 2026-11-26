@@ -18,6 +18,7 @@ import { api, useIpcEvent, useProfile, useSettings } from '@/hooks/use-llamarun'
 import { cn, errorMessage } from '@/lib/utils'
 import { Page, PageHeader, SettingRow } from '../components'
 import { HotkeyRecorder, prettyAccelerator } from '../HotkeyRecorder'
+import { SyncCard } from '../SyncCard'
 
 type Draft = Pick<
   Settings,
@@ -236,6 +237,7 @@ export function HomePage() {
       />
 
       {profile && <AccountCard profile={profile} />}
+      {profile?.signedIn && <SyncCard />}
 
       <Card>
         <CardHeader>

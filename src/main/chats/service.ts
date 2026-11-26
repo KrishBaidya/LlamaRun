@@ -454,6 +454,18 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     return this.running.has(id)
   }
 
+  /** Whether any reply is running (sync leaves chats alone until none is). */
+  busy(): boolean {
+    return this.running.size > 0
+  }
+
+  /** A chat from another device (sync): replaces this device's copy, keeping its timestamps. */
+  putSynced(chat: Chat): void {
+    chatStore.save(chat, false)
+    refreshPrompt(chat.id)
+    this.emit('event', { type: 'chat', chat })
+  }
+
   async send(chatId: string | null, text: string, model?: string, attachments?: ChatAttachment[], thinking?: ThinkingChoice, setup?: ChatSetup): Promise<string> {
     // While a reply runs, a message (or a /command) waits its turn and goes when the reply ends.
     if (chatId && this.running.has(chatId)) {

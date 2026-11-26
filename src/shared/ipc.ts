@@ -16,6 +16,8 @@ import type {
   ChatSearchHit,
   MarketplacePlugin,
   UpdateStatus,
+  SyncKinds,
+  SyncStatus,
   ChatSummary,
   McpDirectoryPage,
   McpDirectoryQuery,
@@ -189,6 +191,14 @@ export interface InvokeChannels {
   'updates:status': () => UpdateStatus
   'updates:check': () => UpdateStatus
   'updates:install': () => void
+  /** Sync between the account's devices: turn on (or unlock) with the passphrase, a new passphrase, off, what syncs, now, and deleting what the server holds. */
+  'sync:status': () => SyncStatus
+  'sync:enable': (passphrase: string, kinds?: Partial<SyncKinds>) => SyncStatus
+  'sync:resetPassphrase': (passphrase: string) => SyncStatus
+  'sync:disable': () => SyncStatus
+  'sync:setKinds': (kinds: Partial<SyncKinds>) => SyncStatus
+  'sync:now': () => SyncStatus
+  'sync:deleteServerData': () => SyncStatus
   /** The tray flyout: hide it, and follow its content's height. */
   'tray:hide': () => void
   'tray:resize': (height: number) => void
@@ -281,6 +291,7 @@ export interface EventChannels {
   /** The tray flyout opened: refresh its status and recent chats. */
   'tray:shown': void
   'updates:changed': UpdateStatus
+  'sync:changed': SyncStatus
   'modelMenu:show': { value: string }
   'auth:changed': UserProfile
   'settings:changed': Settings
@@ -412,6 +423,13 @@ export const INVOKE_CHANNELS = [
   'updates:status',
   'updates:check',
   'updates:install',
+  'sync:status',
+  'sync:enable',
+  'sync:resetPassphrase',
+  'sync:disable',
+  'sync:setKinds',
+  'sync:now',
+  'sync:deleteServerData',
   'onboarding:finish',
   'auth:signIn',
   'auth:signOut',
@@ -480,6 +498,7 @@ export const EVENT_CHANNELS = [
   'overlay:modelMenu',
   'tray:shown',
   'updates:changed',
+  'sync:changed',
   'modelMenu:show',
   'auth:changed',
   'settings:changed',

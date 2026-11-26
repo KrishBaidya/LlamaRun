@@ -444,6 +444,24 @@ export interface UpdateStatus {
   error?: string
 }
 
+/** What can sync between the account's devices. */
+export type SyncKind = 'settings' | 'chats' | 'mcp' | 'skills'
+export type SyncKinds = Record<SyncKind, boolean>
+
+/** Where sync stands on this device (Settings > General). */
+export interface SyncStatus {
+  enabled: boolean
+  kinds: SyncKinds
+  /** locked: on, but the passphrase is needed again (after a restart without OS encryption, or a new passphrase set elsewhere). */
+  state: 'off' | 'idle' | 'syncing' | 'error' | 'locked'
+  lastSyncedAt?: number
+  error?: string
+  /** Chats or skills too big to sync. */
+  skipped?: number
+  /** Chats changed on two devices at once since launch; both versions were kept. */
+  conflicts?: number
+}
+
 /** A chat whose messages match a search, with the best matching bit. */
 export interface ChatSearchHit {
   chatId: string
