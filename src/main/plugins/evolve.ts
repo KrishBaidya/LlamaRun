@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, delimiter, dirname, extname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import type { PluginInfo } from '@shared/types'
 import { isNewer } from '@shared/semver'
 import { askApproval } from '../assistant/approval'
-import { pythonExecutable, sdkDir, userDataPath } from '../paths'
+import { pythonExecutable, userDataPath } from '../paths'
 import { clearHealth, describeHealth } from './health'
 import { pluginHost } from './host'
 import { installRequirements } from './install'
@@ -14,7 +14,7 @@ import { backupVersion, replaceFolder, setOrigin, versionFolder } from './versio
 /**
  * Plugins that improve themselves: the model reads a plugin's code and its health log
  * (plugin_source), then proposes a new version (plugin_evolve). Llama Run stages the
- * change in a copy, bumps the patch version, checks it compiles and passes its own tests,
+ * change in a copy, bumps the patch version, checks it parses (running none of it),
  * and shows the user the diff. Nothing changes until they apply it; the version it
  * replaces is kept, and put back at once if the new one doesn't load.
  */
@@ -151,24 +151,17 @@ function run(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<{ cod
   })
 }
 
-/** Compiles every Python file, then runs the plugin's own tests (tests/test_*.py) when it has some. */
-async function checkStaged(staging: string, installed: string): Promise<{ ok: boolean; summary: string; output: string }> {
-  const env = {
-    ...process.env,
-    PYTHONPATH: [staging, join(installed, '.deps'), sdkDir()].join(delimiter),
-    PYTHONIOENCODING: 'utf-8',
-    PYTHONUTF8: '1',
-    PYTHONNOUSERSITE: '1',
-    PYTHONDONTWRITEBYTECODE: '1'
-  }
-  const compiled = await run(['-s', '-c', 'import ast,pathlib,sys\nfor f in pathlib.Path(".").rglob("*.py"):\n    ast.parse(f.read_text(encoding="utf-8"), str(f))'], staging, env)
+/**
+ * Checks every Python file parses. Nothing the model wrote runs before the user approves it:
+ * parsing doesn't execute code, and isolated mode (-I) keeps a planted ast.py or pathlib.py in
+ * the staged folder (the working directory) from being imported instead of the standard library.
+ * Once applied, the plugin runs in its sandbox with only the permissions it was granted.
+ */
+async function checkStaged(staging: string): Promise<{ ok: boolean; summary: string; output: string }> {
+  const env = { SYSTEMROOT: process.env.SYSTEMROOT ?? '', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1' }
+  const compiled = await run(['-I', '-c', 'import ast,pathlib\nfor f in pathlib.Path(".").rglob("*.py"):\n    ast.parse(f.read_text(encoding="utf-8"), str(f))'], staging, env)
   if (compiled.code !== 0) return { ok: false, summary: 'doesn’t compile', output: compiled.output }
-  const tests = join(staging, 'tests')
-  if (!existsSync(tests) || !readdirSync(tests).some((f) => /^test.*\.py$/.test(f))) return { ok: true, summary: 'Compiles. It has no tests of its own.', output: '' }
-  const tested = await run(['-s', '-m', 'unittest', 'discover', '-s', 'tests', '-t', '.'], staging, env)
-  if (tested.code !== 0) return { ok: false, summary: 'its tests fail', output: tested.output }
-  const count = /Ran (\d+) tests?/.exec(tested.output)?.[1]
-  return { ok: true, summary: `Compiles, and its ${count ? `${count} ` : ''}tests pass.`, output: tested.output }
+  return { ok: true, summary: 'It compiles. Nothing it does has run yet: it runs in its sandbox once you apply it.', output: '' }
 }
 
 export interface EvolveArgs {
@@ -251,7 +244,7 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
     const after = readManifest(staging)
     if (after.module !== before.module) throw new Error(`Keep "entry.module" as "${before.module}": the plugin's saved data is filed under it.`)
 
-    const checks = await checkStaged(staging, p.folder)
+    const checks = await checkStaged(staging)
     if (!checks.ok) return `The new version ${checks.summary}, so nothing was changed. Fix it and call plugin_evolve again.\n\n${checks.output}`
 
     const added = after.permissions.filter((x) => !before.permissions.includes(x))

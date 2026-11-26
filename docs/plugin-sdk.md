@@ -446,9 +446,9 @@ The host records each plugin's failures in `PluginHealth/<id>.json`: crashes, fa
 
 ### Plugins that improve themselves
 
-Llama Run's model has two tools for installed plugins: `plugin_source` reads a plugin's files, its permissions and its health log, and `plugin_evolve` proposes a new version: the complete new contents of the files it changes. The app stages the change in a copy, bumps the patch version (unless the model chose a higher one), checks every Python file compiles and runs the plugin's own tests (`tests/test_*.py`, with `unittest`), then shows the user the diff. Nothing changes until they apply it. New permissions stay off until the user turns them on; `entry.module` can't change, since it names the plugin's data folder.
+Llama Run's model has two tools for installed plugins: `plugin_source` reads a plugin's files, its permissions and its health log, and `plugin_evolve` proposes a new version: the complete new contents of the files it changes. The app stages the change in a copy, bumps the patch version (unless the model chose a higher one), checks every Python file parses (nothing the model wrote runs before the user approves it), then shows the user the diff. Once applied, it runs in the plugin's sandbox with the plugin's permissions. Nothing changes until they apply it. New permissions stay off until the user turns them on; `entry.module` can't change, since it names the plugin's data folder.
 
-So that a plugin can be improved well: keep its code readable in a few files, write tests next to it, and log failures with enough detail to act on. Plugins linked for development are never changed this way; their source folder is the only copy.
+So that a plugin can be improved well: keep its code readable in a few files, expose what people may want to change as settings, and log failures with enough detail to act on. Plugins linked for development are never changed this way; their source folder is the only copy.
 
 ## Working with other plugins
 

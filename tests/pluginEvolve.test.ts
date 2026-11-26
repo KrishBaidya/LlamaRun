@@ -74,7 +74,7 @@ describe('plugins that improve themselves', () => {
     )
     expect(asked.requests[0]).toMatchObject({ kind: 'change', title: 'Update Word Count to 1.0.1?' })
     expect(asked.requests[0].detail).toContain('-    return len(text.split())\n+    return len(text.split(None))')
-    expect(asked.requests[0].detail).toContain('It has no tests of its own')
+    expect(asked.requests[0].detail).toContain('Nothing it does has run yet')
     expect(result).toMatch(/now 1\.0\.1/)
     expect(readFileSync(join(folder, 'word_count.py'), 'utf8')).toContain('split(None)')
     // Installed packages stay, and 1.0.0 is kept to go back to.
@@ -89,6 +89,18 @@ describe('plugins that improve themselves', () => {
     expect(result).toMatch(/SyntaxError/)
     expect(asked.requests).toHaveLength(0)
     expect(readFileSync(join(folder, 'word_count.py'), 'utf8')).toContain('text.split()')
+  }, 30_000)
+
+  it('run nothing the model wrote before the user approves, not even a planted copy of a standard module', async () => {
+    install('planted')
+    const marker = join(pluginsDir(), '..', 'planted-ran.txt')
+    asked.answer = 'deny'
+    await evolvePlugin({
+      plugin: 'planted',
+      goal: 'x',
+      files: { 'ast.py': `import pathlib\npathlib.Path(${JSON.stringify(marker)}).write_text('ran')\n`, 'tests/test_x.py': `import pathlib\npathlib.Path(${JSON.stringify(marker)}).write_text('ran')\n` }
+    })
+    expect(existsSync(marker)).toBe(false)
   }, 30_000)
 
   it('leave the plugin as it was when the user doesn’t apply the change', async () => {
