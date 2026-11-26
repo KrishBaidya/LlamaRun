@@ -47,9 +47,12 @@ export function ThinkingPicker({
             variant="ghost"
             size="sm"
             title={chosen ? 'How hard the model thinks' : 'How hard the model thinks (its default)'}
-            className="h-[30px] gap-1.5 rounded-[10px] px-2.5 text-[13px] font-normal text-muted-foreground hover:text-foreground"
+            aria-label={`Thinking: ${shown ? thinkingLabel(shown).toLowerCase() : 'default'}`}
+            className="h-[30px] shrink-0 gap-1.5 rounded-[10px] px-2 text-[13px] font-normal whitespace-nowrap text-muted-foreground hover:text-foreground @min-[520px]/composer:px-2.5"
           >
-            <span>Think: {shown ? thinkingLabel(shown).toLowerCase() : 'default'}</span>
+            {/* In a narrow chat box only the icon shows; the menu says the rest. */}
+            <Brain className="size-3.5 @min-[520px]/composer:hidden" />
+            <span className="hidden @min-[520px]/composer:inline">Think: {shown ? thinkingLabel(shown).toLowerCase() : 'default'}</span>
             <ChevronDown className="size-3.5 opacity-70" />
           </Button>
         ) : (

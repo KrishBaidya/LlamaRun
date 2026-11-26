@@ -69,9 +69,16 @@ export function ChatApp() {
   // The side pane (the rail's views: Chats, Search, Projects, Routines, Plugins): docked when
   // pinned and there is room, else floating over the chat.
   const [pinned, setPinned] = useState(loadPinned)
-  const [paneOpen, setPaneOpen] = useState(loadPinned)
+  const narrow = width < DOCK_MIN_WIDTH
+  const [paneOpen, setPaneOpen] = useState(() => loadPinned() && window.innerWidth >= DOCK_MIN_WIDTH)
   const [paneView, setPaneView] = useState<PaneView>('chats')
-  const docked = pinned && paneOpen && width >= DOCK_MIN_WIDTH
+  const docked = pinned && paneOpen && !narrow
+  // Too narrow to dock, a pinned pane would cover the chat: it closes, and comes back when there's room again.
+  useEffect(() => {
+    setPaneOpen(narrow ? false : pinned)
+    // Only on crossing the width; pinning and unpinning manage paneOpen themselves.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [narrow])
   // Resting the pointer on a rail item peeks its view open over the chat; it closes when the pointer leaves.
   const [peek, setPeek] = useState<PaneView | null>(null)
   const peekTimer = useRef<number | undefined>(undefined)

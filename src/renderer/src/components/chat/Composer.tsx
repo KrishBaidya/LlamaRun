@@ -129,7 +129,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
     <div
       {...files.dropProps}
       className={cn(
-        'glass-raised relative mx-auto w-full max-w-[680px] rounded-[20px] transition-[box-shadow,border-color]',
+        // A size container: the bottom row's labels shrink to icons when the box is narrow.
+        '@container/composer glass-raised relative mx-auto w-full max-w-[680px] rounded-[20px] transition-[box-shadow,border-color]',
         planMode && 'plan-ring',
         files.dragging && 'border-primary/60',
         className
@@ -213,10 +214,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
             type="button"
             onClick={() => onPlanModeChange(false)}
             title="Plan mode: Llama Run reads and plans, and changes nothing until you approve the plan. Click, Shift+Tab or /plan to leave."
-            className="inline-flex h-7 items-center gap-1.5 rounded-[10px] bg-(--accent-soft) px-2.5 text-[13px] font-semibold text-primary transition-opacity hover:opacity-80"
+            aria-label="Plan mode (click to leave)"
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] bg-(--accent-soft) px-2 text-[13px] font-semibold whitespace-nowrap text-primary transition-opacity hover:opacity-80 @min-[440px]/composer:px-2.5"
           >
             <ListTodo className="size-3.5" />
-            Plan mode
+            <span className="hidden @min-[440px]/composer:inline">Plan mode</span>
           </button>
         )}
         {plugins && (

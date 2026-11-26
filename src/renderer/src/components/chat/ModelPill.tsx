@@ -18,12 +18,13 @@ export function ModelPill({
   const catalog = useModelCatalog()
   const thinks = thinkingChoices(findModel(catalog, model)).length > 0
   return (
-    <div className="inline-flex h-[30px] min-w-0 items-center">
+    <div className="inline-flex h-[30px] min-w-0 shrink items-center">
       <ModelPicker
         value={model}
         onChange={onModel}
         chevron={!thinks}
-        className="h-[30px] max-w-48 gap-1.5 rounded-[10px] px-2.5 text-[13px] font-medium text-foreground hover:text-foreground"
+        // Shrinks (the name truncates) before anything else in the row gives way.
+        className="h-[30px] max-w-48 min-w-0 shrink gap-1.5 rounded-[10px] px-2.5 text-[13px] font-medium text-foreground hover:text-foreground"
       />
       {thinks && (
         <>
