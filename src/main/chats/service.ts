@@ -459,7 +459,16 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     return this.running.size > 0
   }
 
-  /** A chat from another device (sync): replaces this device's copy, keeping its timestamps. */
+  /** Syncs a chat to the account even though only local models answered in it. */
+  setSynced(id: string): void {
+    const chat = chatStore.get(id)
+    if (!chat || chat.synced) return
+    chat.synced = true
+    chatStore.save(chat, false)
+    this.emit('event', { type: 'chat', chat })
+  }
+
+  /** A chat from another computer (sync): replaces this computer's copy, keeping its timestamps. */
   putSynced(chat: Chat): void {
     chatStore.save(chat, false)
     refreshPrompt(chat.id)

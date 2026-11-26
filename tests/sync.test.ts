@@ -1,13 +1,11 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { setTokenSource } from '../src/main/server/client'
-import { decrypt, encrypt, openKey, createKey, WrongPassphraseError, deriveKey } from '../src/main/sync/crypto'
 import { SyncEngine, type LocalRecord, type SyncAdapter, type SyncState, type SyncStorage } from '../src/main/sync/engine'
 import { redactServer, withLocalSecrets } from '../src/main/sync/secrets'
 import type { McpServerConfig } from '../src/shared/types'
 
-/** The server's /api/v1/sync, in memory, with the same last-writer-wins rule. */
+/** The server's /api/v1/sync/{kind}, in memory, with the same last-writer-wins rule. */
 function fakeServer() {
-  let key: unknown = null
   let seq = 0
   const kinds = new Map<string, Map<string, { id: string; updatedAt: number; deleted: boolean; data?: string; seq: number }>>()
   const kind = (k: string) => kinds.get(k) ?? kinds.set(k, new Map()).get(k)!
@@ -15,21 +13,8 @@ function fakeServer() {
   const fetch = vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input)
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
-    const method = init?.method ?? 'GET'
-    if (url.pathname === '/api/v1/sync') {
-      if (method === 'GET') return json({ key })
-      if (method === 'DELETE') {
-        key = null
-        kinds.clear()
-        return json({ ok: true })
-      }
-      if (key && !body.replace) return json({ code: 'KEY_EXISTS', error: 'exists' }, 409)
-      if (body.replace) kinds.clear()
-      key = body.key
-      return json({ key })
-    }
     const name = url.pathname.split('/').pop()!
-    if (method === 'GET') {
+    if ((init?.method ?? 'GET') === 'GET') {
       const after = Number(url.searchParams.get('after') ?? 0)
       const records = [...kind(name).values()].filter((r) => r.seq > after).sort((a, b) => a.seq - b.seq)
       return json({ records: records.map(({ seq: _s, ...r }) => r), cursor: records.at(-1)?.seq ?? after, more: false })
@@ -42,7 +27,7 @@ function fakeServer() {
     })
     return json({ cursor: seq, results })
   })
-  return { fetch, stored: () => JSON.stringify([...kinds.values()].map((m) => [...m.values()])) }
+  return { fetch, stored: (k: string) => [...kind(k).values()] }
 }
 
 interface Chat {
@@ -50,20 +35,22 @@ interface Chat {
   title: string
   updatedAt: number
   text: string
+  /** Stays on the computer (a chat only local models answered). */
+  local?: boolean
 }
 
-/** A computer: its preferences and chats, and a sync engine over them. */
-function device() {
+/** A computer: its preferences and chats, and a sync engine over them, signed in as `account`. */
+function device(account: string | null = 'someone@example.com') {
   let prefs: Record<string, unknown> = { selectedModel: 'local-llama', tintedGlass: false }
   const chats = new Map<string, Chat>()
   let state: Partial<SyncState> = {}
-  let key: Buffer | null = null
-  const storage: SyncStorage = { load: () => state, save: (s) => (state = structuredClone(s)), loadKey: () => key, saveKey: (k) => (key = k) }
+  const storage: SyncStorage = { load: () => state, save: (s) => (state = structuredClone(s)) }
   const adapters: SyncAdapter[] = [
     { kind: 'settings', list: () => [{ id: 'preferences', updatedAt: 0, payload: prefs }], apply: (_id, p) => void (prefs = p as typeof prefs), remove: () => undefined },
     {
       kind: 'chats',
-      list: (): LocalRecord[] => [...chats.values()].map((c) => ({ id: c.id, updatedAt: c.updatedAt, payload: c })),
+      list: (): LocalRecord[] => [...chats.values()].filter((c) => !c.local).map((c) => ({ id: c.id, updatedAt: c.updatedAt, payload: c })),
+      exists: (id) => chats.has(id),
       apply: (_id, p) => void chats.set((p as Chat).id, p as Chat),
       remove: (id) => void chats.delete(id),
       keepCopy: (local) => {
@@ -72,10 +59,12 @@ function device() {
       }
     }
   ]
-  const engine = new SyncEngine(adapters, storage, () => 'someone@example.com')
+  const me = { account }
+  const engine = new SyncEngine(adapters, storage, () => me.account)
   return {
     engine,
     chats,
+    me,
     get prefs() {
       return prefs
     },
@@ -87,8 +76,8 @@ function device() {
 }
 
 let devices: ReturnType<typeof device>[] = []
-const make = () => {
-  const d = device()
+const make = (account?: string | null) => {
+  const d = device(account)
   devices.push(d)
   return d
 }
@@ -100,30 +89,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('sync encryption', () => {
-  it('opens only with the same key and for the same record', async () => {
-    const { key, meta } = await createKey('correct horse battery')
-    const sealed = encrypt(key, 'chats:abc', 'hello')
-    expect(decrypt(key, 'chats:abc', sealed).toString()).toBe('hello')
-    // The server can't hand one record's ciphertext back as another's.
-    expect(() => decrypt(key, 'chats:other', sealed)).toThrow()
-    expect((await openKey('correct horse battery', meta)).equals(key)).toBe(true)
-    await expect(openKey('wrong horse battery', meta)).rejects.toBeInstanceOf(WrongPassphraseError)
-  })
-
-  it('refuses key settings that would make the device spend gigabytes deriving a key', async () => {
-    await expect(deriveKey('x', 'c2FsdA==', { name: 'scrypt', N: 1 << 24, r: 8, p: 1 })).rejects.toThrow(/won’t use/)
-  })
-})
-
-describe('MCP servers on other devices', () => {
+describe('MCP servers on other computers', () => {
   const server: McpServerConfig = {
     name: 'github',
     mcpType: 'STDIO',
     data: { Command: 'npx', Arguments: ['server-github', '--token', 'ghp_secret', '--api-key=abc'], EnvironmentVariables: { GITHUB_TOKEN: 'ghp_secret', LOG_LEVEL: 'info' }, URL: null }
   }
 
-  it('leave without anything that looks like a secret', () => {
+  it('leave without anything that looks like a key or token', () => {
     const synced = redactServer(server)
     expect(JSON.stringify(synced)).not.toMatch(/ghp_secret|abc/)
     expect(synced.data.EnvironmentVariables).toEqual({ GITHUB_TOKEN: '', LOG_LEVEL: 'info' })
@@ -131,7 +104,7 @@ describe('MCP servers on other devices', () => {
     expect(redactServer({ name: 'x', mcpType: 'SSE', data: { URL: 'https://user:pw@mcp.example.com/sse?api_key=k&team=1' } }).data.URL).toBe('https://mcp.example.com/sse?api_key=&team=1')
   })
 
-  it('arrive keeping the secrets this device already has', () => {
+  it('arrive keeping the keys this computer already has', () => {
     const changed = redactServer({ ...server, data: { ...server.data, EnvironmentVariables: { GITHUB_TOKEN: 'other', LOG_LEVEL: 'debug' } } })
     expect(withLocalSecrets(changed, server).data).toMatchObject({
       Arguments: server.data.Arguments,
@@ -141,28 +114,35 @@ describe('MCP servers on other devices', () => {
   })
 })
 
-describe('sync between two computers', () => {
-  it('brings a second computer the first one’s chats and settings, and the server only ever holds ciphertext', async () => {
+describe('sync with the account', () => {
+  it('saves a computer’s chats and settings to the account, and a second computer gets them by signing in', async () => {
     const server = fakeServer()
     vi.stubGlobal('fetch', server.fetch)
     const a = make()
     a.chats.set('c1', { id: 'c1', title: 'Trip plans', updatedAt: 1000, text: 'Book the train to Lisbon' })
     a.setPref('selectedModel', 'gemini-4-neon')
-    await a.engine.enable('correct horse battery')
     await a.engine.syncNow()
+    expect(server.stored('chats').map((r) => JSON.parse(r.data!).text)).toEqual(['Book the train to Lisbon'])
 
     const b = make()
     b.chats.set('c2', { id: 'c2', title: 'Recipes', updatedAt: 2000, text: 'Dal tadka' })
-    await b.engine.enable('correct horse battery')
     await b.engine.syncNow()
     await a.engine.syncNow()
 
     expect([...b.chats.keys()].sort()).toEqual(['c1', 'c2'])
     expect([...a.chats.keys()].sort()).toEqual(['c1', 'c2'])
-    // The computer that joins takes the account's settings.
+    // The computer that signs in takes the account's settings.
     expect(b.prefs.selectedModel).toBe('gemini-4-neon')
-    expect(server.stored()).not.toMatch(/Lisbon|Dal tadka|gemini-4-neon|Trip plans/)
-    expect(a.engine.status()).toMatchObject({ enabled: true, state: 'idle' })
+    expect(a.engine.status()).toMatchObject({ state: 'idle' })
+  })
+
+  it('does nothing while signed out', async () => {
+    const server = fakeServer()
+    vi.stubGlobal('fetch', server.fetch)
+    const a = make(null)
+    a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: 1000, text: 'v1' })
+    expect((await a.engine.syncNow()).state).toBe('off')
+    expect(server.fetch).not.toHaveBeenCalled()
   })
 
   it('sends an edit once and doesn’t echo what it pulled', async () => {
@@ -170,8 +150,6 @@ describe('sync between two computers', () => {
     vi.stubGlobal('fetch', server.fetch)
     const a = make()
     const b = make()
-    await a.engine.enable('correct horse battery')
-    await b.engine.enable('correct horse battery')
     await Promise.all([a.engine.syncNow(), b.engine.syncNow()])
 
     b.setPref('tintedGlass', true)
@@ -192,9 +170,7 @@ describe('sync between two computers', () => {
     const a = make()
     const b = make()
     a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: 1000, text: 'v1' })
-    await a.engine.enable('correct horse battery')
     await a.engine.syncNow()
-    await b.engine.enable('correct horse battery')
     await b.engine.syncNow()
 
     a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: 3000, text: 'edited on A' })
@@ -214,27 +190,38 @@ describe('sync between two computers', () => {
     expect(b.chats.has('c1-copy')).toBe(false)
   })
 
-  it('turns a wrong passphrase away, and pauses when another computer picks a new one', async () => {
+  it('keeps local chats on the computer until they’re synced, and never deletes one elsewhere for staying local', async () => {
     const server = fakeServer()
     vi.stubGlobal('fetch', server.fetch)
     const a = make()
-    const b = make()
+    a.chats.set('private', { id: 'private', title: 'Diary', updatedAt: 1000, text: 'only here', local: true })
+    await a.engine.syncNow()
+    expect(server.stored('chats')).toEqual([])
+
+    // The user syncs it: it uploads like any other.
+    a.chats.set('private', { ...a.chats.get('private')!, local: false })
+    await a.engine.syncNow()
+    expect(server.stored('chats').map((r) => r.id)).toEqual(['private'])
+
+    // Listed no more but still here: not a deletion.
+    a.chats.set('private', { ...a.chats.get('private')!, local: true })
+    await a.engine.syncNow()
+    expect(server.stored('chats')[0].deleted).toBe(false)
+  })
+
+  it('starts over when a different account signs in, without deleting anything from the first one', async () => {
+    const first = fakeServer()
+    vi.stubGlobal('fetch', first.fetch)
+    const a = make('first@example.com')
     a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: 1000, text: 'v1' })
-    await a.engine.enable('correct horse battery')
-    await expect(b.engine.enable('not the passphrase')).rejects.toBeInstanceOf(WrongPassphraseError)
-    expect(b.engine.status().enabled).toBe(false)
-
-    await b.engine.enable('correct horse battery')
-    await b.engine.syncNow()
-    await a.engine.resetPassphrase('a brand new passphrase')
     await a.engine.syncNow()
-    b.chats.set('c3', { id: 'c3', title: 'More', updatedAt: 5000, text: 'x' })
-    await b.engine.syncNow()
-    expect(b.engine.status().state).toBe('locked')
 
-    await b.engine.enable('a brand new passphrase')
-    await b.engine.syncNow()
+    const second = fakeServer()
+    vi.stubGlobal('fetch', second.fetch)
+    a.me.account = 'second@example.com'
+    a.chats.delete('c1')
     await a.engine.syncNow()
-    expect([...a.chats.keys()].sort()).toEqual(['c1', 'c3'])
+    expect(second.stored('chats')).toEqual([])
+    expect(first.stored('chats')[0].deleted).toBe(false)
   })
 })

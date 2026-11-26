@@ -16,7 +16,6 @@ import type {
   ChatSearchHit,
   MarketplacePlugin,
   UpdateStatus,
-  SyncKinds,
   SyncStatus,
   ChatSummary,
   McpDirectoryPage,
@@ -191,14 +190,11 @@ export interface InvokeChannels {
   'updates:status': () => UpdateStatus
   'updates:check': () => UpdateStatus
   'updates:install': () => void
-  /** Sync between the account's devices: turn on (or unlock) with the passphrase, a new passphrase, off, what syncs, now, and deleting what the server holds. */
+  /** Sync with the account (always on when signed in): where it stands, sync now, and sync the chats only local models answered (all of them, or one). */
   'sync:status': () => SyncStatus
-  'sync:enable': (passphrase: string, kinds?: Partial<SyncKinds>) => SyncStatus
-  'sync:resetPassphrase': (passphrase: string) => SyncStatus
-  'sync:disable': () => SyncStatus
-  'sync:setKinds': (kinds: Partial<SyncKinds>) => SyncStatus
   'sync:now': () => SyncStatus
-  'sync:deleteServerData': () => SyncStatus
+  'sync:localChats': () => SyncStatus
+  'sync:chat': (chatId: string) => SyncStatus
   /** The tray flyout: hide it, and follow its content's height. */
   'tray:hide': () => void
   'tray:resize': (height: number) => void
@@ -424,12 +420,9 @@ export const INVOKE_CHANNELS = [
   'updates:check',
   'updates:install',
   'sync:status',
-  'sync:enable',
-  'sync:resetPassphrase',
-  'sync:disable',
-  'sync:setKinds',
   'sync:now',
-  'sync:deleteServerData',
+  'sync:localChats',
+  'sync:chat',
   'onboarding:finish',
   'auth:signIn',
   'auth:signOut',

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Download, Ellipsis, FoldVertical, Folder, ListTodo, Monitor, PanelLeft, PanelRight, Plus, Share, Trash2, Wrench, X } from 'lucide-react'
+import { CloudUpload, Download, Ellipsis, FoldVertical, Folder, ListTodo, Monitor, PanelLeft, PanelRight, Plus, Share, Trash2, Wrench, X } from 'lucide-react'
 import type { ApprovalRequest, ChatAttachment, ChatSetup, ThinkingChoice } from '@shared/types'
 import { ProfileMark } from '@/components/brand/ProfileMark'
 import { McpAppFullScreen, McpAppPanelProvider, McpAppSidePanel } from '@/components/chat/McpApp'
@@ -27,7 +27,9 @@ import { Toaster } from '@/components/ui/sonner'
 import { toast } from 'sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useChat, useChatList } from '@/hooks/use-chat'
-import { api, useIpcEvent, useSettings } from '@/hooks/use-llamarun'
+import { api, useIpcEvent, useProfile, useSettings } from '@/hooks/use-llamarun'
+import { findModel, useModelCatalog } from '@/components/chat/ModelPicker'
+import { errorMessage } from '@/lib/utils'
 import { SidePane, type PaneView, type SidePaneHandle } from './SidePane'
 import { PlanSheet } from './PlanSheet'
 import { PANEL_TABS, SidePanel, type PanelTab } from './SidePanel'
@@ -199,6 +201,11 @@ export function ChatApp() {
   const plan = chat ? !!chat.plan : !!draftSetup.plan
   const project = chat ? chat.project : draftSetup.project
   const hasThread = !!chat?.messages.length
+  // A chat only local models answered stays on this computer until the user syncs it.
+  const catalog = useModelCatalog()
+  const profile = useProfile()
+  const cloud = (m?: string): boolean => !!m && !!findModel(catalog, m)?.cloud
+  const localOnly = !!profile?.signedIn && !!catalog && hasThread && !chat!.synced && !cloud(chat!.model) && !chat!.messages.some((m) => cloud(m.model))
   const last = chat?.messages[chat.messages.length - 1]
   const version = `${id}:${chat?.messages.length}:${last?.status}:${chat?.compaction?.createdAt ?? 0}`
   const recentProjects = useMemo(() => [...new Set((chats ?? []).map((c) => c.project).filter((p): p is string => !!p))], [chats])
@@ -305,6 +312,7 @@ export function ChatApp() {
                 title={hasThread ? chat!.title : 'New chat'}
                 project={project}
                 chatId={hasThread ? chat!.id : null}
+                localOnly={localOnly}
                 busy={busy}
                 onCompact={onCompact}
                 onDeleted={onNew}
@@ -419,6 +427,7 @@ function ChatTitle({
   title,
   project,
   chatId,
+  localOnly,
   busy,
   onCompact,
   onDeleted,
@@ -428,6 +437,8 @@ function ChatTitle({
   title: string
   project?: string
   chatId: string | null
+  /** Only local models answered: it's on this computer until synced. */
+  localOnly: boolean
   busy: boolean
   onCompact: () => void
   onDeleted: () => void
@@ -467,6 +478,21 @@ function ChatTitle({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+          {localOnly && (
+            <button
+              type="button"
+              title="Only local models answered in this chat, so it's only on this computer. Sync saves it to your account."
+              onClick={() =>
+                void api.sync
+                  .chat(chatId)
+                  .then(() => toast.success('Chat synced to your account'))
+                  .catch((err) => toast.error(errorMessage(err)))
+              }
+              className="glass-chip no-drag ms-1.5 inline-flex h-[30px] items-center gap-1.5 rounded-[10px] px-3 text-[13px] font-medium transition-colors hover:bg-accent"
+            >
+              <CloudUpload className="size-3.5" /> Sync
+            </button>
+          )}
           <button
             type="button"
             title="Share: save this chat as a file"

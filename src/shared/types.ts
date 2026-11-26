@@ -391,6 +391,8 @@ export interface Chat {
   plan?: boolean
   /** The folder this chat works in (see Project). */
   project?: string
+  /** Synced to the account even though only local models answered (the user chose to). Chats a cloud model answered always sync. */
+  synced?: boolean
 }
 
 /** Chosen in the chat box before a chat exists; goes with its first message. */
@@ -444,22 +446,21 @@ export interface UpdateStatus {
   error?: string
 }
 
-/** What can sync between the account's devices. */
+/** What syncs with the account. */
 export type SyncKind = 'settings' | 'chats' | 'mcp' | 'skills'
-export type SyncKinds = Record<SyncKind, boolean>
 
-/** Where sync stands on this device (Settings > General). */
+/** Where sync stands on this computer (Settings > General). Signed in means synced. */
 export interface SyncStatus {
-  enabled: boolean
-  kinds: SyncKinds
-  /** locked: on, but the passphrase is needed again (after a restart without OS encryption, or a new passphrase set elsewhere). */
-  state: 'off' | 'idle' | 'syncing' | 'error' | 'locked'
+  /** off: signed out. */
+  state: 'off' | 'idle' | 'syncing' | 'error'
   lastSyncedAt?: number
   error?: string
   /** Chats or skills too big to sync. */
   skipped?: number
-  /** Chats changed on two devices at once since launch; both versions were kept. */
+  /** Chats changed on two computers at once since launch; both versions were kept. */
   conflicts?: number
+  /** Chats only local models answered, kept on this computer until the user syncs them. */
+  localChats?: number
 }
 
 /** A chat whose messages match a search, with the best matching bit. */

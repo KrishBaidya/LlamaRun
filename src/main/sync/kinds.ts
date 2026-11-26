@@ -4,22 +4,24 @@ import { dirname, join, resolve, sep } from 'node:path'
 import type { Chat, Settings } from '@shared/types'
 import { chatService } from '../chats/service'
 import { chatStore } from '../chats/store'
+import { isCloudModel } from '../llm/models'
 import { isServerConfig, loadMcpConfig, saveMcpConfig } from '../mcp/config'
 import { mcp } from '../mcp/manager'
 import { forgetSignIn } from '../mcp/oauth'
 import { mcpConfigPath } from '../paths'
 import { settings } from '../settings'
 import { SKILL_META, skillsDir, skillStore } from '../skills/store'
-import { idOf } from './crypto'
+import { idOf } from './records'
 import { redactServer, withLocalSecrets } from './secrets'
 import type { LocalRecord, SyncAdapter } from './engine'
 
 /**
- * What syncs, kind by kind. Left out on purpose: anything about this device (window size,
+ * What syncs, kind by kind. Left out on purpose: anything about this computer (window size,
  * start with Windows, the shortcut) and anything that lets something run without asking
  * (command rules, trusted skills and apps, plugin permissions, computer use). Those stay
- * per device, so a change on one machine never grants anything on another. Secrets in MCP
- * servers' settings are blanked before they leave this device.
+ * per computer, so a change on one never grants anything on another. Keys and tokens in MCP
+ * servers' settings are blanked before they leave. Chats on local models stay here until
+ * the user syncs them.
  */
 export const SYNCED_SETTINGS = [
   'selectedModel',
@@ -185,13 +187,33 @@ export function syncedChat(chat: Chat): Chat {
   }
 }
 
+/**
+ * Chats sync once a cloud model answered in them (they went through the server anyway).
+ * Chats only local models answered stay on this computer until the user syncs them.
+ */
+export function chatSyncs(chat: Chat): boolean {
+  return chat.synced === true || isCloudModel(chat.model) || chat.messages.some((m) => !!m.model && isCloudModel(m.model))
+}
+
+const saved = (c: Chat): boolean => !c.ephemeral && c.messages.length > 0 && CHAT_ID.test(c.id)
+
+/** Chats here that only local models answered and the user hasn't synced. */
+export function localOnlyChats(): Chat[] {
+  return chatStore.everyChat().filter((c) => saved(c) && !chatSyncs(c))
+}
+
 export const chatsAdapter: SyncAdapter = {
   kind: 'chats',
   list: () =>
     chatStore
       .everyChat()
-      .filter((c) => !c.ephemeral && c.messages.length > 0 && CHAT_ID.test(c.id))
+      .filter((c) => saved(c) && chatSyncs(c))
       .map((c) => ({ id: c.id, updatedAt: c.updatedAt, payload: syncedChat(c) })),
+  // A chat that stopped syncing (it can't, but just in case) isn't deleted elsewhere.
+  exists: (id) => {
+    const chat = chatStore.get(id)
+    return !!chat && saved(chat)
+  },
   apply: (id, payload) => {
     const chat = payload as Chat
     if (!chat || chat.id !== id || !Array.isArray(chat.messages) || typeof chat.title !== 'string') return

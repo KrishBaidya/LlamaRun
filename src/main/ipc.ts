@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, shell, systemPreferences } from 'electron'
 import type { EventChannel, EventChannels, InvokeChannel, InvokeChannels } from '@shared/ipc'
-import type { ChatSetup, McpServerConfig, Settings, SyncKinds, ThinkingChoice } from '@shared/types'
+import type { ChatSetup, McpServerConfig, Settings, ThinkingChoice } from '@shared/types'
 import { THINKING_CHOICES } from '@shared/thinking'
 import { DEFAULT_CLOUD_MODEL } from '@shared/constants'
 import { analytics } from './analytics'
@@ -46,7 +46,7 @@ import { getOverlay, hideOverlay, holdOverlayOpen, resizeOverlay, setOverlayChat
 import { hideTrayFlyout, resizeTrayFlyout } from './windows/trayFlyout'
 import { updates } from './updates'
 import { downloadPlugin, listMarketplace } from './plugins/marketplace'
-import { sync } from './sync'
+import { sync, syncLocalChats } from './sync'
 import { openSettings } from './windows/settings'
 
 export function broadcast<E extends EventChannel>(channel: E, payload: EventChannels[E]): void {
@@ -279,15 +279,16 @@ export function registerIpc(): void {
   handle('updates:status', () => updates.status)
   handle('updates:check', () => updates.check())
   handle('updates:install', () => updates.install())
-  const kindsOf = (v: unknown): Partial<SyncKinds> | undefined =>
-    v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k, on]) => ['settings', 'chats', 'mcp', 'skills'].includes(k) && typeof on === 'boolean')) : undefined
   handle('sync:status', () => sync.status())
-  handle('sync:enable', (_e, passphrase, kinds) => sync.enable(String(passphrase ?? ''), kindsOf(kinds)))
-  handle('sync:resetPassphrase', (_e, passphrase) => sync.resetPassphrase(String(passphrase ?? '')))
-  handle('sync:disable', () => sync.disable())
-  handle('sync:setKinds', (_e, kinds) => sync.setKinds(kindsOf(kinds) ?? {}))
   handle('sync:now', () => sync.syncNow())
-  handle('sync:deleteServerData', () => sync.deleteServerData())
+  handle('sync:localChats', async () => {
+    await syncLocalChats()
+    return sync.status()
+  })
+  handle('sync:chat', (_e, chatId) => {
+    chatService.setSynced(String(chatId))
+    return sync.syncNow()
+  })
   handle('tray:resize', (_e, height) => resizeTrayFlyout(Number(height)))
   handle('overlay:holdOpen', (e) => holdOverlayOpen(e.sender))
   handle('overlay:resize', (_e, height) => resizeOverlay(Number(height)))
