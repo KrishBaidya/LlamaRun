@@ -10,6 +10,7 @@ import { userDataPath } from '../paths'
 import { parseFrontMatter } from '../skills/frontMatter'
 import { fetchSource, findSkillFolders, installSkills } from '../skills/install'
 import { resolveSource } from '../skills/source'
+import { settings } from '../settings'
 import { skillsDir, skillStore } from '../skills/store'
 
 /**
@@ -174,6 +175,7 @@ function agentSkill(file: string, plugin: string, root: string): { id: string; t
 export interface BundleDeps {
   addMcpServer: (server: McpServerConfig) => Promise<void>
   removeMcpServer: (name: string) => Promise<void>
+  setMcpServerEnabled?: (name: string, enabled: boolean) => Promise<void>
 }
 
 /** Installs a plugin the user saw with inspectBundle. */
@@ -240,19 +242,46 @@ export function listBundles(): BundleInfo[] {
   return readJson<BundleInfo[]>(indexPath(), [])
 }
 
+/** Hooks pointing into a plugin's folder, taken out of hooks.json. */
+function withoutBundleHooks(hooks: HookConfig, info: BundleInfo): HookConfig {
+  const root = info.root.replace(/\\/g, '/')
+  for (const event of Object.keys(hooks) as HookEvent[]) {
+    hooks[event] = (hooks[event] ?? []).filter((g) => !g.hooks.some((h) => h.command.includes(root) || h.command.includes(info.root)))
+    if (!hooks[event]?.length) delete hooks[event]
+  }
+  return hooks
+}
+
+/** Turns a plugin off or on: its skills (commands and agents too), hooks and MCP servers with it. */
+export async function setBundleEnabled(name: string, enabled: boolean, deps: BundleDeps): Promise<void> {
+  const list = listBundles()
+  const info = list.find((b) => b.name === name)
+  if (!info) throw new Error(`No Claude Code plugin called ${name}`)
+  const disabled = { ...settings.get('skillsDisabled') }
+  for (const id of info.skills) {
+    if (enabled) delete disabled[id]
+    else disabled[id] = true
+  }
+  settings.set({ skillsDisabled: disabled })
+  skillStore.changed()
+  const hooks = withoutBundleHooks(loadHooks(), info)
+  const hooksFile = join(info.root, 'hooks', 'hooks.json')
+  if (enabled && existsSync(hooksFile)) {
+    for (const [event, groups] of Object.entries(describeHooks(hooksFile, info.root)) as [HookEvent, NonNullable<HookConfig[HookEvent]>][]) hooks[event] = [...(hooks[event] ?? []), ...groups]
+  }
+  saveHooks(hooks)
+  for (const server of info.mcpServers) await deps.setMcpServerEnabled?.(server, enabled).catch(() => {})
+  info.enabled = enabled
+  writeJson(indexPath(), list)
+}
+
 /** Removes a plugin and everything it added: its skills (commands and agents too), hooks (those pointing into its folder) and MCP servers. */
 export async function removeBundle(name: string, deps: BundleDeps): Promise<void> {
   const info = listBundles().find((b) => b.name === name)
   if (!info) return
   for (const id of info.skills) rmSync(join(skillsDir(), id), { recursive: true, force: true })
   skillStore.changed()
-  const root = info.root.replace(/\\/g, '/')
-  const hooks = loadHooks()
-  for (const event of Object.keys(hooks) as HookEvent[]) {
-    hooks[event] = (hooks[event] ?? []).filter((g) => !g.hooks.some((h) => h.command.includes(root) || h.command.includes(info.root)))
-    if (!hooks[event]?.length) delete hooks[event]
-  }
-  saveHooks(hooks)
+  saveHooks(withoutBundleHooks(loadHooks(), info))
   for (const server of info.mcpServers) await deps.removeMcpServer(server).catch(() => {})
   rmSync(info.root, { recursive: true, force: true })
   writeJson(indexPath(), listBundles().filter((b) => b.name !== name))

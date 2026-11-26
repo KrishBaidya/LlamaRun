@@ -349,6 +349,8 @@ export interface BundleInfo {
   installedAt: number
   skills: string[]
   mcpServers: string[]
+  /** False when turned off: its skills, hooks and MCP servers are off too. Absent means on. */
+  enabled?: boolean
 }
 
 export type HookEvent = 'SessionStart' | 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Stop'
@@ -721,6 +723,8 @@ export type McpType = 'STDIO' | 'SSE'
 export interface McpServerConfig {
   name: string
   mcpType: McpType
+  /** Turned off: kept in mcp.json, but not started, and its tools aren't offered. */
+  disabled?: boolean
   data: {
     Command?: string | null
     Arguments?: string[]
@@ -731,8 +735,8 @@ export interface McpServerConfig {
 
 export interface McpServerStatus {
   name: string
-  /** signin: it needs the user to sign in (error says what to do). */
-  state: 'connecting' | 'connected' | 'error' | 'disconnected' | 'signin'
+  /** signin: it needs the user to sign in (error says what to do). disabled: the user turned it off. */
+  state: 'connecting' | 'connected' | 'error' | 'disconnected' | 'signin' | 'disabled'
   error?: string
   toolCount: number
 }

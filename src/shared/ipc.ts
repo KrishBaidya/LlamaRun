@@ -143,6 +143,8 @@ export interface InvokeChannels {
   'bundles:cancel': (token: string) => void
   'bundles:list': () => BundleInfo[]
   'bundles:remove': (name: string) => BundleInfo[]
+  /** Turns a Claude Code plugin off or on, with its skills, hooks and MCP servers. */
+  'bundles:setEnabled': (name: string, enabled: boolean) => BundleInfo[]
   'hooks:get': () => HookConfig
   /** Saves the hooks (Claude Code's format); throws saying what's wrong. */
   'hooks:save': (config: HookConfig) => HookConfig
@@ -217,6 +219,8 @@ export interface InvokeChannels {
   'mcp:tools': () => McpToolInfo[]
   'mcp:saveServer': (server: McpServerConfig) => void
   'mcp:remove': (name: string) => void
+  /** Turns one server off (kept, not started, its tools not offered) or back on. */
+  'mcp:setEnabled': (name: string, enabled: boolean) => void
   'mcp:signIn': (name: string) => void
   'mcp:signOut': (name: string) => void
   'mcp:directory': (query: McpDirectoryQuery) => McpDirectoryPage
@@ -384,6 +388,7 @@ export const INVOKE_CHANNELS = [
   'bundles:cancel',
   'bundles:list',
   'bundles:remove',
+  'bundles:setEnabled',
   'hooks:get',
   'hooks:save',
   'hooks:claudeCode',
@@ -435,6 +440,7 @@ export const INVOKE_CHANNELS = [
   'mcp:tools',
   'mcp:saveServer',
   'mcp:remove',
+  'mcp:setEnabled',
   'mcp:signIn',
   'mcp:signOut',
   'mcp:directory',

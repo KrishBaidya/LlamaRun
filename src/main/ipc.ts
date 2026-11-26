@@ -24,7 +24,7 @@ import { appTools } from './mcp/appTools'
 import { memoryStore } from './memory/store'
 import { routineStore } from './routines/store'
 import { exportChat } from './chats/exportFile'
-import { cancelBundle, inspectBundle, installBundle, listBundles, removeBundle } from './plugins/claudeBundle'
+import { cancelBundle, inspectBundle, installBundle, listBundles, removeBundle, setBundleEnabled } from './plugins/claudeBundle'
 import { channelHub } from './channels'
 import { claudeCodeHooks, loadHooks, saveHooks } from './assistant/hooks'
 import { pluginDataDir, pluginsDir } from './paths'
@@ -201,12 +201,13 @@ export function registerIpc(): void {
   handle('channels:block', (_e, id, peer) => channelHub.block(channelId(id), String(peer ?? '')))
   handle('channels:unpair', (_e, id, peer) => channelHub.unpair(channelId(id), String(peer)))
   handle('channels:setDeliver', (_e, on) => channelHub.setDeliver(on === true))
-  const bundleDeps = { addMcpServer: (s: McpServerConfig) => mcp.saveServer(s), removeMcpServer: (n: string) => mcp.remove(n) }
+  const bundleDeps = { addMcpServer: (s: McpServerConfig) => mcp.saveServer(s), removeMcpServer: (n: string) => mcp.remove(n), setMcpServerEnabled: (n: string, on: boolean) => mcp.setEnabled(n, on) }
   handle('bundles:inspect', (_e, input) => inspectBundle(String(input ?? '').trim()))
   handle('bundles:install', async (_e, token) => (await installBundle(String(token), bundleDeps), listBundles()))
   handle('bundles:cancel', (_e, token) => cancelBundle(String(token)))
   handle('bundles:list', () => listBundles())
   handle('bundles:remove', async (_e, name) => (await removeBundle(String(name), bundleDeps), listBundles()))
+  handle('bundles:setEnabled', async (_e, name, enabled) => (await setBundleEnabled(String(name), enabled === true, bundleDeps), listBundles()))
   handle('hooks:get', () => loadHooks())
   handle('hooks:save', (_e, config) => saveHooks(config))
   handle('hooks:claudeCode', () => claudeCodeHooks())
@@ -334,6 +335,7 @@ export function registerIpc(): void {
     analytics.track(existed ? 'mcp_server_updated' : 'mcp_server_added', { transport: String(server.mcpType) })
   })
   handle('mcp:remove', (_e, name) => (analytics.track('mcp_server_removed'), mcp.remove(name)))
+  handle('mcp:setEnabled', (_e, name, enabled) => mcp.setEnabled(String(name), enabled === true))
   handle('mcp:signIn', (_e, name) => mcp.signIn(String(name)))
   handle('mcp:signOut', (_e, name) => mcp.signOut(String(name)))
   handle('mcp:directory', (_e, query) => listDirectory(query))
