@@ -232,7 +232,7 @@ export interface InvokeChannels {
   'mcpApps:registerTools': (chatId: string, viewId: string, server: string, tools: unknown) => void
   'mcpApps:unregisterTools': (viewId: string) => void
   'mcpApps:appToolResult': (requestId: string, result: unknown) => void
-  'mcp:readmeUrl': (id: string) => string
+  'mcp:readme': (id: string) => string | null
   'mcp:configFromDirectory': (server: McpDirectoryServer) => McpServerConfig
 
   'plugins:list': () => PluginInfo[]
@@ -450,7 +450,7 @@ export const INVOKE_CHANNELS = [
   'mcpApps:registerTools',
   'mcpApps:unregisterTools',
   'mcpApps:appToolResult',
-  'mcp:readmeUrl',
+  'mcp:readme',
   'mcp:configFromDirectory',
   'plugins:list',
   'plugins:runtime',

@@ -17,7 +17,7 @@ import { modelCatalog } from './llm'
 import { isCloudModel } from './llm/models'
 import { listOllamaModels } from './llm/ollama'
 import { configFromDirectoryEntry, isServerConfig } from './mcp/config'
-import { clearDirectoryCache, getDirectoryServer, listDirectory, readmeUrl } from './mcp/directory'
+import { clearDirectoryCache, directoryReadme, getDirectoryServer, listDirectory } from './mcp/directory'
 import { mcp } from './mcp/manager'
 import { appContext } from './mcp/appContext'
 import { appTools } from './mcp/appTools'
@@ -356,7 +356,7 @@ export function registerIpc(): void {
   handle('mcpApps:registerTools', (e, chatId, viewId, server, tools) => appTools.register(e.sender, String(chatId), String(viewId), String(server), tools))
   handle('mcpApps:unregisterTools', (_e, viewId) => appTools.unregister(String(viewId)))
   handle('mcpApps:appToolResult', (_e, requestId, result) => appTools.answer(String(requestId), result))
-  handle('mcp:readmeUrl', (_e, id) => readmeUrl(id))
+  handle('mcp:readme', (_e, id) => directoryReadme(String(id)))
   handle('mcp:configFromDirectory', (_e, server) => configFromDirectoryEntry(server.name, server.serverConfig))
 
   handle('plugins:list', async () => {
