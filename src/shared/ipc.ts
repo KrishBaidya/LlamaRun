@@ -16,6 +16,7 @@ import type {
   ChatSearchHit,
   MarketplacePlugin,
   PluginHealth,
+  PluginRepairState,
   PluginUpdateCheck,
   PluginVersionInfo,
   UpdateStatus,
@@ -252,6 +253,12 @@ export interface InvokeChannels {
   'plugins:versions': (id: string) => PluginVersionInfo[]
   'plugins:rollback': (id: string, version: string) => PluginInfo[]
   'plugins:health': (id: string) => PluginHealth | null
+  /** Llama Run's own changes to a plugin: its Changes and Fix lists and the "Let Llama Run improve this plugin" switch. */
+  'plugins:repairs': (id: string) => PluginRepairState
+  'plugins:setRepairEnabled': (id: string, enabled: boolean) => PluginRepairState
+  'plugins:applyFix': (id: string, fixId: string) => PluginRepairState
+  'plugins:dismissFix': (id: string, fixId: string) => PluginRepairState
+  'plugins:undoChange': (id: string, version: string) => PluginInfo[]
   /** Pick a plugin folder/.zip (or a folder to link for development) and read it without installing. */
   'plugins:inspect': (kind: PluginInspection['kind']) => PluginInspection | null
   /** Install a plugin returned by plugins:inspect with the permissions the user approved. */
@@ -475,6 +482,11 @@ export const INVOKE_CHANNELS = [
   'plugins:versions',
   'plugins:rollback',
   'plugins:health',
+  'plugins:repairs',
+  'plugins:setRepairEnabled',
+  'plugins:applyFix',
+  'plugins:dismissFix',
+  'plugins:undoChange',
   'plugins:inspect',
   'plugins:install',
   'plugins:setGrants',

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { recentFailures, recordHealth } from './health'
+import { attachArgs, recentFailures, recordHealth, reduceMessage, signatureFromText } from './health'
 import { isEvolved } from './versions'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
@@ -785,9 +785,12 @@ class PluginHost extends EventEmitter<{
     try {
       result = await record.process!.request<McpToolResult>('tools.call', { name, arguments: args }, TOOL_TIMEOUT_MS)
     } catch (err) {
-      recordHealth(record.id, record.manifest!.version, 'tool', `${name}: ${(err as Error).message}`)
+      recordHealth(record.id, record.manifest!.version, 'tool', `${name}: ${(err as Error).message}`, Date.now(), { part: `tool ${name}` })
+      attachArgs(record.id, record.manifest!.version, `tool ${name}`, args)
       throw err
     }
+    // The plugin reported the failure (app.failure) before it answered: keep the call, to try it again after a fix.
+    if (result?.isError) attachArgs(record.id, record.manifest!.version, `tool ${name}`, args)
     return { content: Array.isArray(result?.content) ? result.content : [], isError: Boolean(result?.isError) }
   }
 
@@ -1297,9 +1300,38 @@ class PluginHost extends EventEmitter<{
     const name = record.manifest?.name ?? record.id
     const viewId = String(params.id ?? '')
     switch (method) {
-      case 'app.log':
-        this.log(String(params.level), String(params.message), name)
+      case 'app.log': {
+        const level = String(params.level)
+        const message = String(params.message)
+        this.log(level, message, name)
+        // Errors a plugin logs, and warnings that carry a traceback, are failures too.
+        if (record.manifest && (level === 'error' || (level === 'warning' && message.includes('Traceback (most recent call last)'))))
+          recordHealth(record.id, record.manifest.version, 'error', message, Date.now(), { signature: signatureFromText(message, record.folder) })
         return
+      }
+      case 'app.failure': {
+        // Something the plugin ran threw: plugin_host.py sends what failed and its signature.
+        const message = String(params.message ?? '')
+        const part = String(params.part ?? '').replace(/[^A-Za-z0-9_ ]+/g, '_').slice(0, 80)
+        this.log('error', message, name)
+        if (!record.manifest) return
+        const kind = part.startsWith('tool ') ? 'tool' : /^on_|^hook /.test(part) ? 'hook' : part === 'import' || part === '__init__' ? 'load' : 'error'
+        const sig = params.signature as { type?: unknown; frames?: unknown; message?: unknown } | undefined
+        const signature =
+          sig && typeof sig.type === 'string' && Array.isArray(sig.frames)
+            ? {
+                type: reduceMessage(sig.type),
+                message: reduceMessage(String(sig.message ?? '')),
+                frames: (sig.frames as { file?: unknown; line?: unknown; function?: unknown }[]).slice(-8).map((f) => ({
+                  file: String(f.file ?? '').replace(/[^A-Za-z0-9_./-]/g, '_'),
+                  line: Number(f.line) || 0,
+                  function: reduceMessage(String(f.function ?? ''))
+                }))
+              }
+            : signatureFromText(message, record.folder)
+        recordHealth(record.id, record.manifest.version, kind, message, Date.now(), { part, signature })
+        return
+      }
       case 'sandbox.blocked': {
         const permission = String(params.permission) as PluginPermission
         this.log('warning', `sandbox blocked ${params.detail} (needs "${permission}")`, name)

@@ -1,0 +1,469 @@
+import { existsSync, readdirSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
+import type { Chat, ChatMessage, FailureSignature, PluginChange, PluginFix, PluginHealthEvent, PluginInfo, PluginRepairState } from '@shared/types'
+import { readJson, writeJson } from '../jsonFile'
+import { userDataPath } from '../paths'
+import { settings } from '../settings'
+import { applyLineEdits, codeViews, isReadOnlyTool, type CodeView, type LineEdit } from './changeCheck'
+import { FAILING_AFTER, healthOf, onFailure, reduceMessage, signatureFromText, signatureKey } from './health'
+import { pluginHost } from './host'
+
+/**
+ * Llama Run repairs AI-built plugins by itself, in the open: a one-line note in chat with Undo,
+ * and the plugin page's Changes and Fix lists.
+ *
+ * It changes a plugin's code on its own only when everything the model read to write the change
+ * can be trusted: the plugin's code with comments, docstrings and long strings taken out, its
+ * tests, the user's own typed words, and the failure cut down to its exception type, the frames
+ * in the plugin's own files and a message of letters, digits and _ (at most 40). The change must
+ * also pass the static check (changeCheck.ts). Anything else waits in the plugin's Fix list.
+ *
+ * A repair that applied is on probation: if the failure it was for comes back, the version
+ * before it is put back.
+ */
+
+const DAY_MS = 24 * 60 * 60_000
+const PROBATION_MS = 7 * DAY_MS
+/** Repairs Llama Run starts on its own per day, across all plugins (the background budget). */
+const MAX_REPAIRS_PER_DAY = 6
+const MAX_REPAIRS_PER_PLUGIN_PER_DAY = 2
+const MAX_CHANGES = 30
+const MAX_FIXES = 10
+const MAX_CODE_CHARS = 120_000
+const SWEEP_DELAY_MS = 90_000
+const TRIGGER_DELAY_MS = 5_000
+const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules'])
+
+export interface StoredFix extends PluginFix {
+  files: Record<string, string>
+  remove: string[]
+}
+
+interface Probation {
+  version: string
+  previous: string
+  keys: string[]
+  at: number
+}
+
+interface RepairStore {
+  enabled?: boolean
+  changes: PluginChange[]
+  fixes: StoredFix[]
+  /** Signature keys (per version) already tried, so the same failure isn't repaired twice. */
+  tried: Record<string, number>
+  probation?: Probation
+}
+
+interface Global {
+  sweptAt?: number
+  day?: { date: string; count: number; perPlugin: Record<string, number> }
+}
+
+/** How self-repair reaches chats (the chat service registers itself; nothing here imports it). */
+export interface RepairChat {
+  get(chatId: string): Chat | null
+  postRepair(chatId: string | null, repair: NonNullable<ChatMessage['repair']>): void
+  markRepairUndone(pluginId: string, version: string): void
+}
+let chats: RepairChat | null = null
+export function registerRepairChat(c: RepairChat | null): void {
+  chats = c
+}
+export function repairChat(): RepairChat | null {
+  return chats
+}
+
+const safe = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, '_')
+const storePath = (id: string): string => userDataPath('PluginRepairs', `${safe(id)}.json`)
+const globalPath = (): string => userDataPath('PluginRepairs', '_state.json')
+
+function load(id: string): RepairStore {
+  const s = readJson<Partial<RepairStore> | null>(storePath(id), null)
+  return { changes: [], fixes: [], tried: {}, ...(s ?? {}) }
+}
+
+function save(id: string, store: RepairStore): void {
+  store.changes = store.changes.slice(-MAX_CHANGES)
+  store.fixes = store.fixes.slice(-MAX_FIXES)
+  writeJson(storePath(id), store)
+}
+
+function bundledIds(): Set<string> {
+  return new Set(readJson<string[]>(userDataPath('bundled-plugins.json'), []))
+}
+
+/** AI-built plugins Llama Run may change: made by Plugin Creator, not bundled with the app, not linked for development. */
+export function isEligible(p: Pick<PluginInfo, 'id' | 'author' | 'linked'>): boolean {
+  return !p.linked && /plugin creator/i.test(p.author ?? '') && !bundledIds().has(p.id)
+}
+
+export function repairState(p: PluginInfo): PluginRepairState {
+  const s = load(p.id)
+  const eligible = isEligible(p)
+  return {
+    enabled: eligible && s.enabled !== false,
+    eligible,
+    changes: [...s.changes].reverse(),
+    fixes: [...s.fixes].reverse().map(({ files: _f, remove: _r, ...fix }) => fix)
+  }
+}
+
+export function setRepairEnabled(id: string, enabled: boolean): void {
+  const s = load(id)
+  s.enabled = enabled
+  save(id, s)
+}
+
+export function recordChange(id: string, change: PluginChange): void {
+  const s = load(id)
+  s.changes.push(change)
+  // A fix written for an older version no longer applies.
+  s.fixes = s.fixes.filter((f) => f.version === change.version || f.version === change.previous)
+  save(id, s)
+}
+
+export function addFix(id: string, fix: StoredFix): void {
+  const s = load(id)
+  s.fixes = [...s.fixes.filter((f) => f.what !== fix.what), fix]
+  save(id, s)
+}
+
+export function takeFix(id: string, fixId: string): StoredFix | undefined {
+  const s = load(id)
+  const fix = s.fixes.find((f) => f.id === fixId)
+  s.fixes = s.fixes.filter((f) => f.id !== fixId)
+  save(id, s)
+  return fix
+}
+
+export function startProbation(id: string, version: string, previous: string, keys: string[], now = Date.now()): void {
+  if (!keys.length) return
+  const s = load(id)
+  s.probation = { version, previous, keys, at: now }
+  save(id, s)
+}
+
+function markUndone(id: string, version: string, why: 'you' | 'recurred'): void {
+  const s = load(id)
+  const change = [...s.changes].reverse().find((c) => c.version === version && !c.undone)
+  if (change) change.undone = why
+  if (s.probation?.version === version) delete s.probation
+  save(id, s)
+}
+
+/** Undo from the chat line or the Changes list: the version before the change comes back. */
+export async function undoChange(id: string, version: string): Promise<void> {
+  const change = [...load(id).changes].reverse().find((c) => c.version === version)
+  if (!change) throw new Error(`No change to ${version} to undo`)
+  const { rollbackPlugin } = await import('./evolve')
+  await rollbackPlugin(id, change.previous)
+  markUndone(id, version, 'you')
+  chats?.markRepairUndone(id, version)
+}
+
+// ---------------------------------------------------------------- what the repairer reads
+
+/** Is everything in a chat something the user typed or Llama Run itself wrote (no pastes from files, web pages, voice or plugins)? */
+export function chatIsClean(chat: Chat | null | undefined): boolean {
+  if (!chat || chat.compaction) return false
+  const ownTools = new Set(['plugin_source', 'plugin_evolve'])
+  return chat.messages.every(
+    (m) =>
+      !m.attachments?.length &&
+      !m.via &&
+      !m.from &&
+      !m.hook &&
+      !m.skill &&
+      (m.role !== 'user' || !m.prompt || m.prompt === m.content) &&
+      (m.tools ?? []).every((t) => ownTools.has(t.name))
+  )
+}
+
+/** Field names in a failure that the code itself uses (never data values or module names). */
+export function fieldPaths(sig: FailureSignature | undefined, code: string): string[] {
+  if (!sig || !/KeyError|AttributeError|IndexError|TypeError|ValidationError/.test(sig.type)) return []
+  const words = sig.message.split('_').length > 1 ? [sig.message, ...sig.message.split('_')] : [sig.message]
+  const used = new Set(code.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [])
+  return [...new Set(words.filter((w) => w.length > 1 && used.has(w) && !/^(object|has|no|attribute|not|the|for|and|str|int|NoneType)$/.test(w)))].slice(0, 5)
+}
+
+function pythonFiles(folder: string): string[] {
+  const out: string[] = []
+  const visit = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (SKIP.has(entry.name)) continue
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) visit(full)
+      else if (entry.name.endsWith('.py')) out.push(full)
+    }
+  }
+  if (existsSync(folder)) visit(folder)
+  return out.sort()
+}
+
+export interface RepairContext {
+  prompt: string
+  /** Everything in it is something Llama Run may act on by itself. */
+  clean: boolean
+  views: Record<string, CodeView>
+}
+
+export const REPAIR_SYSTEM = `You repair a Python plugin for Llama Run, a desktop assistant. You see its code with comments removed; ⟦sN⟧ in quotes stands for a string you can't see. Keep every ⟦sN⟧ token exactly as it is when you rewrite lines that contain one.
+
+Fix the failure with the smallest change that makes the failing part work: no new features, no new imports of modules that run programs, use the network, call native code or the registry, no new files or folders, and never hide the error with a broad except or an empty fallback.
+
+Reply with only a JSON object:
+{"what": "a few plain words on what the fix does, starting lowercase, e.g. reads the new reply format", "edits": [{"file": "path/as/shown.py", "from": 12, "to": 13, "code": "the new lines"}]}
+"from" and "to" are the first and last line replaced (inclusive), numbered as shown. To insert before line N without replacing, use "from": N, "to": N-1. "code" replaces those lines exactly, with its indentation. If you can't tell how to fix it, reply {"what": "", "edits": []}.`
+
+/** The repair context: built only from trusted pieces (see the top of this file). */
+export async function buildRepairContext(p: PluginInfo, failure: { part?: string; signature?: FailureSignature }, typed?: string): Promise<RepairContext> {
+  const files = pythonFiles(p.folder)
+  const views = await codeViews(files)
+  const sig = failure.signature
+  const lines: string[] = [`Plugin: ${reduceMessage(p.name)} (${p.id}) ${p.version}`]
+  if (typed?.trim()) lines.push('', 'What the user asked for, in their words:', typed.trim().slice(0, 2000))
+  if (sig || failure.part) {
+    lines.push('', 'The failure:')
+    if (failure.part) lines.push(`- in: ${failure.part}`)
+    if (sig) {
+      lines.push(`- exception: ${sig.type}${sig.message ? ` (message, letters and digits only: ${sig.message})` : ''}`)
+      for (const f of sig.frames) lines.push(`- at ${f.file}:${f.line} in ${f.function}`)
+    }
+  }
+  let code = ''
+  const blocks: string[] = []
+  let budget = MAX_CODE_CHARS
+  for (const full of files) {
+    const v = views[full]
+    if (!v) continue
+    const rel = relative(p.folder, full).split(sep).join('/')
+    const numbered = v.view.split('\n').map((l, i) => `${String(i + 1).padStart(4)} | ${l}`).join('\n')
+    if (numbered.length > budget) continue
+    budget -= numbered.length
+    code += `\n${v.view}`
+    blocks.push(`### ${rel}`, '```', numbered, '```')
+  }
+  const fields = fieldPaths(sig, code)
+  if (fields.length) lines.push(`- field names involved: ${fields.join(', ')}`)
+  lines.push('', 'Files (line numbers are the real ones):', ...blocks)
+  return { prompt: lines.join('\n'), clean: true, views }
+}
+
+interface RepairReply {
+  what: string
+  edits: (LineEdit & { file: string })[]
+}
+
+export function parseRepairReply(reply: string): RepairReply | null {
+  const start = reply.indexOf('{')
+  const end = reply.lastIndexOf('}')
+  if (start < 0 || end <= start) return null
+  try {
+    const raw = JSON.parse(reply.slice(start, end + 1)) as { what?: unknown; edits?: unknown }
+    const what = String(raw.what ?? '')
+      .replace(/[\r\n`*_#<>[\]]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 90)
+    const edits = Array.isArray(raw.edits)
+      ? (raw.edits as Record<string, unknown>[]).map((e) => ({ file: String(e.file ?? ''), from: Number(e.from), to: Number(e.to), code: String(e.code ?? '') }))
+      : []
+    return { what, edits }
+  } catch {
+    return null
+  }
+}
+
+/** The new contents of each file the reply changes. Throws when an edit can't be placed exactly. */
+export function filesFromReply(folder: string, views: Record<string, CodeView>, reply: RepairReply, read: (path: string) => string): Record<string, string> {
+  const byFile = new Map<string, LineEdit[]>()
+  for (const e of reply.edits) {
+    const rel = e.file.replace(/\\/g, '/').replace(/^\.\//, '')
+    byFile.set(rel, [...(byFile.get(rel) ?? []), e])
+  }
+  const out: Record<string, string> = {}
+  for (const [rel, edits] of byFile) {
+    const full = join(folder, ...rel.split('/'))
+    const view = views[full]
+    if (!view) throw new Error(`${rel} isn't one of the files shown`)
+    out[rel] = applyLineEdits(read(full), view, edits)
+  }
+  return out
+}
+
+// ---------------------------------------------------------------- when it runs
+
+let generateFn: ((prompt: string, model: string) => Promise<string>) | null = null
+/** Tests: replaces the model. */
+export function setRepairModel(fn: ((prompt: string, model: string) => Promise<string>) | null): void {
+  generateFn = fn
+}
+
+async function writeRepair(prompt: string, model: string): Promise<string> {
+  if (generateFn) return generateFn(prompt, model)
+  const { generate } = await import('../llm')
+  return generate(prompt, { model, system: REPAIR_SYSTEM, source: 'plugin-repair' })
+}
+
+async function isCloud(model: string): Promise<boolean> {
+  if (generateFn) return false
+  const { isCloudModel } = await import('../llm')
+  return isCloudModel(model)
+}
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10)
+}
+
+function spend(id: string): boolean {
+  const g = readJson<Global>(globalPath(), {})
+  const day = g.day?.date === today() ? g.day : { date: today(), count: 0, perPlugin: {} }
+  if (day.count >= MAX_REPAIRS_PER_DAY || (day.perPlugin[id] ?? 0) >= MAX_REPAIRS_PER_PLUGIN_PER_DAY) return false
+  day.count++
+  day.perPlugin[id] = (day.perPlugin[id] ?? 0) + 1
+  writeJson(globalPath(), { ...g, day })
+  return true
+}
+
+const running = new Set<string>()
+
+export interface RepairOutcome {
+  status: 'applied' | 'waiting' | 'skipped' | 'failed'
+  detail: string
+}
+
+/** One repair of one failure, with no one asked unless the change has to wait. */
+export async function repairPlugin(id: string, failure: PluginHealthEvent): Promise<RepairOutcome> {
+  const p = pluginHost.list.find((x) => x.id === id)
+  if (!p) return { status: 'skipped', detail: 'not installed' }
+  if (!isEligible(p) || load(id).enabled === false) return { status: 'skipped', detail: 'not one Llama Run changes' }
+  const sig = failure.signature ?? signatureFromText(failure.message, p.folder) ?? { type: 'Error', frames: [], message: reduceMessage(failure.message) }
+  const key = `${p.version}|${signatureKey(sig, failure.part)}`
+  const store = load(id)
+  if (store.tried[key]) return { status: 'skipped', detail: 'already tried' }
+  if (running.has(id)) return { status: 'skipped', detail: 'a repair is already running' }
+  const model = settings.get('selectedModel')
+  if (!model && !generateFn) return { status: 'skipped', detail: 'no model' }
+  if (!spend(id)) return { status: 'skipped', detail: 'daily limit' }
+  running.add(id)
+  store.tried[key] = Date.now()
+  save(id, store)
+  try {
+    const context = await buildRepairContext(p, { part: failure.part, signature: sig })
+    const reply = parseRepairReply(await writeRepair(context.prompt, model))
+    if (!reply?.edits.length || !reply.what) return { status: 'failed', detail: 'no fix written' }
+    const { readFileSync } = await import('node:fs')
+    const files = filesFromReply(p.folder, context.views, reply, (f) => readFileSync(f, 'utf8'))
+    const tool = failure.part?.startsWith('tool ') ? failure.part.slice(5) : undefined
+    const rerun = tool && failure.args && (await isReadOnlyTool(p.folder, tool)) ? { tool, args: failure.args } : undefined
+    const { evolvePlugin } = await import('./evolve')
+    const result = await evolvePlugin({
+      plugin: id,
+      goal: reply.what,
+      files,
+      mode: 'auto',
+      cleanContext: context.clean,
+      narrow: await isCloud(model),
+      signatureKeys: [signatureKey(sig, failure.part)],
+      rerun
+    })
+    return { status: result.startsWith('Applied') ? 'applied' : result.startsWith('Waiting') ? 'waiting' : 'failed', detail: result }
+  } catch (err) {
+    return { status: 'failed', detail: (err as Error).message }
+  } finally {
+    running.delete(id)
+  }
+}
+
+/** The failure to repair: the most frequent signature among the version's recent failures. */
+function worstFailure(id: string, version: string, now = Date.now()): PluginHealthEvent | null {
+  const health = healthOf(id)
+  if (!health || health.version !== version) return null
+  const recent = health.events.filter((e) => now - e.at < DAY_MS && e.kind !== 'crash')
+  const counts = new Map<string, { n: number; last: PluginHealthEvent }>()
+  for (const e of recent) {
+    const sig = e.signature ?? signatureFromText(e.message)
+    const k = sig ? signatureKey(sig, e.part) : e.message
+    const c = counts.get(k)
+    // Prefer an event that kept the call's arguments.
+    counts.set(k, { n: (c?.n ?? 0) + 1, last: e.args || !c ? e : c.last })
+  }
+  const best = [...counts.values()].sort((a, b) => b.n - a.n)[0]
+  return best?.last ?? null
+}
+
+const pending = new Map<string, ReturnType<typeof setTimeout>>()
+
+/** A failure was recorded: probation first, then a repair once the plugin keeps failing. */
+export function handleFailure(id: string, version: string, event: PluginHealthEvent): void {
+  // Probation: the failure a repair was for came back, so the version before it returns.
+  const store = load(id)
+  const sig = event.signature ?? signatureFromText(event.message)
+  if (store.probation && store.probation.version === version && sig) {
+    if (Date.now() - store.probation.at > PROBATION_MS) {
+      delete store.probation
+      save(id, store)
+    } else if (store.probation.keys.includes(signatureKey(sig, event.part))) {
+      void putBack(id, store.probation)
+      return
+    }
+  }
+  const health = healthOf(id)
+  const recent = (health?.events ?? []).filter((e) => Date.now() - e.at < DAY_MS).length
+  if (recent < FAILING_AFTER || pending.has(id)) return
+  pending.set(
+    id,
+    setTimeout(() => {
+      pending.delete(id)
+      const failure = worstFailure(id, version)
+      if (failure) void repairPlugin(id, failure).then((o) => o.status !== 'skipped' && pluginHost.log('info', `repair: ${o.status}: ${o.detail.slice(0, 300)}`, id))
+    }, TRIGGER_DELAY_MS)
+  )
+}
+
+async function putBack(id: string, probation: Probation): Promise<void> {
+  const p = pluginHost.list.find((x) => x.id === id)
+  try {
+    const { rollbackPlugin } = await import('./evolve')
+    await rollbackPlugin(id, probation.previous)
+    markUndone(id, probation.version, 'recurred')
+    chats?.markRepairUndone(id, probation.version)
+    chats?.postRepair(null, {
+      pluginId: id,
+      plugin: p?.name ?? id,
+      version: probation.previous,
+      previous: probation.version,
+      what: `the fix didn't hold, so ${probation.previous} is back`,
+      verb: 'put back',
+      undone: true
+    })
+  } catch (err) {
+    pluginHost.log('error', `couldn't put ${probation.previous} back: ${(err as Error).message}`, id)
+  }
+}
+
+/** First run: repairs what the health log already shows (once, after the plugins have started). */
+export async function sweepBacklog(): Promise<RepairOutcome[]> {
+  const g = readJson<Global>(globalPath(), {})
+  if (g.sweptAt) return []
+  writeJson(globalPath(), { ...g, sweptAt: Date.now() })
+  const out: RepairOutcome[] = []
+  for (const p of pluginHost.list) {
+    const health = healthOf(p.id)
+    if (!isEligible(p) || !health || health.version !== p.version) continue
+    // The backlog: any version's failures, not only today's.
+    const failure = worstFailure(p.id, p.version, health.events.at(-1)?.at ?? Date.now())
+    if (failure) out.push(await repairPlugin(p.id, failure))
+  }
+  return out
+}
+
+let started = false
+export function startSelfRepair(): void {
+  if (started) return
+  started = true
+  onFailure((id, version, event) => handleFailure(id, version, event))
+  setTimeout(() => void sweepBacklog().catch((err) => console.warn(`plugin backlog: ${(err as Error).message}`)), SWEEP_DELAY_MS)
+}

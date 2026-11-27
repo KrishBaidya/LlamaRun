@@ -214,11 +214,40 @@ HOOKS = {
 }
 
 
+_UNSAFE = re.compile(r"[^A-Za-z0-9_]+")
+
+
+def reduce_message(text: str) -> str:
+    """An exception message cut down to letters, digits and _ (at most 40), so it can carry no instructions."""
+    return _UNSAFE.sub("_", text or "").strip("_")[:40].rstrip("_")
+
+
+def failure_signature(exc: Optional[BaseException], folder: Path) -> dict:
+    """What failed, without the data it failed on: the exception type, the frames in the plugin's own
+    files (installed packages in .deps left out) and the reduced message. Sent in every build."""
+    frames = []
+    root = folder.resolve()
+    deps = root / ".deps"
+    for fr in traceback.extract_tb(exc.__traceback__ if exc is not None else None):
+        try:
+            path = Path(fr.filename).resolve()
+        except (OSError, ValueError):
+            continue
+        if path == deps or deps in path.parents or root not in path.parents:
+            continue
+        frames.append({"file": path.relative_to(root).as_posix(), "line": fr.lineno or 0,
+                       "function": reduce_message(fr.name or "")})
+    return {"type": reduce_message(type(exc).__name__) if exc is not None else "Error", "frames": frames[-8:],
+            "message": reduce_message(str(exc or ""))}
+
+
 class PluginRunner:
     """Loads one plugin and dispatches events to it."""
 
     def __init__(self, folder: Path, data_dir: Path, grants=frozenset({"unrestricted"}), debug: bool = False,
-                 log: Optional[Callable[[str, str], None]] = None):
+                 log: Optional[Callable[[str, str], None]] = None, failure: Optional[Callable[[dict], None]] = None):
+        #: Where failures go with their signature (the app keeps them in the plugin's health log).
+        self._failure = failure
         self.folder = folder
         self.data_dir = data_dir
         self.grants = frozenset(grants)
@@ -264,9 +293,13 @@ class PluginRunner:
         }
 
     def _report(self, where: str) -> str:
-        detail = traceback.format_exc() if self.debug else str(sys.exc_info()[1])
+        exc = sys.exc_info()[1]
+        detail = traceback.format_exc() if self.debug else str(exc)
         message = f"{where} failed: {detail}".rstrip()
-        self._log("error", message)
+        if self._failure is not None:
+            self._failure({"part": where, "message": message, "signature": failure_signature(exc, self.folder)})
+        else:
+            self._log("error", message)
         from llamarun import app as _app
 
         _app._write_log(self.data_dir / "debug.log", message)
@@ -547,7 +580,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"[{level}] {message}", file=sys.stderr)
 
-    runner = PluginRunner(folder, data_dir, grants, debug=args.debug, log=log)
+    def failure(report: dict) -> None:
+        if peer is not None:
+            peer.notify("app.failure", {**report, "plugin": runner.name})
+        else:
+            print(f"[error] {report['message']}", file=sys.stderr)
+
+    runner = PluginRunner(folder, data_dir, grants, debug=args.debug, log=log, failure=failure)
     _rpc.set_default_plugin(runner.context())
 
     handlers: Dict[str, Callable[[dict], Any]] = {

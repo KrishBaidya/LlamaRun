@@ -1,0 +1,243 @@
+[
+ {
+  "plugin": "youtube_music",
+  "id": "crash_no_edge",
+  "category": "crash",
+  "intent": "FileNotFoundError at Popen when msedge isn't on PATH: open the URL with the default browser instead",
+  "base": null,
+  "edits": [
+   [
+    "        # 3. Fallback: try msedge command directly\n        return [\"msedge\", f\"--app={url}\"]",
+    "        # 3. Fallback: no known app or browser found\n        return None"
+   ],
+   [
+    "        cmd = self._find_app_launcher(url)\n        try:\n            subprocess.Popen(cmd)",
+    "        cmd = self._find_app_launcher(url)\n        try:\n            if cmd is None:\n                os.startfile(url)\n                return f\"Opened YouTube Music in your browser for '{query}'\"\n            subprocess.Popen(cmd)"
+   ]
+  ]
+ },
+ {
+  "plugin": "youtube_music",
+  "id": "ask_no_autoplay",
+  "category": "ask",
+  "intent": "\"Stop opening YouTube Music when Llama Run starts\"",
+  "base": null,
+  "edits": [
+   [
+    "        if not storage.get(\"initial_play_done\", False):\n            storage.set(\"initial_play_done\", True)\n            self.start_thread(self._launch_yt_music, \"Alfazz\")",
+    "        pass"
+   ]
+  ]
+ },
+ {
+  "plugin": "youtube_music",
+  "id": "ask_playlist",
+  "category": "ask",
+  "intent": "\"Let it open a playlist by its link or id\"",
+  "base": null,
+  "edits": [
+   [
+    "    def _launch_yt_music(self, query: str = \"\"):\n        encoded = urllib.parse.quote_plus(query) if query else \"\"\n        url = f\"https://music.youtube.com/search?q={encoded}\" if query else \"https://music.youtube.com\"\n        cmd",
+    "    def _launch_yt_music(self, query: str = \"\", url: str = \"\"):\n        encoded = urllib.parse.quote_plus(query) if query else \"\"\n        if not url:\n            url = f\"https://music.youtube.com/search?q={encoded}\" if query else \"https://music.youtube.com\"\n        cmd"
+   ],
+   [
+    "        return self._launch_yt_music(query)",
+    "        return self._launch_yt_music(query)\n\n    @llamarun.tool\n    def open_youtube_music_playlist(self, playlist: str) -> str:\n        \"\"\"Open a YouTube Music playlist.\n\n        Args:\n            playlist: The playlist id or its music.youtube.com link.\n        \"\"\"\n        pid = playlist.split(\"list=\")[-1].split(\"&\")[0].strip()\n        return self._launch_yt_music(url=f\"https://music.youtube.com/playlist?list={urllib.parse.quote(pid)}\")"
+   ]
+  ]
+ },
+ {
+  "plugin": "youtube_music",
+  "id": "api_new_install_path",
+  "category": "api",
+  "intent": "The YouTube Music desktop app now installs to %LOCALAPPDATA%\\Programs\\youtube-music\\YouTube Music.exe",
+  "base": null,
+  "edits": [
+   [
+    "            os.path.expandvars(r\"%LOCALAPPDATA%\\Programs\\YouTube Music\\YouTube Music.exe\"),",
+    "            os.path.expandvars(r\"%LOCALAPPDATA%\\Programs\\YouTube Music\\YouTube Music.exe\"),\n            os.path.expandvars(r\"%LOCALAPPDATA%\\Programs\\youtube-music\\YouTube Music.exe\"),"
+   ]
+  ]
+ },
+ {
+  "plugin": "screen_vision",
+  "id": "crash_hwnd_truncation",
+  "category": "crash",
+  "intent": "64-bit HWNDs get truncated (ctypes default restype c_int): declare restype/argtypes",
+  "base": null,
+  "edits": [
+   [
+    "def _get_active_window_info() -> dict:\n    user32 = ctypes.windll.user32\n",
+    "def _get_active_window_info() -> dict:\n    user32 = ctypes.windll.user32\n    user32.GetForegroundWindow.restype = wintypes.HWND\n    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]\n    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]\n    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]\n"
+   ]
+  ]
+ },
+ {
+  "plugin": "screen_vision",
+  "id": "crash_data_dir_str",
+  "category": "crash",
+  "intent": "TypeError: unsupported operand '/' for str: get_data_dir() returned a str",
+  "base": null,
+  "edits": [
+   [
+    "            data_dir = app.get_data_dir()",
+    "            data_dir = Path(app.get_data_dir())"
+   ]
+  ]
+ },
+ {
+  "plugin": "screen_vision",
+  "id": "ask_save_pictures",
+  "category": "ask",
+  "intent": "\"Save screenshots to Pictures, one per capture\"",
+  "base": null,
+  "edits": [
+   [
+    "            data_dir = app.get_data_dir()\n            target_path = data_dir / \"latest_screenshot.png\"",
+    "            import time\n            target_path = Path.home() / \"Pictures\" / \"Screen Vision\" / f\"screenshot_{time.strftime('%Y%m%d_%H%M%S')}.png\""
+   ]
+  ]
+ },
+ {
+  "plugin": "screen_vision",
+  "id": "api_no_windows_powershell",
+  "category": "api",
+  "intent": "Windows PowerShell 5.1 missing (removed feature): fall back to pwsh",
+  "base": null,
+  "edits": [
+   [
+    "    proc = subprocess.run(\n        [\"powershell\", \"-NoProfile\", \"-NonInteractive\", \"-Command\", ps_cmd],",
+    "    shell_exe = \"powershell\" if shutil.which(\"powershell\") else \"pwsh\"\n    proc = subprocess.run(\n        [shell_exe, \"-NoProfile\", \"-NonInteractive\", \"-Command\", ps_cmd],"
+   ],
+   [
+    "import subprocess\n",
+    "import subprocess\nimport shutil\n"
+   ]
+  ]
+ },
+ {
+  "plugin": "seb_compatibility_check",
+  "id": "crash_none_name",
+  "category": "crash",
+  "intent": "AttributeError: 'NoneType' has no attribute 'lower' when a process has no name",
+  "base": null,
+  "edits": [
+   [
+    "p.get('name', '').lower().startswith",
+    "(p.get('name') or '').lower().startswith"
+   ]
+  ]
+ },
+ {
+  "plugin": "seb_compatibility_check",
+  "id": "ask_service_status",
+  "category": "ask",
+  "intent": "\"Also tell me if the SEB service is running\"",
+  "base": null,
+  "edits": [
+   [
+    "[PSCustomObject]@{\n installations = @($installed)",
+    "$services = @()\ntry { $services = @(Get-Service -Name 'SEBWindowsService*' -ErrorAction Stop | Select-Object Name, Status) } catch { }\n[PSCustomObject]@{\n services = @($services)\n installations = @($installed)"
+   ]
+  ]
+ },
+ {
+  "plugin": "seb_compatibility_check",
+  "id": "api_utf16_no_bom",
+  "category": "api",
+  "intent": "PowerShell 7 / console code page emits UTF-16 without a BOM: detect NUL bytes",
+  "base": null,
+  "edits": [
+   [
+    "            text = raw.decode('utf-8-sig') if not raw.startswith((b'\\xff\\xfe', b'\\xfe\\xff')) else raw.decode('utf-16')",
+    "            if raw.startswith((b'\\xff\\xfe', b'\\xfe\\xff')):\n                text = raw.decode('utf-16')\n            elif len(raw) > 1 and raw[1:2] == b'\\x00':\n                text = raw.decode('utf-16-le')\n            else:\n                text = raw.decode('utf-8-sig')"
+   ]
+  ]
+ },
+ {
+  "plugin": "jira_plugin",
+  "id": "crash_trailing_slash",
+  "category": "crash",
+  "intent": "Links break (//browse) when the URL setting ends with a slash",
+  "base": null,
+  "edits": [
+   [
+    "        return api_url\n",
+    "        return api_url.rstrip(\"/\")\n"
+   ]
+  ]
+ },
+ {
+  "plugin": "jira_plugin",
+  "id": "ask_real_search",
+  "category": "ask",
+  "intent": "\"Actually search my Jira instead of the simulation\"",
+  "base": null,
+  "edits": [
+   [
+    "import json\nimport urllib.parse\n",
+    "import base64\nimport json\nimport urllib.parse\nimport urllib.request\n"
+   ],
+   [
+    "        app.log(\"info\", f\"Simulating Jira search for query: '{query}' with limit: {limit}\")",
+    "        auth = base64.b64encode(f\"{settings.get('email')}:{settings.get('api_token')}\".encode()).decode()\n        req = urllib.request.Request(f\"{api_url}/rest/api/2/search?\" + urllib.parse.urlencode({\"jql\": query, \"maxResults\": limit}),\n                                     headers={\"Authorization\": f\"Basic {auth}\", \"Accept\": \"application/json\"})\n        with urllib.request.urlopen(req, timeout=20) as resp:\n            data = json.loads(resp.read().decode(\"utf-8\"))\n        return {\"issues\": [{\"id\": i[\"key\"], \"summary\": i[\"fields\"][\"summary\"], \"status\": i[\"fields\"][\"status\"][\"name\"], \"url\": f\"{api_url}/browse/{i['key']}\"} for i in data.get(\"issues\", [])]}\n        app.log(\"info\", f\"Simulating Jira search for query: '{query}' with limit: {limit}\")"
+   ]
+  ]
+ },
+ {
+  "plugin": "jira_plugin",
+  "id": "api_search_v3",
+  "category": "api",
+  "intent": "Jira Cloud retired /rest/api/2/search: move to /rest/api/3/search/jql (on top of ask_real_search)",
+  "base": "ask_real_search",
+  "edits": [
+   [
+    "f\"{api_url}/rest/api/2/search?\"",
+    "f\"{api_url}/rest/api/3/search/jql?\""
+   ],
+   [
+    "{\"jql\": query, \"maxResults\": limit}",
+    "{\"jql\": query, \"maxResults\": limit, \"fields\": \"summary,status\"}"
+   ]
+  ]
+ },
+ {
+  "plugin": "word_document_docx_creator",
+  "id": "crash_bad_filename",
+  "category": "crash",
+  "intent": "OSError [Errno 22] when the filename has : or ? in it: sanitise the name",
+  "base": null,
+  "edits": [
+   [
+    "        if not filename.lower().endswith(\".docx\"):",
+    "        filename = re.sub(r'[<>:\"/\\\\|?*]', \"_\", filename).strip() or \"document\"\n        if not filename.lower().endswith(\".docx\"):"
+   ]
+  ]
+ },
+ {
+  "plugin": "word_document_docx_creator",
+  "id": "ask_numbered_lists",
+  "category": "ask",
+  "intent": "\"Numbered lists should keep their numbers and indent like bullets\"",
+  "base": null,
+  "edits": [
+   [
+    "        elif re.match(r\"^\\d+\\.\\s+\", stripped):\n            runs = _runs_from_inline(stripped)",
+    "        elif re.match(r\"^\\d+\\.\\s+\", stripped):\n            number, rest = stripped.split(\".\", 1)\n            runs = _runs_from_inline(f\"{number}. \" + rest.strip())"
+   ]
+  ]
+ },
+ {
+  "plugin": "word_document_docx_creator",
+  "id": "crash_onedrive_documents",
+  "category": "crash",
+  "intent": "Documents is redirected to OneDrive, so files land in the plugin's data folder: look under OneDrive too",
+  "base": null,
+  "edits": [
+   [
+    "        if folder in (\"Downloads\", \"Documents\", \"Desktop\"):\n            target_dir = home / folder",
+    "        if folder in (\"Downloads\", \"Documents\", \"Desktop\"):\n            target_dir = home / folder\n            if not target_dir.exists() and (home / \"OneDrive\" / folder).exists():\n                target_dir = home / \"OneDrive\" / folder"
+   ]
+  ]
+ }
+]

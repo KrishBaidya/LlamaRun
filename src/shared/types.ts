@@ -290,6 +290,8 @@ export interface ChatMessage {
   attachments?: ChatAttachment[]
   /** Assistant messages a plugin posted itself, not written by a model. */
   from?: { plugin: string }
+  /** "Llama Run fixed <plugin>: <what> · Undo": a line about a change Llama Run made to a plugin. */
+  repair?: { pluginId: string; plugin: string; version: string; previous: string; what: string; verb: 'fixed' | 'changed' | 'put back'; undone?: boolean }
   /** User messages that ran a skill as a /command: the model gets its instructions instead of the typed text. */
   skill?: { name: string; instructions: string }
   /** User messages a hook sent (a Stop hook's feedback), not typed. */
@@ -927,12 +929,64 @@ export interface PluginHealthEvent {
   at: number
   kind: 'crash' | 'load' | 'hook' | 'tool' | 'error'
   message: string
+  /** What failed (e.g. "tool capture_screen", "on_load"), when the plugin said. */
+  part?: string
+  signature?: FailureSignature
+  /** The failing tool call's arguments (for trying it again; never shown to the model). */
+  args?: Record<string, unknown>
+}
+
+/**
+ * A failure without the data it failed on: the exception type, the frames in the plugin's
+ * own files, and the message cut to letters, digits and _ (at most 40).
+ */
+export interface FailureSignature {
+  type: string
+  frames: { file: string; line: number; function: string }[]
+  message: string
 }
 
 /** A plugin's recent failures, for the version that's installed. */
 export interface PluginHealth {
   version: string
   events: PluginHealthEvent[]
+  /** Failures per part for this version (all of them, not only the kept events). */
+  counts?: Record<string, number>
+}
+
+/** A change Llama Run made to a plugin, for its Changes list. */
+export interface PluginChange {
+  at: number
+  version: string
+  previous: string
+  /** What it does, in a few words ("reads Ollama's new reply format"). */
+  what: string
+  /** Made on its own (a repair), or because you asked in chat. */
+  by: 'auto' | 'chat' | 'you'
+  /** Undone, or put back because the same failure came back. */
+  undone?: 'you' | 'recurred'
+}
+
+/** A change that waits for you on the plugin page (Fix). */
+export interface PluginFix {
+  id: string
+  at: number
+  /** The version it was written against. */
+  version: string
+  what: string
+  /** Why it waits, in plain words. */
+  reasons: string[]
+  diff: string
+}
+
+/** Self-repair state for one plugin (the plugin page's Changes and Fix lists, and its switch). */
+export interface PluginRepairState {
+  /** "Let Llama Run improve this plugin". */
+  enabled: boolean
+  /** It can be changed by Llama Run at all (AI-built, not bundled, not linked). */
+  eligible: boolean
+  changes: PluginChange[]
+  fixes: PluginFix[]
 }
 
 /** An earlier version of a plugin kept for going back to. */

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { ArrowLeft, Blocks, FolderOpen, History, LoaderCircle, MoreHorizontal, Play, RefreshCw, ShieldAlert, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeft, Blocks, ChevronDown, FolderOpen, History, LoaderCircle, MoreHorizontal, Play, RefreshCw, ShieldAlert, Sparkles, Trash2, Wand2 } from 'lucide-react'
 import { toast } from 'sonner'
-import type { PermissionInfo, PluginHealth, PluginInfo, PluginPermission, PluginSettingsView, PluginVersionInfo } from '@shared/types'
+import type { PermissionInfo, PluginHealth, PluginInfo, PluginPermission, PluginRepairState, PluginSettingsView, PluginVersionInfo } from '@shared/types'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -182,6 +182,118 @@ function Failures({ plugin }: { plugin: PluginInfo }) {
         )}
       </Card>
     </Section>
+  )
+}
+
+const when = (at: number): string => new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+
+/**
+ * What Llama Run changed in this plugin (each with Undo while the version before it is kept),
+ * fixes that wait for you, and the switch that lets it change the plugin at all.
+ */
+function SelfRepair({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (list: PluginInfo[]) => void }) {
+  const [state, setState] = useState<PluginRepairState | null>(null)
+  const [kept, setKept] = useState<string[]>([])
+  const [busy, setBusy] = useState<string | null>(null)
+  const [open, setOpen] = useState<string | null>(null)
+  useEffect(() => {
+    void api.plugins.repairs(plugin.id).then(setState)
+    void api.plugins.versions(plugin.id).then((v) => setKept(v.map((x) => x.version)))
+  }, [plugin.id, plugin.version])
+  if (!state || (!state.eligible && !state.changes.length)) return null
+  const act = async (key: string, fn: () => Promise<void>): Promise<void> => {
+    setBusy(key)
+    try {
+      await fn()
+    } catch (err) {
+      toast.error(errorMessage(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+  const undo = (version: string): Promise<void> =>
+    act(`undo-${version}`, async () => {
+      onChanged(await api.plugins.undoChange(plugin.id, version))
+      setState(await api.plugins.repairs(plugin.id))
+    })
+  const apply = (fixId: string): Promise<void> =>
+    act(fixId, async () => {
+      setState(await api.plugins.applyFix(plugin.id, fixId))
+      onChanged(await api.plugins.list())
+    })
+  const latest = state.changes.find((c) => !c.undone)?.version
+  return (
+    <>
+      {state.eligible && (
+        <Card className="flex-row items-center gap-3 px-5 py-3">
+          <Wand2 className="size-4 text-muted-foreground" />
+          <div className="flex-1 text-sm">
+            Let Llama Run improve this plugin
+            <p className="text-xs text-muted-foreground">It fixes failures by itself and tells you in chat. Anything that reaches somewhere new waits below for you.</p>
+          </div>
+          <Switch
+            checked={state.enabled}
+            onCheckedChange={(on) => void act('switch', async () => setState(await api.plugins.setRepairEnabled(plugin.id, on)))}
+            aria-label="Let Llama Run improve this plugin"
+          />
+        </Card>
+      )}
+
+      {state.fixes.length > 0 && (
+        <Section title="Fix" description="Fixes Llama Run wrote that need your OK first.">
+          <Card className="gap-0 divide-y py-0">
+            {state.fixes.map((f) => (
+              <div key={f.id} className="px-5 py-2.5 text-sm">
+                <div className="flex items-center gap-3">
+                  <button type="button" className="flex flex-1 items-center gap-2 text-left" onClick={() => setOpen(open === f.id ? null : f.id)}>
+                    <ChevronDown className={`size-4 text-muted-foreground transition-transform ${open === f.id ? '' : '-rotate-90'}`} />
+                    <span className="flex-1">
+                      {f.what}
+                      <span className="block text-xs text-muted-foreground">{f.reasons.join(' · ')}</span>
+                    </span>
+                  </button>
+                  <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void act(`x-${f.id}`, async () => setState(await api.plugins.dismissFix(plugin.id, f.id)))}>
+                    Dismiss
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void apply(f.id)}>
+                    {busy === f.id && <LoaderCircle className="animate-spin" />} Apply
+                  </Button>
+                </div>
+                {open === f.id && (
+                  <pre className="mt-2 max-h-72 overflow-auto rounded-md bg-muted p-2 text-2xs" data-selectable>
+                    {f.diff}
+                  </pre>
+                )}
+              </div>
+            ))}
+          </Card>
+        </Section>
+      )}
+
+      {state.changes.length > 0 && (
+        <Section title="Changes" description="What Llama Run changed in this plugin.">
+          <Card className="gap-0 divide-y py-0">
+            {state.changes.map((c) => (
+              <div key={`${c.version}-${c.at}`} className="flex items-center gap-3 px-5 py-2.5 text-sm">
+                <History className="size-4 text-muted-foreground" />
+                <span className="flex-1">
+                  <span className={c.undone ? 'line-through' : ''}>{c.what}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {when(c.at)} · {c.previous} → {c.version}
+                    {c.undone === 'recurred' ? ' · put back: the failure came back' : c.undone ? ' · undone' : c.by === 'auto' ? ' · by itself' : ''}
+                  </span>
+                </span>
+                {!c.undone && c.version === latest && c.version === plugin.version && kept.includes(c.previous) && (
+                  <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void undo(c.version)}>
+                    {busy === `undo-${c.version}` && <LoaderCircle className="animate-spin" />} Undo
+                  </Button>
+                )}
+              </div>
+            ))}
+          </Card>
+        </Section>
+      )}
+    </>
   )
 }
 
@@ -388,6 +500,8 @@ export function PluginDetailsPage() {
       <Section title="Permissions" description="Turning one off restarts the plugin.">
         <Permissions plugin={plugin} catalog={catalog} onChange={(grants) => void run(() => api.plugins.setGrants(plugin.id, grants))} />
       </Section>
+
+      <SelfRepair plugin={plugin} onChanged={pick} />
 
       <Failures plugin={plugin} />
 
