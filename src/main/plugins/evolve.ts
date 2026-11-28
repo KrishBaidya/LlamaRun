@@ -12,7 +12,7 @@ import { clearHealth, describeHealth } from './health'
 import { pluginHost } from './host'
 import { installRequirements } from './install'
 import { readManifest } from './manifest'
-import { backupVersion, replaceFolder, setOrigin, versionFolder } from './versions'
+import { backupVersion, hasDeps, replaceFolder, setOrigin, versionFolder } from './versions'
 
 /**
  * Plugins that improve themselves: the model reads a plugin's code and its health log
@@ -379,7 +379,8 @@ export async function rollbackPlugin(id: string, version: string): Promise<Plugi
     return await pluginHost.swap(p.id, async () => {
       backupVersion(p.id, p.folder)
       replaceFolder(p.folder, staging)
-      await installRequirements(p.folder)
+      // A kept copy with its packages brings them back as they were; otherwise they're installed again.
+      if (!hasDeps(staging)) await installRequirements(p.folder)
       setOrigin(p.id, { version })
     })
   } finally {

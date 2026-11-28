@@ -944,6 +944,8 @@ export interface FailureSignature {
   type: string
   frames: { file: string; line: number; function: string }[]
   message: string
+  /** The installed package (top-level module in .deps) the failure went through last, if any. */
+  package?: string
 }
 
 /** A plugin's recent failures, for the version that's installed. */
@@ -967,6 +969,15 @@ export interface PluginChange {
   undone?: 'you' | 'recurred' | 'reach'
 }
 
+/** A newer release of a library a plugin uses that would fix a failure, but is too new to install by itself. */
+export interface PluginUpgradeOffer {
+  package: string
+  from: string
+  to: string
+  /** When the release was published on PyPI. */
+  releasedAt: number
+}
+
 /** A change that waits for you on the plugin page (Fix). */
 export interface PluginFix {
   id: string
@@ -987,6 +998,8 @@ export interface PluginRepairState {
   eligible: boolean
   changes: PluginChange[]
   fixes: PluginFix[]
+  /** "A fix for <plugin> is N days old · Update now". */
+  upgrades: PluginUpgradeOffer[]
 }
 
 /** An earlier version of a plugin kept for going back to. */

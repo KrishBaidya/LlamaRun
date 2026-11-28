@@ -306,6 +306,12 @@ export function registerIpc(): void {
     repair.takeFix(String(id), String(fixId))
     return repair.repairState(findPlugin(String(id)))
   })
+  handle('plugins:upgradeNow', async (_e, id, pkg) => {
+    const repair = await import('./plugins/selfRepair')
+    const outcome = await repair.upgradeNow(String(id), String(pkg))
+    if (outcome.status !== 'applied') throw new Error(outcome.detail)
+    return repair.repairState(findPlugin(String(id)))
+  })
   handle('plugins:undoChange', async (_e, id, version) => {
     await (await import('./plugins/selfRepair')).undoChange(String(id), String(version))
     return pluginHost.list

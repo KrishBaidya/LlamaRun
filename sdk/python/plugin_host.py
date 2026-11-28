@@ -226,6 +226,7 @@ def failure_signature(exc: Optional[BaseException], folder: Path) -> dict:
     """What failed, without the data it failed on: the exception type, the frames in the plugin's own
     files (installed packages in .deps left out) and the reduced message. Sent in every build."""
     frames = []
+    package = ""
     root = folder.resolve()
     deps = root / ".deps"
     for fr in traceback.extract_tb(exc.__traceback__ if exc is not None else None):
@@ -233,12 +234,20 @@ def failure_signature(exc: Optional[BaseException], folder: Path) -> dict:
             path = Path(fr.filename).resolve()
         except (OSError, ValueError):
             continue
-        if path == deps or deps in path.parents or root not in path.parents:
+        if deps in path.parents:
+            # The installed package it failed inside (its top-level module), for a library upgrade.
+            package = reduce_message(path.relative_to(deps).parts[0].removesuffix(".py"))
             continue
+        if root not in path.parents:
+            continue
+        package = ""  # it failed back in the plugin's own code
         frames.append({"file": path.relative_to(root).as_posix(), "line": fr.lineno or 0,
                        "function": reduce_message(fr.name or "")})
-    return {"type": reduce_message(type(exc).__name__) if exc is not None else "Error", "frames": frames[-8:],
-            "message": reduce_message(str(exc or ""))}
+    out = {"type": reduce_message(type(exc).__name__) if exc is not None else "Error", "frames": frames[-8:],
+           "message": reduce_message(str(exc or ""))}
+    if package:
+        out["package"] = package
+    return out
 
 
 class PluginRunner:

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
-import type { Chat, ChatMessage, FailureSignature, PluginChange, PluginFix, PluginHealthEvent, PluginInfo, PluginRepairState } from '@shared/types'
+import type { Chat, ChatMessage, FailureSignature, PluginChange, PluginFix, PluginHealthEvent, PluginInfo, PluginRepairState, PluginUpgradeOffer } from '@shared/types'
+import type { Registry } from './libraryUpgrade'
 import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
 import { settings } from '../settings'
@@ -50,10 +51,16 @@ interface Probation {
   at: number
 }
 
+interface StoredOffer extends PluginUpgradeOffer {
+  /** The top-level module the failure was in. */
+  module: string
+}
+
 interface RepairStore {
   enabled?: boolean
   changes: PluginChange[]
   fixes: StoredFix[]
+  upgrades?: StoredOffer[]
   /** Signature keys (per version) already tried, so the same failure isn't repaired twice. */
   tried: Record<string, number>
   probation?: Probation
@@ -111,7 +118,8 @@ export function repairState(p: PluginInfo): PluginRepairState {
     enabled: eligible && s.enabled !== false,
     eligible,
     changes: [...s.changes].reverse(),
-    fixes: [...s.fixes].reverse().map(({ files: _f, remove: _r, ...fix }) => fix)
+    fixes: [...s.fixes].reverse().map(({ files: _f, remove: _r, allow: _a, ...fix }) => fix),
+    upgrades: (s.upgrades ?? []).map(({ module: _m, ...offer }) => offer)
   }
 }
 
@@ -350,6 +358,15 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
   const store = load(id)
   if (store.tried[key]) return { status: 'skipped', detail: 'already tried' }
   if (running.has(id)) return { status: 'skipped', detail: 'a repair is already running' }
+  // It failed inside a package the plugin installed: a newer release of that package, done by the host.
+  if (sig.package) {
+    store.tried[key] = Date.now()
+    save(id, store)
+    const upgraded = await upgradeLibrary(id, sig.package, failure)
+    if (upgraded.status === 'applied' || upgraded.status === 'waiting') return upgraded
+    delete store.tried[key]
+    save(id, store)
+  }
   const model = settings.get('selectedModel')
   if (!model && !generateFn) return { status: 'skipped', detail: 'no model' }
   if (!spend(id)) return { status: 'skipped', detail: 'daily limit' }
@@ -380,6 +397,112 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
     return { status: 'failed', detail: (err as Error).message }
   } finally {
     running.delete(id)
+  }
+}
+
+// ---------------------------------------------------------------- library upgrades
+
+let registry: Registry | null = null
+/** Tests: replaces PyPI. */
+export function setRegistry(r: Registry | null): void {
+  registry = r
+}
+
+function addOffer(id: string, offer: StoredOffer): void {
+  const s = load(id)
+  s.upgrades = [...(s.upgrades ?? []).filter((o) => o.package !== offer.package), offer]
+  save(id, s)
+}
+
+function dropOffer(id: string, pkg: string): void {
+  const s = load(id)
+  s.upgrades = (s.upgrades ?? []).filter((o) => o.package !== pkg)
+  save(id, s)
+}
+
+/** "Update now" on the plugin page: the offered release, without waiting for it to age. */
+export async function upgradeNow(id: string, pkg: string): Promise<RepairOutcome> {
+  const offer = (load(id).upgrades ?? []).find((o) => o.package === pkg)
+  if (!offer) throw new Error(`No update waiting for ${pkg}`)
+  return upgradeLibrary(id, offer.module, undefined, true)
+}
+
+/**
+ * A newer release of the package a failure happened in (libraryUpgrade.ts has the rules). It installs
+ * by itself only when the release is old enough and the failed call can be tried again to prove it;
+ * otherwise it's offered on the plugin page. `now` (the user's Update now) skips both waits.
+ */
+export async function upgradeLibrary(id: string, module: string, failure?: PluginHealthEvent, now = false): Promise<RepairOutcome> {
+  const p = pluginHost.list.find((x) => x.id === id)
+  if (!p) return { status: 'skipped', detail: 'not installed' }
+  if (!isEligible(p) || (!now && load(id).enabled === false)) return { status: 'skipped', detail: 'not one Llama Run changes' }
+  const lib = await import('./libraryUpgrade')
+  const reg = registry ?? lib.pypi
+  const { readFileSync, writeFileSync } = await import('node:fs')
+  const deps = join(p.folder, '.deps')
+  const reqPath = join(p.folder, 'requirements.txt')
+  const requirements = existsSync(reqPath) ? readFileSync(reqPath, 'utf8') : ''
+  let plan
+  try {
+    plan = await lib.planUpgrade(reg, deps, module, requirements)
+  } catch (err) {
+    return { status: 'failed', detail: `couldn't look for an update: ${(err as Error).message}` }
+  }
+  if (plan.status === 'none') return { status: 'skipped', detail: plan.reasons.join('; ') }
+  if (plan.status === 'refuse') return { status: 'failed', detail: plan.reasons.join('; ') }
+  const installed = plan.installed!
+  const candidate = plan.candidate!
+  const retry = failure ? await lib.canRetry(p, failure) : null
+  if (!now && (plan.status === 'offer' || !retry)) {
+    addOffer(id, { package: installed.name, module, from: installed.version, to: candidate.release.version, releasedAt: candidate.file.uploadedAt })
+    return { status: 'waiting', detail: `${installed.name} ${candidate.release.version} is offered on the plugin page` }
+  }
+  let staged: { staging: string; reasons: string[] }
+  try {
+    staged = await lib.stageWheel(reg, deps, plan)
+  } catch (err) {
+    return { status: 'failed', detail: `couldn't install ${installed.name} ${candidate.release.version}: ${(err as Error).message}` }
+  }
+  try {
+    if (staged.reasons.length) return { status: 'failed', detail: staged.reasons.join('; ') }
+    const { bumpPatch, rollbackPlugin } = await import('./evolve')
+    const { readManifest } = await import('./manifest')
+    const { backupVersion, setOrigin } = await import('./versions')
+    const { armVersion } = await import('./reach')
+    const previous = readManifest(p.folder).version
+    const version = bumpPatch(previous)
+    await armVersion(id, version, previous, p.folder)
+    let info = await pluginHost.swap(id, async () => {
+      backupVersion(id, p.folder)
+      lib.replacePackage(deps, installed, staged.staging)
+      if (requirements) writeFileSync(reqPath, lib.repin(requirements, installed.name, candidate.release.version))
+      const manifestPath = join(p.folder, 'plugin.json')
+      const raw = JSON.parse(readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>
+      raw.version = version
+      writeFileSync(manifestPath, `${JSON.stringify(raw, null, 2)}\n`)
+    })
+    const broken = (i: PluginInfo | undefined): boolean => !i || i.state === 'error' || i.state === 'crashed'
+    if (!broken(info)) {
+      await new Promise((r) => setTimeout(r, 1500))
+      info = pluginHost.list.find((x) => x.id === id)
+    }
+    const works = !broken(info) && (!retry || (await pluginHost
+      .callModelTool(retry.tool, retry.args)
+      .then((r) => !r.isError && (r.content as { type?: string; text?: string }[]).some((c) => c.type !== 'text' || (!!c.text?.trim() && !/^(null|None|\{\}|\[\]|""|'')$/.test(c.text.trim()))))
+      .catch(() => false)))
+    if (!works) {
+      await rollbackPlugin(id, previous)
+      return { status: 'failed', detail: `${installed.name} ${candidate.release.version} didn't fix it, so ${previous} is back` }
+    }
+    const what = `updated ${installed.name} ${installed.version} → ${candidate.release.version}`
+    setOrigin(id, { version, evolved: { at: Date.now(), goal: what } })
+    recordChange(id, { at: Date.now(), version, previous, what, by: now ? 'you' : 'auto' })
+    dropOffer(id, installed.name)
+    if (failure?.signature) startProbation(id, version, previous, [signatureKey(failure.signature, failure.part)])
+    chats?.postRepair(null, { pluginId: id, plugin: p.name, version, previous, what, verb: 'fixed' })
+    return { status: 'applied', detail: `Applied: ${what}` }
+  } finally {
+    rmSync(staged.staging, { recursive: true, force: true })
   }
 }
 

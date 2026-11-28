@@ -201,6 +201,11 @@ function SelfRepair({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (lis
     void api.plugins.versions(plugin.id).then((v) => setKept(v.map((x) => x.version)))
   }, [plugin.id, plugin.version])
   if (!state || (!state.eligible && !state.changes.length)) return null
+  const upgrade = (pkg: string): Promise<void> =>
+    act(`up-${pkg}`, async () => {
+      setState(await api.plugins.upgradeNow(plugin.id, pkg))
+      onChanged(await api.plugins.list())
+    })
   const act = async (key: string, fn: () => Promise<void>): Promise<void> => {
     setBusy(key)
     try {
@@ -270,9 +275,23 @@ function SelfRepair({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (lis
         </Section>
       )}
 
-      {state.changes.length > 0 && (
+      {(state.changes.length > 0 || state.upgrades.length > 0) && (
         <Section title="Changes" description="What Llama Run changed in this plugin.">
           <Card className="gap-0 divide-y py-0">
+            {state.upgrades.map((u) => (
+              <div key={u.package} className="flex items-center gap-3 px-5 py-2.5 text-sm">
+                <RefreshCw className="size-4 text-muted-foreground" />
+                <span className="flex-1">
+                  A fix for {plugin.name} is {Math.max(0, Math.floor((Date.now() - u.releasedAt) / 86_400_000))} days old
+                  <span className="block text-xs text-muted-foreground">
+                    {u.package} {u.from} → {u.to}
+                  </span>
+                </span>
+                <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void upgrade(u.package)}>
+                  {busy === `up-${u.package}` && <LoaderCircle className="animate-spin" />} Update now
+                </Button>
+              </div>
+            ))}
             {state.changes.map((c) => (
               <div key={`${c.version}-${c.at}`} className="flex items-center gap-3 px-5 py-2.5 text-sm">
                 <History className="size-4 text-muted-foreground" />

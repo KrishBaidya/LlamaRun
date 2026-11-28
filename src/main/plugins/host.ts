@@ -1318,12 +1318,13 @@ class PluginHost extends EventEmitter<{
         this.log('error', message, name)
         if (!record.manifest) return
         const kind = part.startsWith('tool ') ? 'tool' : /^on_|^hook /.test(part) ? 'hook' : part === 'import' || part === '__init__' ? 'load' : 'error'
-        const sig = params.signature as { type?: unknown; frames?: unknown; message?: unknown } | undefined
+        const sig = params.signature as { type?: unknown; frames?: unknown; message?: unknown; package?: unknown } | undefined
         const signature =
           sig && typeof sig.type === 'string' && Array.isArray(sig.frames)
             ? {
                 type: reduceMessage(sig.type),
                 message: reduceMessage(String(sig.message ?? '')),
+                ...(typeof sig.package === 'string' && sig.package ? { package: reduceMessage(sig.package) } : {}),
                 frames: (sig.frames as { file?: unknown; line?: unknown; function?: unknown }[]).slice(-8).map((f) => ({
                   file: String(f.file ?? '').replace(/[^A-Za-z0-9_./-]/g, '_'),
                   line: Number(f.line) || 0,
