@@ -561,6 +561,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--data", required=True, help="this plugin's data folder (PluginData/<module>)")
     parser.add_argument("--grants", default="unrestricted", help="comma-separated granted permissions")
     parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--watch", default="", help="JSON file: where the plugin has reached before, and whether this version is armed")
     args = parser.parse_args(argv)
 
     folder = Path(args.plugin).resolve()
@@ -630,6 +631,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     # sandbox then blocks loading libraries and calling foreign functions.
     import ctypes  # noqa: F401
 
+    # Where the plugin reaches is watched (and, for a version Llama Run changed, first-time reach refused).
+    watch_config: dict = {}
+    if args.watch:
+        try:
+            with open(args.watch, encoding="utf-8") as fh:
+                watch_config = json.load(fh)
+        except (OSError, ValueError):
+            watch_config = {}
+    watch_config["own"] = [str(data_dir), str(tmp)]
+    from llamarun import _reach
+
+    watch = _reach.Watch(watch_config, report=lambda kind, target: peer.notify("sandbox.reach", {"kind": kind, "target": target}))
+
     # From here on the plugin's permissions apply, to the plugin and to the host alike.
     _sandbox.install(
         grants,
@@ -637,6 +651,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         write_roots=[data_dir, tmp],
         on_blocked=lambda permission, what: peer.notify(
             "sandbox.blocked", {"permission": permission, "detail": what}
+        ),
+        watch=watch,
+        on_reach_blocked=lambda reason: peer.notify(
+            "sandbox.reachBlocked", {"reason": reason, "kind": (watch.last_block or ("", ""))[0], "target": (watch.last_block or ("", ""))[1]}
         ),
     )
     peer.notify("host.ready", {"python_version": sys.version.split()[0], "sdk_version": llamarun.__version__})

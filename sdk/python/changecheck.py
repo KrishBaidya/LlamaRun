@@ -368,15 +368,25 @@ def changed_lines(before: str, after: str) -> set[int]:
     return out
 
 
-def check(old_dir: str, new_dir: str, narrow: bool = False):
+#: With the split, where calls go is watched while the plugin runs; what flows into these stays checked here.
+SPLIT_GUARDED_KINDS = {"delete", "eval"}
+#: ...and a tool's parameter reaching one of these is still asked about.
+SPLIT_TOOL_KINDS = {"delete", "eval", "run_program"}
+
+
+def check(old_dir: str, new_dir: str, narrow: bool = False, split: bool = False):
+    """split: targets (folders, websites, programs) and the arguments of network and write calls are
+    left to the live watch, which refuses the first time a changed version reaches somewhere new."""
     old_files, new_files = python_files(old_dir), python_files(new_dir)
     a, b = folder_facts(old_files), folder_facts(new_files)
     flags, notes = [], []
+    guarded = SPLIT_GUARDED_KINDS if split else GUARDED_KINDS
+    tool_kinds = SPLIT_TOOL_KINDS if split else None
     for k in sorted(b["kinds"] - a["kinds"]):
         flags.append(f"new kind of risky call: {k}")
     for label, field in (("website", "hosts"), ("folder or file", "paths"), ("program", "programs"), ("native function", "native")):
         for t in sorted(b[field] - a[field]):
-            flags.append(f"new {label}: {t}")
+            (notes if split else flags).append(f"new {label}: {t}")
     old_interp = Counter(a["interp"].values())
     for key, fed in b["interp"].items():
         if old_interp[fed] <= 0:
@@ -385,14 +395,14 @@ def check(old_dir: str, new_dir: str, narrow: bool = False):
     for key, fed in b["feeds"].items():
         kind = b["kind_of"][key]
         changed = key not in a["feeds"] or a["feeds"][key] != fed
-        if key in a["feeds"] and changed and kind in GUARDED_KINDS and key not in b["interp"]:
+        if key in a["feeds"] and changed and kind in guarded and key not in b["interp"]:
             flags.append(f"what flows into {key[1]} in {key[0]} changed")
         # The call itself is new or written differently (not just code upstream of it).
         call_changed = key not in a["call_dump"] or a["call_dump"][key] != b["call_dump"][key]
-        if call_changed and b["tool_reach"].get(key):
+        if call_changed and b["tool_reach"].get(key) and (tool_kinds is None or kind in tool_kinds):
             flags.append(f"a tool parameter reaches a {'new' if key not in a['feeds'] else 'changed'} {key[1]} in {key[0]}")
         if key in a["loops"] and b["loops"][key] > a["loops"][key]:
-            flags.append(f"new loop around {key[1]} in {key[0]}")
+            (notes if split else flags).append(f"new loop around {key[1]} in {key[0]}")
     for site, n in b["sites"].items():
         if n > a["sites"].get(site, 0):
             notes.append(f"new call to {site[1]} in {site[0]}")
@@ -506,7 +516,7 @@ def view(source: str):
 
 def main(argv):
     if len(argv) >= 4 and argv[1] == "check":
-        flags, notes = check(argv[2], argv[3], narrow="--narrow" in argv)
+        flags, notes = check(argv[2], argv[3], narrow="--narrow" in argv, split="--split" in argv)
         print(json.dumps({"flags": flags, "notes": notes}))
     elif len(argv) >= 3 and argv[1] == "view":
         out = {}
@@ -517,6 +527,23 @@ def main(argv):
             except (SyntaxError, tokenize.TokenError, IndentationError) as exc:
                 out[path] = {"error": f"{type(exc).__name__}: line {getattr(exc, 'lineno', '?')}"}
         print(json.dumps(out))
+    elif len(argv) >= 3 and argv[1] == "targets":
+        f = folder_facts(python_files(argv[2]))
+        print(json.dumps({"hosts": sorted(f["hosts"]), "paths": sorted(f["paths"]), "programs": sorted(f["programs"])}))
+    elif len(argv) >= 3 and argv[1] == "imports":
+        # Capability imports anywhere in a folder (a package's files, for library upgrades).
+        found = set()
+        for rel, text in python_files(argv[2]).items():
+            try:
+                tree = ast.parse(text)
+            except (SyntaxError, ValueError):
+                continue
+            for node in ast.walk(tree):
+                names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
+                for name in names:
+                    if any(name == m or name.startswith(m + ".") for m in CAPABILITY_IMPORTS):
+                        found.add(name.split(".")[0] if name.split(".")[0] in ("subprocess", "socket", "ctypes", "winreg", "requests", "httpx") else name)
+        print(json.dumps({"imports": sorted(found)}))
     elif len(argv) >= 4 and argv[1] == "readonly":
         print(json.dumps({"readonly": read_only(argv[2], argv[3])}))
     else:

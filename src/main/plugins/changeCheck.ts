@@ -43,10 +43,13 @@ export interface CheckResult {
   notes: string[]
 }
 
-/** Compares two copies of a plugin. `narrow` (a repair a cloud model wrote) also flags new calls and edits near risky calls. */
-export async function checkChange(oldDir: string, newDir: string, narrow = false): Promise<CheckResult> {
+/**
+ * Compares two copies of a plugin. `narrow` (a repair a cloud model wrote) also flags new calls and edits
+ * near risky calls. `split` (the default) leaves where calls go to the live watch (reach.ts).
+ */
+export async function checkChange(oldDir: string, newDir: string, narrow = false, split = true): Promise<CheckResult> {
   try {
-    const parsed = JSON.parse(await python(['check', oldDir, newDir, ...(narrow ? ['--narrow'] : [])])) as CheckResult
+    const parsed = JSON.parse(await python(['check', oldDir, newDir, ...(narrow ? ['--narrow'] : []), ...(split ? ['--split'] : [])])) as CheckResult
     return { flags: parsed.flags ?? [], notes: parsed.notes ?? [] }
   } catch (err) {
     // A check that can't run never lets a change through on its own.
@@ -68,6 +71,26 @@ export async function codeViews(paths: string[]): Promise<Record<string, CodeVie
   const out: Record<string, CodeView> = {}
   for (const [path, v] of Object.entries(parsed)) if ('view' in v) out[path] = v
   return out
+}
+
+export interface StaticTargets {
+  hosts: string[]
+  paths: string[]
+  programs: string[]
+}
+
+/** Where a plugin's code says it goes: websites, paths and programs written in it (the start of its baseline). */
+export async function staticTargets(folder: string): Promise<StaticTargets> {
+  try {
+    return JSON.parse(await python(['targets', folder])) as StaticTargets
+  } catch {
+    return { hosts: [], paths: [], programs: [] }
+  }
+}
+
+/** Capability imports (subprocess, socket, ctypes…) anywhere in a folder. */
+export async function capabilityImports(folder: string): Promise<string[]> {
+  return (JSON.parse(await python(['imports', folder])) as { imports: string[] }).imports
 }
 
 /** Whether a tool makes no risky call at all, so trying it again after a fix is safe. */

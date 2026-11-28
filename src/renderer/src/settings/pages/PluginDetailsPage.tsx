@@ -280,7 +280,7 @@ function SelfRepair({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (lis
                   <span className={c.undone ? 'line-through' : ''}>{c.what}</span>
                   <span className="block text-xs text-muted-foreground">
                     {when(c.at)} · {c.previous} → {c.version}
-                    {c.undone === 'recurred' ? ' · put back: the failure came back' : c.undone ? ' · undone' : c.by === 'auto' ? ' · by itself' : ''}
+                    {c.undone === 'recurred' ? ' · put back: the failure came back' : c.undone === 'reach' ? ' · put back: it reached somewhere new' : c.undone ? ' · undone' : c.by === 'auto' ? ' · by itself' : ''}
                   </span>
                 </span>
                 {!c.undone && c.version === latest && c.version === plugin.version && kept.includes(c.previous) && (

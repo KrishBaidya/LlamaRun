@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import type { Chat, ChatMessage, FailureSignature, PluginChange, PluginFix, PluginHealthEvent, PluginInfo, PluginRepairState } from '@shared/types'
@@ -7,6 +8,7 @@ import { settings } from '../settings'
 import { applyLineEdits, codeViews, isReadOnlyTool, type CodeView, type LineEdit } from './changeCheck'
 import { FAILING_AFTER, healthOf, onFailure, reduceMessage, signatureFromText, signatureKey } from './health'
 import { pluginHost } from './host'
+import { describeReach, type ReachEntry } from './reach'
 
 /**
  * Llama Run repairs AI-built plugins by itself, in the open: a one-line note in chat with Undo,
@@ -37,6 +39,8 @@ const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules'])
 export interface StoredFix extends PluginFix {
   files: Record<string, string>
   remove: string[]
+  /** What applying it lets the changed version reach (the user's OK covers it). */
+  allow?: ReachEntry[]
 }
 
 interface Probation {
@@ -63,6 +67,8 @@ interface Global {
 /** How self-repair reaches chats (the chat service registers itself; nothing here imports it). */
 export interface RepairChat {
   get(chatId: string): Chat | null
+  /** A chat whose reply is being written right now (the user is there to be asked), if any. */
+  runningChatId(): string | null
   postRepair(chatId: string | null, repair: NonNullable<ChatMessage['repair']>): void
   markRepairUndone(pluginId: string, version: string): void
 }
@@ -144,7 +150,7 @@ export function startProbation(id: string, version: string, previous: string, ke
   save(id, s)
 }
 
-function markUndone(id: string, version: string, why: 'you' | 'recurred'): void {
+function markUndone(id: string, version: string, why: 'you' | 'recurred' | 'reach'): void {
   const s = load(id)
   const change = [...s.changes].reverse().find((c) => c.version === version && !c.undone)
   if (change) change.undone = why
@@ -441,6 +447,92 @@ async function putBack(id: string, probation: Probation): Promise<void> {
     })
   } catch (err) {
     pluginHost.log('error', `couldn't put ${probation.previous} back: ${(err as Error).message}`, id)
+  }
+}
+
+/** The files a change touched: new contents of what differs between two copies, and what it removed. */
+function changedFiles(newDir: string, oldDir: string, read: (p: string) => string | null): { files: Record<string, string>; remove: string[] } {
+  const list = (root: string): string[] => {
+    const out: string[] = []
+    const visit = (dir: string): void => {
+      if (!existsSync(dir)) return
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (SKIP.has(entry.name)) continue
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) visit(full)
+        else out.push(relative(root, full).split(sep).join('/'))
+      }
+    }
+    visit(root)
+    return out
+  }
+  const files: Record<string, string> = {}
+  const before = new Set(list(oldDir))
+  for (const rel of list(newDir)) {
+    const now = read(join(newDir, rel))
+    if (now !== null && now !== read(join(oldDir, rel))) files[rel] = now
+    before.delete(rel)
+  }
+  return { files, remove: [...before].filter((rel) => rel !== 'plugin.json') }
+}
+
+const stopping = new Set<string>()
+
+/**
+ * An armed version reached somewhere new and the sandbox stopped it. The version before the change
+ * comes back at once; then the one prompt ("Screen Vision wants to save files in Pictures. Allow?")
+ * in the chat that's running, or, in the background, the change waits in the Fix list.
+ */
+export async function reachBlocked(id: string, version: string, entry: ReachEntry): Promise<'asked' | 'allowed' | 'waiting' | 'ignored'> {
+  const key = `${id}@${version}`
+  if (stopping.has(key)) return 'ignored'
+  stopping.add(key)
+  try {
+    const p = pluginHost.list.find((x) => x.id === id)
+    const change = [...load(id).changes].reverse().find((c) => c.version === version && !c.undone)
+    if (!p || !change) return 'ignored'
+    const { readFileSync } = await import('node:fs')
+    const { rollbackPlugin, unifiedDiff, evolvePlugin } = await import('./evolve')
+    const { versionFolder } = await import('./versions')
+    const read = (f: string): string | null => {
+      try {
+        return readFileSync(f, 'utf8')
+      } catch {
+        return null
+      }
+    }
+    const { files, remove } = changedFiles(p.folder, versionFolder(id, change.previous), read)
+    const diff = Object.entries(files)
+      .map(([rel, text]) => `--- ${rel}\n${unifiedDiff(read(join(versionFolder(id, change.previous), ...rel.split('/'))) ?? '', text)}`)
+      .join('\n')
+      .slice(0, 60_000)
+    await rollbackPlugin(id, change.previous)
+    markUndone(id, version, 'reach')
+    chats?.markRepairUndone(id, version)
+    const wants = describeReach(entry)
+    const chatId = chats?.runningChatId() ?? null
+    if (chatId) {
+      const { askApproval } = await import('../assistant/approval')
+      const answer = await askApproval(chatId, {
+        kind: 'change',
+        title: `${p.name} wants to ${wants}. Allow?`,
+        command: '',
+        detail: `It started doing this after Llama Run changed it (${change.what}), so ${change.previous} is back for now. Allow puts the change back and lets it ${wants}.`,
+        alwaysLabel: ''
+      })
+      if (answer !== 'deny') {
+        await evolvePlugin({ plugin: id, goal: change.what, files, remove, mode: 'you', allow: [entry] })
+        return 'allowed'
+      }
+      return 'asked'
+    }
+    addFix(id, { id: randomUUID(), at: Date.now(), version: change.previous, what: change.what, reasons: [`wants to ${wants}`], diff, files, remove, allow: [entry] })
+    return 'waiting'
+  } catch (err) {
+    pluginHost.log('error', `couldn't put the version before back: ${(err as Error).message}`, id)
+    return 'ignored'
+  } finally {
+    stopping.delete(key)
   }
 }
 

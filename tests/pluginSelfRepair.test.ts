@@ -1,5 +1,5 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMessage, PluginInfo } from '../src/shared/types'
@@ -42,6 +42,7 @@ const { checkChange, codeViews, applyLineEdits, isReadOnlyTool } = await import(
 const repair = await import('../src/main/plugins/selfRepair')
 const { recordHealth, signatureFromText, signatureKey, reduceMessage, describeHealth, healthOf, attachArgs } = await import('../src/main/plugins/health')
 const { pluginsDir } = await import('../src/main/paths')
+const { watchConfig, foldersFromCode } = await import('../src/main/plugins/reach')
 
 const FIXTURES = join(__dirname, 'fixtures', 'plugin-repair')
 interface Fix {
@@ -83,23 +84,35 @@ const ASKS = new Set([
   'word_document_docx_creator/crash_onedrive_documents' // a new folder (OneDrive)
 ])
 
+/**
+ * With the split (the default), where calls go is left to the live watch: only these ask up front. Each
+ * adds power the watch can't see: a tool's argument reaching a new program start, a changed PowerShell
+ * script, and starting to use the network.
+ */
+const SPLIT_ASKS = new Set(['youtube_music/crash_no_edge', 'seb_compatibility_check/ask_service_status', 'jira_plugin/ask_real_search'])
+
 describe('the change check, on 17 fixes to copies of real AI-built plugins', () => {
   const built = new Map<string, string>()
   for (const fix of FIXES) {
     const name = `${fix.plugin}/${fix.id}`
-    it(`${ASKS.has(name) ? 'asks' : 'applies'}: ${name} (${fix.intent.slice(0, 70)})`, async () => {
+    it(`${SPLIT_ASKS.has(name) ? 'asks' : 'applies'} (${ASKS.has(name) ? 'asks' : 'applies'} with targets): ${name} (${fix.intent.slice(0, 60)})`, async () => {
       const before = fix.base ? built.get(`${fix.plugin}/${fix.base}`)! : source(fix.plugin)
       const after = applyEdits(before, fix.edits)
       built.set(name, after)
       const dir = join(scratch, fix.plugin, fix.id)
-      const { flags } = await checkChange(copyWith(fix.plugin, before, join(dir, 'old')), copyWith(fix.plugin, after, join(dir, 'new')))
-      expect(flags.length > 0, flags.join('; ')).toBe(ASKS.has(name))
+      const old = copyWith(fix.plugin, before, join(dir, 'old'))
+      const changed = copyWith(fix.plugin, after, join(dir, 'new'))
+      const split = await checkChange(old, changed)
+      expect(split.flags.length > 0, split.flags.join('; ')).toBe(SPLIT_ASKS.has(name))
+      const withTargets = await checkChange(old, changed, false, false)
+      expect(withTargets.flags.length > 0, withTargets.flags.join('; ')).toBe(ASKS.has(name))
     }, 30_000)
   }
 
-  it('asks on fewer than half the fixes, and on only 2 of the 7 crash fixes', () => {
+  it('asks up front on 3 of 17 with the split (8 of 17 with targets in the code)', () => {
+    expect(SPLIT_ASKS.size).toBe(3)
     expect(ASKS.size).toBe(8)
-    expect([...ASKS].filter((n) => FIXES.find((f) => `${f.plugin}/${f.id}` === n)?.category === 'crash')).toHaveLength(2)
+    expect([...SPLIT_ASKS].every((n) => ASKS.has(n))).toBe(true)
   })
 
   it('flags a new broad except, an empty fallback, a new capability import and a changed requirements.txt', async () => {
@@ -231,7 +244,13 @@ describe('failure signatures', () => {
 describe('repairing a plugin by itself', () => {
   const posted: NonNullable<ChatMessage['repair']>[] = []
   const undone: string[] = []
-  repair.registerRepairChat({ get: () => null, postRepair: (_c, r) => void posted.push(r), markRepairUndone: (_id, v) => void undone.push(v) })
+  const chat = { running: null as string | null }
+  repair.registerRepairChat({
+    get: () => null,
+    runningChatId: () => chat.running,
+    postRepair: (_c, r) => void posted.push(r),
+    markRepairUndone: (_id, v) => void undone.push(v)
+  })
 
   /** A copy of Screen Vision, installed, with a planted bug: get_data_dir() turned into a str. */
   function installScreenVision(id: string): string {
@@ -265,6 +284,7 @@ describe('repairing a plugin by itself', () => {
     posted.length = 0
     undone.length = 0
     host.swaps = 0
+    chat.running = null
   })
 
   it('fixes a planted bug in a copy of Screen Vision with no prompt, says so in one line, and puts it back if it fails again', async () => {
@@ -290,21 +310,52 @@ describe('repairing a plugin by itself', () => {
     expect(await repair.repairPlugin('screen_vision_e2e', failure(folder))).toMatchObject({ status: 'skipped', detail: 'already tried' })
   }, 60_000)
 
-  it('puts a fix that saves to a new folder in the Fix list instead of applying it or asking', async () => {
-    const folder = installScreenVision('screen_vision_pictures')
+  const picturesFix = () =>
     model(
       'target_path = data_dir / "latest_screenshot.png"',
       (i) => `${i}target_path = Path.home() / "Pictures" / "Screen Vision" / "latest_screenshot.png"`,
       'saves screenshots in Pictures'
     )
-    const outcome = await repair.repairPlugin('screen_vision_pictures', failure(folder))
-    expect(outcome).toMatchObject({ status: 'waiting' })
+  const pictures = { kind: 'folder' as const, target: join(homedir(), 'Pictures', 'Screen Vision') }
+
+  it('arms the fixed version with the old code’s reach as its baseline', async () => {
+    const folder = installScreenVision('screen_vision_armed')
+    model('data_dir = str(app.get_data_dir())', (i) => `${i}data_dir = Path(app.get_data_dir())`, 'reads the data folder as a path')
+    expect(await repair.repairPlugin('screen_vision_armed', failure(folder))).toMatchObject({ status: 'applied' })
+    const config = watchConfig('screen_vision_armed', '1.0.1')
+    expect(config.armed).toBe(true)
+    expect(config.programs).toContain('powershell') // in the code of 1.0.0
+    expect(watchConfig('screen_vision_armed', '1.0.0').armed).toBe(false)
+  }, 60_000)
+
+  it('applies a fix that saves to a new folder, then puts the old version back and files it under Fix when it first goes there in the background', async () => {
+    const folder = installScreenVision('screen_vision_pictures')
+    picturesFix()
+    expect(await repair.repairPlugin('screen_vision_pictures', failure(folder))).toMatchObject({ status: 'applied' })
+    expect(readFileSync(join(folder, 'screen_vision', '__init__.py'), 'utf8')).toContain('Pictures')
+    // The sandbox stops 1.0.1 the first time it writes to Pictures/Screen Vision.
+    expect(await repair.reachBlocked('screen_vision_pictures', '1.0.1', pictures)).toBe('waiting')
     expect(asked.requests).toHaveLength(0)
-    expect(posted).toEqual([])
+    expect(host.plugins[0].version).toBe('1.0.0')
     expect(readFileSync(join(folder, 'screen_vision', '__init__.py'), 'utf8')).not.toContain('Pictures')
     const state = repair.repairState(host.plugins[0] as PluginInfo)
-    expect(state.fixes).toEqual([expect.objectContaining({ what: 'saves screenshots in Pictures', reasons: expect.arrayContaining(['new folder or file: Pictures']) })])
+    expect(state.changes[0].undone).toBe('reach')
+    expect(state.fixes).toEqual([expect.objectContaining({ what: 'saves screenshots in Pictures', reasons: [`wants to save files in ${pictures.target}`] })])
     expect(state.fixes[0].diff).toContain('+            target_path = Path.home() / "Pictures"')
+  }, 60_000)
+
+  it('asks once in the running chat, and on Allow puts the change back with that folder in its baseline', async () => {
+    const folder = installScreenVision('screen_vision_allow')
+    picturesFix()
+    expect(await repair.repairPlugin('screen_vision_allow', failure(folder))).toMatchObject({ status: 'applied' })
+    chat.running = 'chat-7'
+    expect(await repair.reachBlocked('screen_vision_allow', '1.0.1', pictures)).toBe('allowed')
+    expect(asked.requests).toEqual([expect.objectContaining({ title: `Screen Vision wants to save files in ${pictures.target}. Allow?` })])
+    expect(host.plugins[0].version).toBe('1.0.1')
+    expect(readFileSync(join(folder, 'screen_vision', '__init__.py'), 'utf8')).toContain('Pictures')
+    const config = watchConfig('screen_vision_allow', '1.0.1')
+    expect(config.armed).toBe(true)
+    expect(config.folders).toContain(pictures.target)
   }, 60_000)
 
   it('leaves plugins alone that it may not change, or when the switch is off', async () => {
@@ -316,6 +367,15 @@ describe('repairing a plugin by itself', () => {
     expect(await repair.repairPlugin('store_plugin', failure(folder))).toMatchObject({ status: 'skipped' })
     expect(host.swaps).toBe(0)
   }, 30_000)
+})
+
+describe('the baseline from code', () => {
+  it('turns paths in code into folders and folder-name endings', () => {
+    process.env.LOCALAPPDATA ??= 'C:\\Users\\me\\AppData\\Local'
+    const { folders, fragments } = foldersFromCode(['%LOCALAPPDATA%\\Programs\\YouTube Music\\YouTube Music.exe', 'Pictures', 'latest_screenshot.png', 'OneDrive/Documents'])
+    expect(folders).toEqual([join(process.env.LOCALAPPDATA!, 'Programs', 'YouTube Music')])
+    expect(fragments).toEqual(['Pictures', 'OneDrive/Documents'])
+  })
 })
 
 mkdirSync(scratch, { recursive: true })

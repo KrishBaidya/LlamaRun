@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { attachArgs, recentFailures, recordHealth, reduceMessage, signatureFromText } from './health'
 import { isEvolved } from './versions'
+import { recordReach, writeWatchFile, type ReachEntry } from './reach'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { app, globalShortcut, Notification, shell } from 'electron'
@@ -338,6 +339,7 @@ class PluginHost extends EventEmitter<{
         dataDir: join(pluginDataDir(), manifest.module),
         grants,
         debug: !app.isPackaged,
+        watch: writeWatchFile(record.id, manifest.version),
         handlers: this.hostApi(record, grants),
         onNotification: (method, params) => this.onNotification(record, method, params),
         log: (level, message) => {
@@ -1330,6 +1332,22 @@ class PluginHost extends EventEmitter<{
               }
             : signatureFromText(message, record.folder)
         recordHealth(record.id, record.manifest.version, kind, message, Date.now(), { part, signature })
+        return
+      }
+      case 'sandbox.reach': {
+        // Where the plugin went (kept whether or not it had the permission): its baseline.
+        const kind = String(params.kind ?? '') as ReachEntry['kind']
+        const target = String(params.target ?? '').slice(0, 500)
+        if (kind && target) recordReach(record.id, { kind, target })
+        return
+      }
+      case 'sandbox.reachBlocked': {
+        // An armed version reached somewhere new: the old version comes back and the user is asked.
+        const reason = String(params.reason ?? '')
+        this.log('warning', `stopped: it tried to ${reason}`, name)
+        const kind = String(params.kind ?? '') as ReachEntry['kind']
+        const target = String(params.target ?? '').slice(0, 500)
+        if (record.manifest && kind) void import('./selfRepair').then((r) => r.reachBlocked(record.id, record.manifest!.version, { kind, target }))
         return
       }
       case 'sandbox.blocked': {

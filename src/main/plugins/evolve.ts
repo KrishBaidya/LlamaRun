@@ -7,6 +7,7 @@ import { askApproval } from '../assistant/approval'
 import { pythonExecutable, userDataPath } from '../paths'
 import { randomUUID } from 'node:crypto'
 import { checkChange } from './changeCheck'
+import { armVersion, type ReachEntry } from './reach'
 import { clearHealth, describeHealth } from './health'
 import { pluginHost } from './host'
 import { installRequirements } from './install'
@@ -187,6 +188,8 @@ export interface EvolveArgs {
   signatureKeys?: string[]
   /** auto: a read-only tool call that failed, tried again once the fix is in. */
   rerun?: { tool: string; args: Record<string, unknown> }
+  /** you: what the user's OK lets the new version reach (from the Fix list or the one prompt). */
+  allow?: ReachEntry[]
 }
 
 interface Change {
@@ -311,6 +314,8 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
 
     const requirementsChanged = changes.some((c) => c.rel === 'requirements.txt')
     const previous = before.version
+    // The new version is watched for its whole life: the first time it reaches past what the old one could, it's stopped.
+    await armVersion(p.id, version, previous, p.folder, args.allow ?? [])
     let info = await pluginHost.swap(p.id, async () => {
       backupVersion(p.id, p.folder)
       replaceFolder(p.folder, staging)

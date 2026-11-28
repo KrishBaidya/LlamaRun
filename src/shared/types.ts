@@ -963,8 +963,8 @@ export interface PluginChange {
   what: string
   /** Made on its own (a repair), or because you asked in chat. */
   by: 'auto' | 'chat' | 'you'
-  /** Undone, or put back because the same failure came back. */
-  undone?: 'you' | 'recurred'
+  /** Undone, put back because the same failure came back, or because it reached somewhere new. */
+  undone?: 'you' | 'recurred' | 'reach'
 }
 
 /** A change that waits for you on the plugin page (Fix). */

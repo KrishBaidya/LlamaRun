@@ -297,7 +297,7 @@ export function registerIpc(): void {
     const fix = repair.takeFix(String(id), String(fixId))
     if (!fix) throw new Error('That fix is gone')
     const { evolvePlugin } = await import('./plugins/evolve')
-    const result = await evolvePlugin({ plugin: String(id), goal: fix.what, files: fix.files, remove: fix.remove, mode: 'you' })
+    const result = await evolvePlugin({ plugin: String(id), goal: fix.what, files: fix.files, remove: fix.remove, mode: 'you', allow: fix.allow })
     if (!result.startsWith('Applied')) throw new Error(result.split('. Read')[0])
     return repair.repairState(findPlugin(String(id)))
   })

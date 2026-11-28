@@ -90,6 +90,7 @@ const capitalize = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1)
 void import('../plugins/selfRepair').then(({ registerRepairChat }) =>
   registerRepairChat({
     get: (id) => chatService.get(id),
+    runningChatId: () => chatService.runningChatId(),
     postRepair: (chatId, repair) => void chatService.postRepair(chatId, repair),
     markRepairUndone: (pluginId, version) => chatService.markRepairUndone(pluginId, version)
   })
@@ -457,6 +458,11 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     if (what === 'dismiss' || (!s.skill && !s.memories)) delete message.suggestions
     chatStore.save(chat, false)
     this.emit('event', { type: 'update', chatId, message: { ...message } })
+  }
+
+  /** A chat whose reply is being written now, if any (the most recent one started). */
+  runningChatId(): string | null {
+    return [...this.running.keys()].pop() ?? null
   }
 
   isRunning(id: string): boolean {
