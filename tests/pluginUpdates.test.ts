@@ -24,10 +24,10 @@ vi.mock('../src/main/plugins/marketplace', () => ({
   listMarketplace: vi.fn(async () => state.market),
   downloadPlugin: vi.fn(async (id: string, version: string) => {
     const listed = state.market.find((m) => m.id === id)!
-    return { id, source: `${id}-${version}.zip`, kind: 'zip', permissions: listed.latest!.permissions.map((p) => ({ id: p })) }
+    return { id, version, source: `${id}-${version}.zip`, kind: 'zip', permissions: listed.latest!.permissions.map((p) => ({ id: p })) }
   })
 }))
-vi.mock('../src/main/plugins/install', () => ({ installPlugin: vi.fn(async (source: string) => void state.installed.push(source)) }))
+vi.mock('../src/main/plugins/install', () => ({ installPlugin: vi.fn(async (source: string) => void state.installed.push(source)), discardReview: vi.fn() }))
 vi.mock('../src/main/plugins/evolve', () => ({ rollbackPlugin: vi.fn(async (id: string, version: string) => void state.rolledBack.push(`${id}@${version}`)) }))
 vi.mock('../src/main/plugins/manifest', () => ({ readManifest: vi.fn(() => ({ version: '1.0.0', module: 'm', tunables: {} })) }))
 const carried = vi.hoisted(() => ({ ids: [] as string[] }))

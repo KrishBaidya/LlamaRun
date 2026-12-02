@@ -265,6 +265,8 @@ export interface InvokeChannels {
   'plugins:inspect': (kind: PluginInspection['kind']) => PluginInspection | null
   /** Install a plugin returned by plugins:inspect with the permissions the user approved. */
   'plugins:install': (source: string, kind: PluginInspection['kind'], grants: PluginPermission[]) => PluginInfo[]
+  /** The user dismissed a plugin's review: its download (bytes and temp file) is dropped. */
+  'plugins:discard': (source: string, kind: PluginInspection['kind']) => void
   'plugins:setGrants': (id: string, grants: PluginPermission[]) => PluginInfo[]
   'plugins:permissionCatalog': () => PermissionInfo[]
   'plugins:settings': (id: string) => PluginSettingsView
@@ -492,6 +494,7 @@ export const INVOKE_CHANNELS = [
   'plugins:upgradeNow',
   'plugins:inspect',
   'plugins:install',
+  'plugins:discard',
   'plugins:setGrants',
   'plugins:permissionCatalog',
   'plugins:settings',

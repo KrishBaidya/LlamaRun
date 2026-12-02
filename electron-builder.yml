@@ -22,7 +22,8 @@ extraResources:
     filter: ['**/*', '!**/__pycache__/**', '!**/test/**', '!**/tests/**', '!**/idlelib/**', '!**/tkinter/**', '!**/turtledemo/**']
   - from: sdk/python
     to: sdk
-    filter: ['llamarun/**', 'plugin_host.py', '!**/__pycache__/**']
+    # changecheck.py: the static check plugin self-repair runs (src/main/plugins/changeCheck.ts).
+    filter: ['llamarun/**', 'plugin_host.py', 'changecheck.py', '!**/__pycache__/**']
   - from: resources
     to: .
     filter: ['icon.png', 'icon.ico', 'tray.png']

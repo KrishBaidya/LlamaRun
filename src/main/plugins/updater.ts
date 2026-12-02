@@ -1,11 +1,11 @@
 import { Notification } from 'electron'
-import type { PluginInfo, PluginUpdateCheck } from '@shared/types'
+import type { PluginInfo, PluginInspection, PluginUpdateCheck } from '@shared/types'
 import { isNewer } from '@shared/semver'
 import { iconPath } from '../paths'
 import { settings } from '../settings'
 import { rollbackPlugin } from './evolve'
 import { pluginHost } from './host'
-import { installPlugin } from './install'
+import { discardReview, installPlugin } from './install'
 import { readManifest } from './manifest'
 import { downloadPlugin, listMarketplace } from './marketplace'
 
@@ -30,13 +30,31 @@ const failed = (info: PluginInfo | undefined): boolean => !info || info.state ==
  */
 export async function updatePlugin(plugin: PluginInfo, version: string, automatic = false): Promise<PluginInfo | undefined> {
   const inspection = await downloadPlugin(plugin.id, version, automatic)
+  try {
+    return await installUpdate(plugin, version, inspection)
+  } finally {
+    // Whatever happened, the download isn't kept (after an install this finds nothing left).
+    discardReview(inspection.source, 'zip')
+  }
+}
+
+async function installUpdate(plugin: PluginInfo, version: string, inspection: PluginInspection): Promise<PluginInfo | undefined> {
   const before = readManifest(plugin.folder)
   if (inspection.id !== plugin.id) throw new Error(`The download installs as "${inspection.id}", not "${plugin.id}".`)
+  // The zip has to be the version it was offered as: an older signed release sent as a newer one isn't installed.
+  if (inspection.version !== version) throw new Error(`The download is ${plugin.name} ${inspection.version}, not ${version}, so it wasn't installed.`)
   const asksMore = inspection.permissions.map((p) => p.id).filter((p) => !plugin.granted.includes(p))
   if (asksMore.length) throw new Error(`${plugin.name} ${version} asks for ${asksMore.join(', ')}: update it from Settings › Plugins to review that.`)
-  const info = await pluginHost.swap(plugin.id, async () => {
-    await installPlugin(inspection.source, 'zip', plugin.granted)
-  })
+  let info: PluginInfo | undefined
+  try {
+    info = await pluginHost.swap(plugin.id, async () => {
+      await installPlugin(inspection.source, 'zip', plugin.granted)
+    })
+  } catch (err) {
+    // The install stops before it touches the installed version, unless the folder was already swapped.
+    if (readManifest(plugin.folder).version !== plugin.version) await rollbackPlugin(plugin.id, plugin.version)
+    throw new Error(`${plugin.name} ${version} couldn't be installed (${(err as Error).message}), so ${plugin.version} stays.`)
+  }
   if (failed(info)) {
     await rollbackPlugin(plugin.id, plugin.version)
     throw new Error(`${plugin.name} ${version} didn't load (${info?.error ?? info?.state}), so ${plugin.version} was put back.`)
@@ -45,7 +63,15 @@ export async function updatePlugin(plugin: PluginInfo, version: string, automati
   return info
 }
 
-export async function checkPluginUpdates(auto = settings.get('pluginAutoUpdate') !== false): Promise<PluginUpdateCheck> {
+let checking: Promise<PluginUpdateCheck> | null = null
+
+/** Checks the marketplace (one check at a time: a second call while one runs gets its result). */
+export function checkPluginUpdates(auto = settings.get('pluginAutoUpdate') !== false): Promise<PluginUpdateCheck> {
+  checking ??= runCheck(auto).finally(() => (checking = null))
+  return checking
+}
+
+async function runCheck(auto: boolean): Promise<PluginUpdateCheck> {
   const result: PluginUpdateCheck = { checkedAt: Date.now(), updated: [], available: [], failed: [] }
   const installed = pluginHost.list.filter((p) => !p.linked && p.version)
   if (!installed.length) return result

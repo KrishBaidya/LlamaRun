@@ -183,7 +183,7 @@ describe('publisher signatures', () => {
 
   it('accept a version signed with the publisher’s key and remember the key', () => {
     const p = pair()
-    expect(check('signed_one', '1.0.0', p.key, p.sign('signed_one', '1.0.0', sha))).toEqual({ signed: true })
+    expect(check('signed_one', '1.0.0', p.key, p.sign('signed_one', '1.0.0', sha))).toMatchObject({ signed: true })
     // Remembered: a listing that later drops the key still needs the signature.
     expect(() => check('signed_one', '1.0.1', undefined, undefined)).toThrow(/isn't signed/)
   })
@@ -203,13 +203,25 @@ describe('publisher signatures', () => {
     const p = pair()
     check('floored', '2.0.0', p.key, p.sign('floored', '2.0.0', sha, '1.5.0'), { minVersion: '1.5.0' })
     expect(() => check('floored', '1.4.0', p.key, p.sign('floored', '1.4.0', sha))).toThrow(/older than 1.5.0/)
-    expect(check('floored', '1.5.0', p.key, p.sign('floored', '1.5.0', sha))).toEqual({ signed: true })
+    expect(check('floored', '1.5.0', p.key, p.sign('floored', '1.5.0', sha))).toMatchObject({ signed: true })
     // The minimum is part of what's signed: a listing can't raise or drop it.
     expect(() => check('floored', '2.1.0', p.key, p.sign('floored', '2.1.0', sha, '2.0.0'), { minVersion: '1.0.0' })).toThrow(/doesn't match/)
   })
 
+  it('remember the key and floor only once the version installs, not when a download is only looked at', () => {
+    const p = pair()
+    const other = pair()
+    const looked = verifyPublisher({ id: 'looked_at', version: '1.0.0', listedKey: other.key, signature: other.sign('looked_at', '1.0.0', sha, '1.0.0'), sha256: sha, minVersion: '1.0.0' }, false)
+    expect(looked.signed).toBe(true)
+    // Dismissed: the real publisher's build still installs, at any version.
+    expect(check('looked_at', '0.9.0', p.key, p.sign('looked_at', '0.9.0', sha))).toMatchObject({ signed: true })
+    const installed = verifyPublisher({ id: 'looked_later', version: '1.0.0', listedKey: p.key, signature: p.sign('looked_later', '1.0.0', sha), sha256: sha }, false)
+    installed.commit()
+    expect(() => check('looked_later', '1.1.0', other.key, other.sign('looked_later', '1.1.0', sha))).toThrow(/publisher key changed/)
+  })
+
   it('let unsigned plugins through a reviewed install, but never update one by itself', () => {
-    expect(check('unsigned', '1.0.0', undefined, undefined)).toEqual({ signed: false })
+    expect(check('unsigned', '1.0.0', undefined, undefined)).toMatchObject({ signed: false })
     expect(() => check('unsigned', '1.0.1', undefined, undefined, { required: true })).toThrow(/can't update by itself/)
   })
 })

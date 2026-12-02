@@ -645,7 +645,19 @@ class PluginHost extends EventEmitter<{
    * Replaces a plugin's files while it's stopped (an update, a rollback, an improvement),
    * then starts it again. Returns how it came back.
    */
-  async swap(id: string, replace: () => void | Promise<void>): Promise<PluginInfo | undefined> {
+  swap(id: string, replace: () => void | Promise<void>): Promise<PluginInfo | undefined> {
+    // One swap per plugin at a time: an update, a rollback and a repair never stop, copy or restart over each other.
+    const before = this.swaps.get(id) ?? Promise.resolve()
+    const mine = before.catch(() => undefined).then(() => this.swapNow(id, replace))
+    const tail = mine.catch(() => undefined)
+    this.swaps.set(id, tail)
+    void tail.then(() => this.swaps.get(id) === tail && this.swaps.delete(id))
+    return mine
+  }
+
+  private swaps = new Map<string, Promise<unknown>>()
+
+  private async swapNow(id: string, replace: () => void | Promise<void>): Promise<PluginInfo | undefined> {
     await this.start()
     const record = this.records.get(id)
     if (record) await this.stopPlugin(record)

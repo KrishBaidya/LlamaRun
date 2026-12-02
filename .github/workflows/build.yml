@@ -29,6 +29,10 @@ jobs:
       - name: Python SDK tests
         run: npm run test:sdk
 
+      # Only the plugins in this repository: plugins from elsewhere ship only from a release build checked against bundled-plugins.lock.json.
+      - name: Stage bundled plugins
+        run: node scripts/bundle-plugins.mjs --local-only
+
       - name: Build installers
         run: npm run build:win
         env:

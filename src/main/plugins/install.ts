@@ -1,15 +1,26 @@
 import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type { PluginInspection, PluginPermission } from '@shared/types'
-import { pluginsDir, pythonExecutable } from '../paths'
+import { pluginsDir, pythonExecutable, userDataPath } from '../paths'
 import { settings } from '../settings'
 import { readManifest } from './manifest'
 import { describePermissions } from './permissions'
 import { backupVersion } from './versions'
 
 const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules'])
+
+/** Moves a folder, copying when a rename can't (another drive). */
+function moveFolder(from: string, to: string): void {
+  try {
+    renameSync(from, to)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
+    cpSync(from, to, { recursive: true })
+    rmSync(from, { recursive: true, force: true })
+  }
+}
 
 function run(cmd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -75,7 +86,24 @@ function idFor(kind: PluginInspection['kind'], source: string, root: string, tmp
 /** Sources the user picked and reviewed; only these can be installed. */
 const inspected = new Map<string, PluginInspection>()
 /** Downloads whose bytes were checked (checksum and signature): these bytes install, not the file on disk. */
-const verified = new Map<string, Uint8Array>()
+const verified = new Map<string, Checked>()
+
+interface Checked {
+  bytes: Uint8Array
+  signed: boolean
+  /** Runs once it has installed (remembers the publisher's key and floor). */
+  onInstalled?: () => void
+  /** The download's own temp folder, removed once it installs or the review is dismissed. */
+  temp?: string
+}
+
+/** The user dismissed the review (or it failed): nothing of the download is kept, in memory or on disk. */
+export function discardReview(source: string, kind: PluginInspection['kind']): void {
+  inspected.delete(`${kind}:${source}`)
+  const checked = verified.get(source)
+  verified.delete(source)
+  if (checked?.temp) rmSync(checked.temp, { recursive: true, force: true })
+}
 
 /** A private copy of checked bytes to extract (its folder is new, so nothing else wrote to it). */
 function privateZip(bytes: Uint8Array): string {
@@ -86,7 +114,7 @@ function privateZip(bytes: Uint8Array): string {
 
 /** Extracts a .zip, from its checked bytes when it was downloaded, and cleans the private copy up. */
 async function extractChecked(source: string): Promise<{ tmp: string; root: string }> {
-  const bytes = verified.get(source)
+  const bytes = verified.get(source)?.bytes
   if (!bytes) return extract(source)
   const copy = privateZip(bytes)
   try {
@@ -97,10 +125,10 @@ async function extractChecked(source: string): Promise<{ tmp: string; root: stri
 }
 
 /** Reads a plugin folder or .zip without installing it, for the permission prompt. */
-export async function inspectPlugin(source: string, kind: PluginInspection['kind'], checked?: { bytes: Uint8Array; signed: boolean }): Promise<PluginInspection> {
+export async function inspectPlugin(source: string, kind: PluginInspection['kind'], checked?: Checked): Promise<PluginInspection> {
   let tmp: string | undefined
   let root = source
-  if (checked && kind === 'zip') verified.set(source, checked.bytes)
+  if (checked && kind === 'zip') verified.set(source, checked)
   try {
     if (kind === 'zip') ({ tmp, root } = await extractChecked(source))
     const manifest = readManifest(root)
@@ -156,20 +184,40 @@ export async function installPlugin(source: string, kind: PluginInspection['kind
   } else {
     let tmp: string | undefined
     let root = source
+    const checked = verified.get(source)
     try {
       if (kind === 'zip') ({ tmp, root } = await extractChecked(source))
       verified.delete(source)
       const manifest = readManifest(root)
       id = kind === 'zip' && root === tmp ? inspection.id : idFor(kind, source, root, tmp)
       const dest = join(pluginsDir(), id)
-      // The version being replaced stays available to go back to.
-      backupVersion(id, dest)
-      rmSync(dest, { recursive: true, force: true })
-      cpSync(root, dest, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
-      await installRequirements(dest)
+      // The new version is put together beside the plugins first, packages and all; only a complete one
+      // replaces the installed folder, so a failed copy or pip install leaves the old version as it was.
+      mkdirSync(userDataPath('PluginStaging'), { recursive: true })
+      const staged = mkdtempSync(join(userDataPath('PluginStaging'), `install-${id.replace(/[^A-Za-z0-9_-]/g, '_')}-`))
+      try {
+        cpSync(root, staged, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
+        await installRequirements(staged)
+        // The version being replaced stays available to go back to.
+        backupVersion(id, dest)
+        mkdirSync(dirname(dest), { recursive: true })
+        const old = existsSync(dest) ? `${staged}.old` : null
+        if (old) renameSync(dest, old)
+        try {
+          moveFolder(staged, dest)
+        } catch (err) {
+          if (old) renameSync(old, dest)
+          throw err
+        }
+        if (old) rmSync(old, { recursive: true, force: true })
+      } finally {
+        rmSync(staged, { recursive: true, force: true })
+      }
       approved = approved.filter((p) => manifest.permissions.includes(p))
+      checked?.onInstalled?.()
     } finally {
       if (tmp) rmSync(tmp, { recursive: true, force: true })
+      if (checked?.temp) rmSync(checked.temp, { recursive: true, force: true })
     }
   }
   settings.set({ pluginGrants: { ...settings.get('pluginGrants'), [id]: approved } })

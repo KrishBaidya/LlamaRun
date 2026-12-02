@@ -212,7 +212,7 @@ export function ChatApp() {
   const catalog = useModelCatalog()
   const profile = useProfile()
   const cloud = (m?: string): boolean => !!m && !!findModel(catalog, m)?.cloud
-  const localOnly = !!profile?.signedIn && !!catalog && hasThread && !chat!.synced && !cloud(chat!.model) && !chat!.messages.some((m) => cloud(m.model))
+  const localOnly = !!profile?.signedIn && !!catalog && hasThread && !chat!.synced && !chat!.messages.some((m) => cloud(m.model))
   const last = chat?.messages[chat.messages.length - 1]
   const version = `${id}:${chat?.messages.length}:${last?.status}:${chat?.compaction?.createdAt ?? 0}`
   const recentProjects = useMemo(() => [...new Set((chats ?? []).map((c) => c.project).filter((p): p is string => !!p))], [chats])

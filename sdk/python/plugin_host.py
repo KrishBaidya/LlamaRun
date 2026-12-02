@@ -258,6 +258,8 @@ class PluginRunner:
         #: Where failures go with their signature (the app keeps them in the plugin's health log).
         self._failure = failure
         self.folder = folder
+        #: Folders of installed packages besides the plugin's own .deps (a staged copy being tested uses the installed one's).
+        self.extra_paths: list = []
         self.data_dir = data_dir
         self.grants = frozenset(grants)
         self.debug = debug
@@ -326,7 +328,7 @@ class PluginRunner:
                 self.error = str(exc)
                 return self.info()
             _rpc.set_default_plugin(self.context())
-            for extra in (self.folder / ".deps", self.folder):
+            for extra in (self.folder / ".deps", *self.extra_paths, self.folder):
                 if extra.is_dir() and str(extra) not in sys.path:
                     sys.path.insert(0, str(extra))
             try:
@@ -597,6 +599,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--grants", default="unrestricted", help="comma-separated granted permissions")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--watch", default="", help="JSON file: where the plugin has reached before, and whether this version is armed")
+    parser.add_argument("--deps", default="", help="installed packages to use when the plugin folder has none (a staged copy being tested)")
     args = parser.parse_args(argv)
 
     folder = Path(args.plugin).resolve()
@@ -623,6 +626,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"[error] {report['message']}", file=sys.stderr)
 
     runner = PluginRunner(folder, data_dir, grants, debug=args.debug, log=log, failure=failure)
+    deps_dir = Path(args.deps).resolve() if args.deps else None
+    if deps_dir is not None and deps_dir.is_dir() and not (folder / ".deps").is_dir():
+        runner.extra_paths = [deps_dir]
     _rpc.set_default_plugin(runner.context())
 
     handlers: Dict[str, Callable[[dict], Any]] = {
@@ -683,7 +689,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # From here on the plugin's permissions apply, to the plugin and to the host alike.
     _sandbox.install(
         grants,
-        read_roots=[folder, _HERE, data_dir],
+        read_roots=[folder, _HERE, data_dir, *runner.extra_paths],
         write_roots=[data_dir, tmp],
         on_blocked=lambda permission, what: peer.notify(
             "sandbox.blocked", {"permission": permission, "detail": what}
