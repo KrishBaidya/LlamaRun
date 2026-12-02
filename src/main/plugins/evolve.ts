@@ -192,6 +192,8 @@ export interface EvolveArgs {
   allow?: ReachEntry[]
   /** How the chat line says it: "fixed" (a failure) or "changed" (an improvement). */
   verb?: 'fixed' | 'changed'
+  /** auto: a whole new version Plugin Creator rebuilt from the plugin's requirements. */
+  regenerate?: boolean
 }
 
 interface Change {
@@ -302,6 +304,20 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
       })
       return `Waiting in ${p.name}'s Fix list for the user: ${flags.join('; ') || 'context not clean'}.`
     }
+    // A change that goes in by itself must pass the tests mined from the plugin's own successful calls.
+    if (onItsOwn && mode === 'auto') {
+      const { minedTests, runMinedTests } = await import('./minedTests')
+      const tests = await minedTests(p.id, p.folder)
+      const { pluginSettings } = await import('./ui/settingsForms')
+      const run = tests.length ? await runMinedTests(staging, tests, p.granted, { ...pluginSettings.values(before.module), ...pluginSettings.effective(before.module, after.tunables) }) : { passed: 0, failed: [] }
+      if (run.failed.length) {
+        const { recordGateFailure } = await import('./ledger')
+        recordGateFailure(p.id, args.signatureKeys?.[0] ?? args.goal.trim())
+        const reasons = run.failed.map((f) => `${f.tool}: ${f.why}`)
+        addFix(p.id, { id: randomUUID(), at: Date.now(), version: before.version, what: args.goal.trim(), reasons, diff: diffOf(changes), files: Object.fromEntries(entries), remove })
+        return `Waiting in ${p.name}'s Fix list for the user: it fails ${run.failed.length} of ${tests.length} checks from earlier calls (${reasons.join('; ')}).`
+      }
+    }
     if (!onItsOwn) {
       const why = flags.length && isEligible(p) ? `\n\nWhy you're asked: ${flags.join('; ')}.` : ''
       const answer = await askApproval(chatId, {
@@ -361,9 +377,10 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
       const lastTyped = [...(repairChat()?.get(chatId)?.messages ?? [])].reverse().find((m) => m.role === 'user' && !m.via && !m.hook && !m.skill && !m.attachments?.length)
       if (lastTyped) recordAsk(p.id, lastTyped.content, chatId)
     }
+    if (args.regenerate) (await import('./ledger')).recordRegenerated(p.id, changes.reduce((n, c) => n + (c.after ?? '').split('\n').length, 0))
     const changedLines = changes.reduce((n, c) => n + (c.before === null || c.after === null ? (c.before ?? c.after ?? '').split('\n').length : unifiedDiff(c.before, c.after).split('\n').filter((l) => /^[+-]/.test(l)).length), 0)
     const totalLines = changes.reduce((n, c) => n + (c.before ?? '').split('\n').length, 0)
-    recordPatch(p.id, changedLines, totalLines)
+    if (!args.regenerate) recordPatch(p.id, changedLines, totalLines)
     if (args.signatureKeys?.length) startProbation(p.id, version, previous, args.signatureKeys)
     if (onItsOwn) repairChat()?.postRepair(mode === 'chat' ? (chatId ?? null) : null, { pluginId: p.id, plugin: p.name, version, previous, what, verb: args.verb ?? (mode === 'auto' ? 'fixed' : 'changed') })
     return [

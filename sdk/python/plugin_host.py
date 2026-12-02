@@ -530,11 +530,20 @@ class PluginRunner:
         attr = self.tools.get(name)
         if attr is None:
             raise RpcError(f'{self.name} has no tool "{name}"')
+        watch = getattr(self, "watch", None)
+        if watch is not None:
+            watch.begin_trace()
         try:
-            return tools.call(getattr(self.instance, attr), arguments)
+            result = tools.call(getattr(self.instance, attr), arguments)
         except Exception as exc:
             self._report(f"tool {name}")
-            return {"content": [{"type": "text", "text": f"{name} failed: {exc}"}], "isError": True}
+            result = {"content": [{"type": "text", "text": f"{name} failed: {exc}"}], "isError": True}
+        finally:
+            effects = watch.end_trace() if watch is not None else []
+        # What the call reached outside the plugin's own folders (for tests mined from successful calls).
+        if effects and isinstance(result, dict):
+            result = {**result, "_effects": effects}
+        return result
 
     def surface(self, what: str, handler: Callable[[dict], Any], params: dict) -> Any:
         """Run a chat-window surface's callback (a renderer, a button), logging what fails."""
@@ -669,6 +678,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     from llamarun import _reach
 
     watch = _reach.Watch(watch_config, report=lambda kind, target: peer.notify("sandbox.reach", {"kind": kind, "target": target}))
+    runner.watch = watch
 
     # From here on the plugin's permissions apply, to the plugin and to the host alike.
     _sandbox.install(

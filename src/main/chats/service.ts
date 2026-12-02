@@ -786,6 +786,8 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     chat.messages.push(user)
     chatStore.save(chat)
     this.emit('event', { type: 'chat', chat })
+    // The user's own words about a plugin ("this clock is too small") go into its ledger.
+    if (!options.via && !options.hook && !options.skill && !attachments.length) void import('../plugins/selfRepair').then((r) => r.noteUserWords(chat, user))
     return { chatId: chat.id, done: this.run(chat, user, undefined, options.remote ? { ...options.turn, remote: true } : options.turn, !options.via || options.remote === true) }
   }
 
@@ -796,6 +798,9 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     if (idx < 0) return
     const user = chat.messages[idx]
     this.dropPause(chat)
+    // A regenerated reply that used a plugin is a sign the plugin didn't do what was wanted.
+    const regenerated = chat.messages.slice(idx + 1)
+    if (regenerated.length) void import('../plugins/selfRepair').then((r) => r.noteReplySignal(chat, 'retry', regenerated))
     chat.messages = chat.messages.slice(0, idx + 1)
     user.prompt = undefined
     chatStore.save(chat)
@@ -891,6 +896,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     if (this.running.has(chatId)) throw new Error('Wait for the reply to finish, or stop it, before editing')
     if (!text.trim()) throw new Error('The message is empty')
     const { messages, dropped } = editMessage(chat.messages, messageId, text.trim())
+    if (dropped.length) void import('../plugins/selfRepair').then((r) => r.noteReplySignal(chat, 'edit', dropped))
     if (undoFiles) for (const m of dropped) if (m.changedFiles?.length && !m.undoneFiles) this.undoFiles(chatId, m.id)
     this.dropPause(chat)
     this.forgetCompactionPast(chat, messages)

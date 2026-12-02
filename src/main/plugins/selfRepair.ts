@@ -10,7 +10,7 @@ import { applyLineEdits, codeViews, isReadOnlyTool, type CodeView, type LineEdit
 import { FAILING_AFTER, healthOf, onFailure, reduceMessage, signatureFromText, signatureKey } from './health'
 import { pluginHost } from './host'
 import { describeReach, type ReachEntry } from './reach'
-import { asksAbout } from './ledger'
+import { asksAbout, ledgerOf, recordRemark, recordRequirement, recordSignal, shouldRegenerate } from './ledger'
 import type { PluginManifest, Tunable } from './manifest'
 
 /**
@@ -508,6 +508,12 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
   store.tried[key] = Date.now()
   save(id, store)
   try {
+    // Patched too often (or a patch failed the checks twice): rebuild from the requirements instead.
+    const why = shouldRegenerate(ledgerOf(id))
+    if (why && pluginHost.offersService(CREATOR, 'regenerate')) {
+      running.delete(id)
+      return await regeneratePlugin(id, why)
+    }
     const context = await buildRepairContext(p, { part: failure.part, signature: sig })
     const reply = parseRepairReply(await writeRepair(context.prompt, model))
     if (!reply?.edits.length || !reply.what) return { status: 'failed', detail: 'no fix written' }
@@ -526,12 +532,157 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
       signatureKeys: [signatureKey(sig, failure.part)],
       rerun
     })
+    const applied = result.startsWith('Applied')
+    // The failure, restated as something the plugin must keep doing (from the clean signature only).
+    if (applied) recordRequirement(id, `${failure.part ?? 'it'} works where it once failed with ${sig.type}${sig.message ? ` (${sig.message})` : ''}`, 'failure')
+    return { status: applied ? 'applied' : result.startsWith('Waiting') ? 'waiting' : 'failed', detail: result }
+  } catch (err) {
+    return { status: 'failed', detail: (err as Error).message }
+  } finally {
+    running.delete(id)
+  }
+}
+
+// ---------------------------------------------------------------- regenerating instead of patching
+
+/** Plugin Creator's module: it offers `regenerate` (see docs/plugin-regeneration.md). */
+export const CREATOR = 'plugin_creator'
+const REGENERATE_TIMEOUT_MS = 10 * 60_000
+
+export interface RegenerateRequest {
+  plugin: { id: string; name: string; version: string; module: string; permissions: string[] }
+  /** Why it's rebuilt rather than patched again. */
+  reason: string
+  prompt?: string
+  asks: string[]
+  requirements: string[]
+  /** The mined tests, without the user's data. */
+  tests: string[]
+}
+
+/**
+ * Rebuilds a plugin from its ledger instead of patching it again: Plugin Creator's `regenerate`
+ * service writes a whole new version from the original prompt, the user's asks, the requirements
+ * and the mined tests (shapes and reach only, no data). It goes in with no prompt only when it passes
+ * the static check, the live watch and every mined test; otherwise it waits in the Fix list.
+ */
+export async function regeneratePlugin(id: string, reason: string): Promise<RepairOutcome> {
+  const p = pluginHost.list.find((x) => x.id === id)
+  if (!p) return { status: 'skipped', detail: 'not installed' }
+  if (!isEligible(p) || load(id).enabled === false) return { status: 'skipped', detail: 'not one Llama Run changes' }
+  if (!pluginHost.offersService(CREATOR, 'regenerate')) return { status: 'skipped', detail: 'Plugin Creator has no regenerate service' }
+  if (running.has(id)) return { status: 'skipped', detail: 'a repair is already running' }
+  running.add(id)
+  try {
+    const { minedTests, describeTests } = await import('./minedTests')
+    const ledger = ledgerOf(id)
+    const request: RegenerateRequest = {
+      plugin: { id, name: p.name, version: p.version, module: p.module, permissions: p.permissions },
+      reason,
+      prompt: ledger.prompt,
+      asks: ledger.asks.map((a) => a.text),
+      requirements: ledger.requirements.map((r) => r.text),
+      tests: describeTests(await minedTests(id, p.folder))
+    }
+    const reply = (await pluginHost.callPluginService(CREATOR, 'regenerate', { request }, REGENERATE_TIMEOUT_MS)) as { files?: Record<string, unknown> } | null
+    const files = Object.fromEntries(Object.entries(reply?.files ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'))
+    if (!Object.keys(files).length) return { status: 'failed', detail: 'Plugin Creator returned no files' }
+    // Files of the old version that the new one doesn't have go.
+    const { readdirSync: list } = await import('node:fs')
+    const old: string[] = []
+    const visit = (dir: string): void => {
+      for (const e of list(dir, { withFileTypes: true })) {
+        if (SKIP.has(e.name)) continue
+        const full = join(dir, e.name)
+        if (e.isDirectory()) visit(full)
+        else old.push(relative(p.folder, full).split(sep).join('/'))
+      }
+    }
+    visit(p.folder)
+    const remove = old.filter((rel) => !(rel in files) && rel !== 'plugin.json')
+    const { evolvePlugin } = await import('./evolve')
+    running.delete(id)
+    const result = await evolvePlugin({ plugin: id, goal: `rebuilt from its requirements (${reason})`, files, remove, mode: 'auto', cleanContext: true, regenerate: true, verb: 'changed' })
     return { status: result.startsWith('Applied') ? 'applied' : result.startsWith('Waiting') ? 'waiting' : 'failed', detail: result }
   } catch (err) {
     return { status: 'failed', detail: (err as Error).message }
   } finally {
     running.delete(id)
   }
+}
+
+// ---------------------------------------------------------------- the user's own words
+
+/** Words that say something should be different. */
+const CUES = /\b(too (small|big|large|slow|fast|long|short|loud|quiet|much|little)|should(n't| not)?|instead|every time|always|never|i wish|can you make|could you make|make it|doesn'?t|does not|don'?t|didn'?t|isn'?t|wrong|annoying|bigger|smaller|faster|slower|louder|quieter|stop)\b/i
+const STOP = new Set(['the', 'and', 'for', 'this', 'that', 'with', 'you', 'can', 'could', 'make', 'it', 'its', 'please', 'should', 'would', 'just', 'too', 'very', 'not', 'are', 'was', 'have', 'from', 'when', 'what'])
+const REMARK_WINDOW_MS = 14 * DAY_MS
+const SIGNAL_WINDOW_MS = 7 * DAY_MS
+/** Remarks that say the same thing before one becomes a requirement (or one remark plus this many regenerated/edited replies). */
+export const SAME_REMARKS = 2
+export const SIGNALS_WITH_A_REMARK = 2
+
+const wordsOf = (text: string): Set<string> => new Set((text.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => w.length > 2 && !STOP.has(w)))
+function similar(a: string, b: string): boolean {
+  const x = wordsOf(a)
+  const y = wordsOf(b)
+  if (!x.size || !y.size) return false
+  const shared = [...x].filter((w) => y.has(w)).length
+  return shared / (x.size + y.size - shared) >= 0.34
+}
+
+function pluginsUsedIn(messages: ChatMessage[]): PluginInfo[] {
+  const servers = new Set(messages.flatMap((m) => (m.tools ?? []).map((t) => t.server)))
+  return pluginHost.list.filter((p) => servers.has(p.name))
+}
+
+/**
+ * A message the user typed: when it names a plugin (or answers a reply that used one) and says
+ * something should be different, it's kept as a remark in that plugin's ledger.
+ */
+export function noteUserWords(chat: Chat, message: ChatMessage, now = Date.now()): void {
+  const text = message.content?.trim() ?? ''
+  if (!text || text.length > 2000 || message.via || message.hook || message.skill || message.attachments?.length) return
+  if (!CUES.test(text)) return
+  const idx = chat.messages.indexOf(message)
+  const before = chat.messages.slice(0, idx < 0 ? chat.messages.length : idx)
+  const lastReply = [...before].reverse().find((m) => m.role === 'assistant')
+  const used = new Set(pluginsUsedIn(lastReply ? [lastReply] : []).map((p) => p.id))
+  for (const p of pluginHost.list) {
+    if (!isEligible(p) || load(p.id).enabled === false) continue
+    if (!used.has(p.id) && !text.toLowerCase().includes(p.name.toLowerCase())) continue
+    recordRemark(p.id, text, chat.id, now)
+    void evaluateWords(p.id, now)
+  }
+}
+
+/** A reply that used a plugin was regenerated or its question edited: a sign the plugin didn't do what was wanted. */
+export function noteReplySignal(chat: Chat, kind: 'retry' | 'edit', replies: ChatMessage[], now = Date.now()): void {
+  for (const p of pluginsUsedIn(replies)) {
+    if (!isEligible(p)) continue
+    recordSignal(p.id, kind, chat.id, now)
+    void evaluateWords(p.id, now)
+  }
+}
+
+/**
+ * Remarks become a requirement once the evidence is there: SAME_REMARKS remarks saying the same thing
+ * within two weeks, or one remark and SIGNALS_WITH_A_REMARK regenerated or edited replies within a week.
+ * The requirement is then made, from those words only, as one line in chat with Undo.
+ */
+export async function evaluateWords(id: string, now = Date.now()): Promise<RepairOutcome | null> {
+  const l = ledgerOf(id)
+  const remarks = l.remarks.filter((r) => now - r.at < REMARK_WINDOW_MS)
+  const signals = l.signals.filter((s) => now - s.at < SIGNAL_WINDOW_MS).length
+  for (const r of [...remarks].reverse()) {
+    const same = remarks.filter((x) => x === r || similar(x.text, r.text))
+    if (same.length < SAME_REMARKS && !(signals >= SIGNALS_WITH_A_REMARK)) continue
+    if (l.requirements.some((q) => q.source === 'words' && similar(q.text, r.text))) continue
+    recordRequirement(id, r.text, 'words', now)
+    const words = [...new Set(same.map((x) => x.text))].join('\n')
+    return improveFromWords(id, words)
+  }
+  return null
 }
 
 // ---------------------------------------------------------------- library upgrades

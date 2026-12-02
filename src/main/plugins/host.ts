@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { attachArgs, recentFailures, recordHealth, reduceMessage, signatureFromText } from './health'
 import { isEvolved } from './versions'
 import { recordReach, writeWatchFile, type ReachEntry } from './reach'
+import { recordCall } from './minedTests'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { app, globalShortcut, Notification, shell } from 'electron'
@@ -762,6 +763,20 @@ class PluginHost extends EventEmitter<{
       await record.process.request('settings.changed', { values: changed }, 30_000).catch(() => undefined)
   }
 
+  /** Calls a service another plugin exposes (@llamarun.expose), from the app itself. */
+  async callPluginService(module: string, method: string, kwargs: Record<string, unknown>, timeoutMs = 120_000): Promise<unknown> {
+    const record = [...this.records.values()].find((r) => r.manifest?.module === module)
+    if (!record?.process?.running) throw new Error(`The "${module}" plugin isn't running`)
+    if (!record.load?.services.includes(method)) throw new Error(`${record.manifest!.name} doesn't offer "${method}"`)
+    return record.process.request('services.call', { method, args: [], kwargs, caller: 'app' }, timeoutMs)
+  }
+
+  /** Whether a plugin (by module) is running and offers a service. */
+  offersService(module: string, method: string): boolean {
+    const record = [...this.records.values()].find((r) => r.manifest?.module === module)
+    return !!record?.process?.running && !!record.load?.services.includes(method)
+  }
+
   /** A declared setting's current value (its default when it was never changed). */
   tunableValue(id: string, key: string): number | boolean | undefined {
     const record = this.records.get(id)
@@ -810,8 +825,11 @@ class PluginHost extends EventEmitter<{
       throw err
     }
     // The plugin reported the failure (app.failure) before it answered: keep the call, to try it again after a fix.
+    const content = Array.isArray(result?.content) ? result.content : []
     if (result?.isError) attachArgs(record.id, record.manifest!.version, `tool ${name}`, args)
-    return { content: Array.isArray(result?.content) ? result.content : [], isError: Boolean(result?.isError) }
+    // A successful call is a sample the plugin's mined tests are made from (with what it reached).
+    else recordCall(record.id, name, args, content, Array.isArray((result as { _effects?: unknown })._effects) ? ((result as unknown as { _effects: [string, string][] })._effects) : [])
+    return { content, isError: Boolean(result?.isError) }
   }
 
   private toolProviders(): PluginRecord[] {
@@ -846,6 +864,8 @@ class PluginHost extends EventEmitter<{
     if (target) await this.stopPlugin(target)
     const installedId = await installPlugin(plan.inspection.source, 'folder', plan.approved)
     this.log('info', `installed plugin ${installedId} for ${manifest.name} with permissions: ${plan.approved.join(', ') || 'none'}`)
+    // Plugin Creator may say what the plugin was built from: the first line of its requirements ledger.
+    if (typeof p.prompt === 'string' && p.prompt.trim()) void import('./ledger').then((l) => l.recordPrompt(installedId, String(p.prompt)))
     this.discover()
     const record = this.records.get(installedId)
     if (!record) throw new Error('The plugin was installed but could not be found')

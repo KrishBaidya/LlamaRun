@@ -123,6 +123,9 @@ class Watch:
         self._lookups: Dict[int, float] = {}
         #: What the last refusal was about: (kind, target), for the app to ask about.
         self.last_block: Optional[Tuple[str, str]] = None
+        #: Test runs (mined tests): every effect outside the plugin's own folders is recorded and refused.
+        self.abort = bool(c.get("abort"))
+        self._trace = threading.local()
         broad = ["", "Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos", "OneDrive", "AppData",
                  os.path.join("AppData", "Local"), os.path.join("AppData", "Roaming")]
         self.broad = {_folder_key(os.path.join(self.home, b)) for b in broad}
@@ -142,6 +145,30 @@ class Watch:
     def _refuse(self, kind: str, target: str, reason: str) -> str:
         self.last_block = (kind, target)
         return reason
+
+    # -------------------------------------------------------------- effects of one call
+
+    def begin_trace(self) -> None:
+        """Start collecting the effects of one tool call (on this thread)."""
+        self._trace.items = []
+
+    def end_trace(self) -> list:
+        items = getattr(self._trace, "items", None) or []
+        self._trace.items = None
+        out, seen = [], set()
+        for item in items:
+            if item not in seen:
+                seen.add(item)
+                out.append(list(item))
+        return out[:50]
+
+    def _effect(self, kind: str, target: str) -> Optional[str]:
+        items = getattr(self._trace, "items", None)
+        if items is not None:
+            items.append((kind, target))
+        if self.abort:
+            return self._refuse(kind, target, f"{kind} {target} during a test run")
+        return None
 
     def _count(self) -> Optional[str]:
         now = time.monotonic()
@@ -177,6 +204,9 @@ class Watch:
         known = self.folder_known(folder)
         if not self._own(_folder_key(folder)):
             self._note("folder", folder)
+            stop = self._effect("write", folder)
+            if stop:
+                return stop
         if creating:
             self.created.add(full)
             self._note("created", full)
@@ -188,6 +218,10 @@ class Watch:
 
     def delete(self, path: str) -> Optional[str]:
         full = os.path.normcase(os.path.abspath(path))
+        if not self._own(_folder_key(os.path.dirname(full))) and not self._own(_folder_key(full)):
+            stop = self._effect("delete", os.path.dirname(full))
+            if stop:
+                return stop
         if self.armed and full not in self.created and not self._own(_folder_key(os.path.dirname(full))) and not self._own(_folder_key(full)):
             return self._refuse("delete", full, f"delete {path}, which it didn't create")
         return self._count()
@@ -212,6 +246,9 @@ class Watch:
             return None
         domain = registrable_domain(str(host))
         self._note("domain", domain)
+        stop = self._effect("domain", domain)
+        if stop:
+            return stop
         if self.armed and domain not in self.domains:
             return self._refuse("domain", domain, f"connect to {domain}")
         return self._count()
@@ -220,6 +257,9 @@ class Watch:
         domain = registrable_domain(host)
         verb = verb.upper()
         self._note("verb", f"{domain} {verb}")
+        stop = self._effect("verb", f"{domain} {verb}")
+        if stop:
+            return stop
         known = self.verbs.get(domain)
         if self.armed and domain in self.domains and known is not None and "*" not in known and verb not in known:
             return self._refuse("verb", f"{domain} {verb}", f"send {verb} requests to {domain}")
@@ -234,6 +274,9 @@ class Watch:
             return self._host(url.group(1))
         prog = _program(text)
         self._note("program", prog)
+        stop = self._effect("program", prog)
+        if stop:
+            return stop
         if self.armed and prog not in self.programs:
             return self._refuse("program", prog, f"run {prog}")
         return self._count()

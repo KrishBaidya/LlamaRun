@@ -235,7 +235,8 @@ def install(
                         dest = _norm(paths[1])
                         watched(_watch.write, dest, creating=not os.path.exists(dest), replacing=os.path.exists(dest))
                 elif event == "os.mkdir" and first:
-                    watched(_watch.write, os.path.join(first, "."), creating=False)
+                    # Making a folder counts as writing in that folder (so making its own data folder is fine).
+                    watched(_watch.write, os.path.join(first, "__folder__"), creating=False)
                 elif event in ("shutil.copyfile", "os.link", "os.symlink") and len(paths) > 1 and _norm(paths[1]):
                     dest = _norm(paths[1])
                     watched(_watch.write, dest, creating=not os.path.exists(dest), replacing=os.path.exists(dest))
