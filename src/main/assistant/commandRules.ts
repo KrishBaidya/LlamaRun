@@ -80,6 +80,45 @@ export function hardline(command: string): string | null {
   return null
 }
 
+/**
+ * Whether the command uses shell syntax the rules can't see through: command substitution ($(…), `…`,
+ * <(…)), expansions that run code (${…}, @(…)), a lone & (background job in sh, call operator mid-line in
+ * PowerShell), or redirection into a file. PowerShell and sh run those as more work than the words a rule
+ * matched, so a rule never allows them on its own; the user is asked as for any command no rule covers.
+ */
+export function beyondRules(command: string): boolean {
+  if (/\$\(|`|\$\{|@\(|<\(|>\(/.test(command)) return true
+  // Outside quotes: & that isn't && and isn't a leading call operator, and > or < that writes or reads a file.
+  let quote: string | null = null
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]
+    if (quote) {
+      if (c === quote) quote = null
+      continue
+    }
+    if (c === '"' || c === "'") {
+      quote = c
+      continue
+    }
+    if (c === '&') {
+      if (command[i + 1] === '&') {
+        i++
+        continue
+      }
+      const before = command.slice(0, i)
+      const startOfPart = /(^|[;|\n]|&&|\|\|)\s*$/.test(before)
+      if (startOfPart || /\d?>$/.test(before)) continue // `& "x.exe"` or 2>&1
+      return true
+    }
+    if (c === '>' || c === '<') {
+      const rest = command.slice(i)
+      if (/^>&\d/.test(rest) || /^>>?\s*(\$null|\/dev\/null|nul)(\s|$)/i.test(rest)) continue
+      return true
+    }
+  }
+  return false
+}
+
 export type Decision = { effect: 'allow' } | { effect: 'deny'; rule: string } | { effect: 'ask'; hardline?: string }
 
 /**
@@ -96,6 +135,8 @@ export function decide(command: string, rules: CommandRule[], extraAllowed: stri
   const why = hardline(command)
   if (why) return { effect: 'ask', hardline: why }
   const allowed = [...rules.filter((r) => r.effect === 'allow').map((r) => r.pattern), ...extraAllowed]
+  // Only this exact command, allowed as written (for this chat), runs without asking.
+  if (beyondRules(command)) return allowed.some((p) => !p.includes('*') && p.trim() === command.trim()) ? { effect: 'allow' } : { effect: 'ask' }
   if (parts.length && parts.every((part) => allowed.some((p) => matchesPattern(p, part)))) return { effect: 'allow' }
   return { effect: 'ask' }
 }
@@ -114,6 +155,8 @@ function prefixOf(part: string): string {
 
 /** The rules "Always allow" would save for this command: one per part not already allowed, like "python *". */
 export function proposeRules(command: string, rules: CommandRule[] = []): string[] {
+  // A rule like "python *" wouldn't allow it anyway (see beyondRules): nothing to offer to always allow.
+  if (beyondRules(command)) return []
   const allowed = rules.filter((r) => r.effect === 'allow').map((r) => r.pattern)
   const out: string[] = []
   for (const part of splitCommands(command)) {

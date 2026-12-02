@@ -104,6 +104,25 @@ describe('MCP servers on other computers', () => {
     expect(redactServer({ name: 'x', mcpType: 'SSE', data: { URL: 'https://user:pw@mcp.example.com/sse?api_key=k&team=1' } }).data.URL).toBe('https://mcp.example.com/sse?api_key=&team=1')
   })
 
+  it('leave without credentials in connection strings, positional arguments or oddly named variables', () => {
+    const db: McpServerConfig = {
+      name: 'db',
+      mcpType: 'STDIO',
+      data: {
+        Command: 'npx',
+        Arguments: ['server-postgres', 'postgres://admin:hunter2@db.internal/app', 'ghp_0123456789abcdefABCDEF0123456789abcd', '--dsn=https://k@sentry.io/1', './data'],
+        EnvironmentVariables: { DATABASE_URL: 'postgres://admin:hunter2@db.internal/app', GITHUB_PAT: 'x', SLACK_HOOK: 'https://hooks.slack.com/services/T0/B0/abcdefghijklmnopqrstuvwx1234567890', HOME_URL: 'https://example.com' },
+        URL: null
+      }
+    }
+    const synced = redactServer(db)
+    expect(JSON.stringify(synced)).not.toMatch(/hunter2|ghp_0123|k@sentry/)
+    expect(synced.data.Arguments).toEqual(['server-postgres', 'postgres://db.internal/app', '', '--dsn=', './data'])
+    expect(synced.data.EnvironmentVariables).toMatchObject({ DATABASE_URL: 'postgres://db.internal/app', GITHUB_PAT: '', SLACK_HOOK: '', HOME_URL: 'https://example.com' })
+    // Back on this computer, its own values stay.
+    expect(withLocalSecrets(synced, db).data).toEqual(db.data)
+  })
+
   it('arrive keeping the keys this computer already has', () => {
     const changed = redactServer({ ...server, data: { ...server.data, EnvironmentVariables: { GITHUB_TOKEN: 'other', LOG_LEVEL: 'debug' } } })
     expect(withLocalSecrets(changed, server).data).toMatchObject({
@@ -219,9 +238,17 @@ describe('sync with the account', () => {
     const second = fakeServer()
     vi.stubGlobal('fetch', second.fetch)
     a.me.account = 'second@example.com'
-    a.chats.delete('c1')
+    // The first account's chat is still on this computer: it stays here and never reaches the second account.
     await a.engine.syncNow()
     expect(second.stored('chats')).toEqual([])
     expect(first.stored('chats')[0].deleted).toBe(false)
+    expect(a.chats.get('c1')?.text).toBe('v1')
+
+    // Edited while the second account is signed in: still the first account's.
+    a.chats.set('c1', { ...a.chats.get('c1')!, text: 'v2', updatedAt: 2000 })
+    // What the second account makes here is its own.
+    a.chats.set('c2', { id: 'c2', title: 'Mine', updatedAt: 3000, text: 'second' })
+    await a.engine.syncNow()
+    expect(second.stored('chats').map((r) => r.id)).toEqual(['c2'])
   })
 })

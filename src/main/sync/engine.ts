@@ -54,6 +54,12 @@ export interface SyncState {
   stamps: Partial<Record<SyncKind, Record<string, number>>>
   /** The account the state belongs to. */
   account?: string
+  /**
+   * Records that were on this computer when a different account signed in: they belong to the
+   * earlier account, so they stay here but are never uploaded to this one. A kind without an
+   * entry yet is listed on its next round. Absent when nobody else was signed in before.
+   */
+  held?: Partial<Record<SyncKind, string[]>>
   lastSyncedAt?: number
 }
 
@@ -181,8 +187,10 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
     const account = this.account()
     if (!account) return
     if (this.state.account !== account) {
-      // Another account's records don't belong in this one: start over for this account.
-      this.state = { cursors: {}, known: {}, stamps: {}, account }
+      // Another account's records don't belong in this one: start over for this account, and hold
+      // back what is already here when someone else was signed in (it's theirs, not this account's).
+      const before = this.state.account
+      this.state = { cursors: {}, known: {}, stamps: {}, account, ...(before ? { held: {} } : {}) }
     }
     try {
       for (const kind of ORDER) {
@@ -210,6 +218,11 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
     const listLocal = async (): Promise<Map<string, LocalRecord>> =>
       new Map((await adapter.list()).map((r) => [r.id, { ...r, updatedAt: Math.max(r.updatedAt, stamps[r.id] ?? 0) }]))
     let locals = await listLocal()
+    if (this.state.held && !this.state.held[kind]) {
+      this.state.held[kind] = [...locals.keys()]
+      this.persist()
+    }
+    const held = new Set(this.state.held?.[kind] ?? [])
 
     // Pull. From cursor 0 the pull sees everything the server has, so what it lacks can be uploaded.
     const full = !this.state.cursors[kind]
@@ -220,7 +233,7 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
       const page = await requestJson<PullPage>(`/api/v1/sync/${kind}?after=${after}`, { auth: 'required', timeoutMs: 60_000 })
       for (const record of page.records) {
         seen.add(record.id)
-        if (await this.merge(adapter, record, locals, known, stamps)) pulled = true
+        if (await this.merge(adapter, record, locals, known, stamps, held)) pulled = true
       }
       after = page.cursor
       this.state.cursors[kind] = after
@@ -235,6 +248,7 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
     // Push what changed here, and what the server lacks after a full pull.
     const pushes: { record: { id: string; updatedAt: number; deleted?: boolean; data?: string }; hash: string | null }[] = []
     for (const local of locals.values()) {
+      if (held.has(local.id)) continue // another account's: stays here, never uploaded to this one
       if (local.tooLarge) {
         this.skipped.add(`${kind}:${local.id}`)
         continue
@@ -282,7 +296,23 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
   }
 
   /** Merges one pulled record; true when it changed something here. */
-  private async merge(adapter: SyncAdapter, record: PullPage['records'][number], locals: Map<string, LocalRecord>, known: Record<string, Known>, stamps: Record<string, number>): Promise<boolean> {
+  private async merge(
+    adapter: SyncAdapter,
+    record: PullPage['records'][number],
+    locals: Map<string, LocalRecord>,
+    known: Record<string, Known>,
+    stamps: Record<string, number>,
+    held: Set<string>
+  ): Promise<boolean> {
+    if (held.has(record.id)) {
+      // This account has its own record under the same id: its version wins, and the record is
+      // this account's from now on. Nothing of the earlier account's is copied or pushed.
+      held.delete(record.id)
+      const list = this.state.held?.[adapter.kind]
+      if (list) this.state.held![adapter.kind] = list.filter((id) => id !== record.id)
+      locals.delete(record.id)
+      delete known[record.id]
+    }
     const k = known[record.id]
     if (k && record.updatedAt <= k.updatedAt) return false
     const local = locals.get(record.id)

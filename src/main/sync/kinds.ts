@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
-import type { Chat, Settings } from '@shared/types'
+import type { Chat, ChatAttachment, ChatMessage, Settings } from '@shared/types'
 import { chatService } from '../chats/service'
 import { chatStore } from '../chats/store'
 import { isCloudModel } from '../llm/models'
@@ -175,16 +175,55 @@ export const skillsAdapter: SyncAdapter = {
 
 const CHAT_ID = /^[A-Za-z0-9_-]{1,64}$/
 
-/** A chat as it syncs: without what only means something on this device. */
-export function syncedChat(chat: Chat): Chat {
-  const { ephemeral: _e, ...rest } = chat
+/** A message as it syncs: without this device's file paths, edited versions included. */
+function syncedMessage(message: ChatMessage): ChatMessage {
+  const { toolLimit: _t, changedFiles: _c, ...m } = message
   return {
-    ...rest,
-    messages: chat.messages.map(({ toolLimit: _t, ...m }) => ({
-      ...m,
-      ...(m.attachments ? { attachments: m.attachments.map(({ path: _p, ...a }) => a) } : {})
-    }))
+    ...m,
+    ...(m.attachments ? { attachments: m.attachments.map(({ path: _p, ...a }) => a) } : {}),
+    ...(m.versions
+      ? { versions: m.versions.map((v) => ({ ...v, ...(v.attachments ? { attachments: v.attachments.map(({ path: _p, ...a }) => a) } : {}), tail: (v.tail ?? []).map(syncedMessage) })) }
+      : {})
   }
+}
+
+/** A chat as it syncs: without what only means something on this device (its folder, kept files, changed files). */
+export function syncedChat(chat: Chat): Chat {
+  const { ephemeral: _e, project: _p, ...rest } = chat
+  return { ...rest, messages: chat.messages.map(syncedMessage) }
+}
+
+/** Every message of a chat, edited versions' replies included. */
+function everyMessage(messages: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = []
+  const pending = [...messages]
+  while (pending.length) {
+    const m = pending.pop()!
+    out.push(m)
+    for (const v of m.versions ?? []) pending.push(...(v.tail ?? []))
+  }
+  return out
+}
+
+/** Every attachment of a chat, edited versions' included. */
+function everyAttachment(messages: ChatMessage[]): ChatAttachment[] {
+  return everyMessage(messages).flatMap((m) => [...(m.attachments ?? []), ...(m.versions ?? []).flatMap((v) => v.attachments ?? [])])
+}
+
+/**
+ * A pulled chat bound to this device: no paths from elsewhere, files this device keeps relinked
+ * by id, and this device's own folder and changed files kept.
+ */
+export function boundChat(incoming: Chat, local: Chat | undefined): Chat {
+  const chat = syncedChat(incoming)
+  const paths = new Map(local ? everyAttachment(local.messages).filter((a) => a.path).map((a) => [a.id, a.path!] as const) : [])
+  for (const a of everyAttachment(chat.messages)) if (paths.has(a.id)) a.path = paths.get(a.id)
+  if (local?.project) chat.project = local.project
+  if (local) {
+    const changed = new Map(everyMessage(local.messages).filter((m) => m.changedFiles).map((m) => [m.id, m.changedFiles!] as const))
+    for (const m of everyMessage(chat.messages)) if (changed.has(m.id)) m.changedFiles = changed.get(m.id)
+  }
+  return chat
 }
 
 /**
@@ -192,7 +231,8 @@ export function syncedChat(chat: Chat): Chat {
  * Chats only local models answered stay on this computer until the user syncs them.
  */
 export function chatSyncs(chat: Chat): boolean {
-  return chat.synced === true || isCloudModel(chat.model) || chat.messages.some((m) => !!m.model && isCloudModel(m.model))
+  // Not the model picked for the next message: choosing a cloud model sends nothing until the user writes.
+  return chat.synced === true || chat.messages.some((m) => !!m.model && isCloudModel(m.model))
 }
 
 const saved = (c: Chat): boolean => !c.ephemeral && c.messages.length > 0 && CHAT_ID.test(c.id)
@@ -217,10 +257,8 @@ export const chatsAdapter: SyncAdapter = {
   apply: (id, payload) => {
     const chat = payload as Chat
     if (!chat || chat.id !== id || !Array.isArray(chat.messages) || typeof chat.title !== 'string') return
-    // Attached files this device already keeps stay linked.
-    const paths = new Map(chatStore.get(id)?.messages.flatMap((m) => (m.attachments ?? []).filter((a) => a.path).map((a) => [a.id, a.path!] as const)) ?? [])
-    for (const m of chat.messages) for (const a of m.attachments ?? []) if (paths.has(a.id)) a.path = paths.get(a.id)
-    chatService.putSynced(chat)
+    // Attached files this device already keeps stay linked; paths from elsewhere never arrive.
+    chatService.putSynced(boundChat(chat, chatStore.get(id)))
   },
   remove: (id) => chatService.delete(id),
   keepCopy: (local) => {

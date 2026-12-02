@@ -16,7 +16,7 @@ const text = (field: string) =>
 const schema = z.object({
   name: text('name'),
   description: text('description'),
-  version: text('version'),
+  version: text('version').regex(/^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/, '"version" must look like 1.2.0: letters, digits, dots, +, - and _ only').refine((v) => !v.includes('..'), '"version" must not contain ".."'),
   author: text('author'),
   sdk_version: text('sdk_version'),
   entry: z.object(
