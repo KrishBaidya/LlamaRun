@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { resolveThinking } from '@shared/thinking'
-import type { Chat, ChatAttachment, ChatEvent, ChatSetup, HookEvent, QueuedMessage, ChatMessage, ChatSummary, ContextUsage, ModelContextInfo, ModelInfo, SlashCommand, ThinkingChoice } from '@shared/types'
+import type { Chat, ChatAttachment, ChatEvent, ChatSetup, HookEvent, McpToolInfo, QueuedMessage, ChatMessage, ChatSummary, ContextUsage, ModelContextInfo, ModelInfo, RequestUsage, SlashCommand, ThinkingChoice } from '@shared/types'
 import { analytics } from '../analytics'
 import { approvals } from '../assistant/approval'
 import { builtinInstructions, builtinTools, callBuiltinTool, commandEnv, installNote, isBuiltinTool } from '../assistant/builtins'
@@ -22,14 +22,17 @@ import {
 } from '../llm'
 import { toolResultToText } from '../llm/types'
 import { isCloudModel } from '../llm/models'
-import { mcp } from '../mcp/manager'
+import { mcp, type McpToolResult } from '../mcp/manager'
+import { catalogSize, catalogText, searchResultText, searchTools, shouldDefer, TOOL_SEARCH, toolSearchTool } from './deferredTools'
+import { forgetSpilled, spillResult } from './spill'
 import { pluginHost } from '../plugins/host'
 import { settings } from '../settings'
 import { memoryStore } from '../memory/store'
 import { skillStore, skillWorkspace } from '../skills/store'
 import { reviewTask } from './review'
+import { sideModel } from './sideModel'
 import { joinRound } from '../llm/toolRun'
-import { describeAccount, describeDays, describeUsage, usageStore, type AccountModelUsage } from '../usage'
+import { describeAccount, describeDays, describeRequests, describeUsage, usageStore, type AccountModelUsage } from '../usage'
 import { requestJson } from '../server/client'
 import { auth } from '../auth'
 import { editMessage, switchVersion } from './branches'
@@ -43,12 +46,22 @@ import { AGENT_RUN, agentRunTool, runSubagent } from './subagent'
 import * as notify from '../notify'
 import { stopChat as stopChatProcesses } from '../assistant/processes'
 import { COMPACT_SYSTEM, compactionRequest, splitForCompaction, SUMMARY_INTRO, transcriptOf, visibleMessages } from './compact'
-import { contextWindowFor, estimateParts, estimateTokens, usageOf } from './context'
+import { compactThreshold, contextWindowFor, estimateParts, estimateTokens, usageOf } from './context'
 import { appendText, appendThinking, finishTool, recallLimits, replaceText, replyForModel, textOf, toolPart } from './parts'
 import { chatStore, titleFrom } from './store'
 import { EXIT_PLAN, exitPlanTool, runExitPlan } from '../assistant/exitPlan'
 
 const FLUSH_MS = 16
+/** Most of the older conversation one compaction reads (tokens), however large the model's window. */
+const COMPACT_INPUT_TOKENS = 300_000
+/** Requests per chat the usage view shows. */
+const MAX_REQUESTS_KEPT = 20
+
+/** MCP tools behind tool_search (listed by name only), when the list has it. */
+function deferredCount(tools: McpToolInfo[]): number {
+  const search = tools.find((t) => t.name === TOOL_SEARCH)
+  return search ? catalogSize(search) : 0
+}
 
 /** How one turn runs, for messages a plugin sends (a voice assistant, say). */
 export interface TurnOptions {
@@ -145,6 +158,28 @@ export interface ChatToolOptions {
 }
 
 
+/** Each chat's tool_search catalog as it was at its first turn, so the tool list stays the same (a server connected later is still searchable). */
+const catalogs = new Map<string, string>()
+function catalogFor(chatId: string | undefined, tools: McpToolInfo[]): string {
+  const cached = chatId ? catalogs.get(chatId) : undefined
+  if (cached !== undefined) return cached
+  const text = catalogText(tools)
+  if (chatId) catalogs.set(chatId, text)
+  return text
+}
+
+/** The chat's loaded MCP tools (a working copy: the bridge adds to it and saves it). */
+function loadedToolsOf(chatId: string | undefined): string[] {
+  return [...((chatId && chatStore.get(chatId)?.loadedTools) || [])]
+}
+
+function saveLoadedTools(chatId: string | undefined, names: string[]): void {
+  const chat = chatId ? chatStore.get(chatId) : undefined
+  if (!chat) return
+  chat.loadedTools = [...names]
+  chatStore.save(chat, false)
+}
+
 /**
  * The tools a chat turn offers: Llama Run's own (memory, skills, for typed
  * turns the approved shell and web tools and, when it's on, computer use),
@@ -165,14 +200,30 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
   ]
   const ownNames = new Set(own.map((t) => t.name))
   mcp.ensureStarted()
-  const mcpTools = mcp.tools().filter((t) => !isBuiltinTool(t.name) && !ownNames.has(t.name))
+  const mcpTools = mcp.tools().filter((t) => !isBuiltinTool(t.name) && !ownNames.has(t.name) && t.name !== TOOL_SEARCH)
   const pluginTools = pluginHost.modelTools(new Set([...own, ...mcpTools].map((t) => t.name)))
   if (!own.length && !mcpTools.length && !pluginTools.length) return undefined
   const fromPlugins = new Set(pluginTools.map((t) => t.name))
-  const all = [...own, ...mcpTools, ...pluginTools]
+  // Many MCP tools: names only, behind tool_search; what the model loads joins the list for the rest of the chat.
+  const defer = shouldDefer(mcpTools)
+  const mcpByName = new Map(mcpTools.map((t) => [t.name, t]))
+  const loaded = defer ? loadedToolsOf(options.chatId) : []
+  const search = defer ? toolSearchTool(catalogFor(options.chatId, mcpTools)) : undefined
+  const loadedTools = (): McpToolInfo[] => loaded.map((n) => mcpByName.get(n)).filter((t): t is McpToolInfo => !!t)
+  // The fixed tools first and the loaded ones last, so loading more changes only the end of the list.
+  const offered = (): McpToolInfo[] => (search ? [...own, ...pluginTools, search, ...loadedTools()] : [...own, ...mcpTools, ...pluginTools])
+  // Everything a call may reach, loaded or not (scripts call deferred tools by name).
+  const everything = [...own, ...mcpTools, ...pluginTools]
+  const load = (names: string[]): void => {
+    const fresh = names.filter((n) => mcpByName.has(n) && !loaded.includes(n))
+    if (!fresh.length) return
+    loaded.push(...fresh)
+    saveLoadedTools(options.chatId, loaded)
+  }
   // Plan mode is read on every call and every model round: approving a plan turns it off mid-reply.
   const planNow = (): boolean => (options.chatId ? Boolean(chatStore.get(options.chatId)?.plan) : Boolean(options.plan))
-  const current = (): typeof all => allowedTools(all, { plan: planNow() })
+  const current = (): McpToolInfo[] => allowedTools(offered(), { plan: planNow() })
+  const reachable = (): McpToolInfo[] => allowedTools(everything, { plan: planNow() })
   if (!current().length) return undefined
   // Tool-call hooks (the user's hooks.json and plugins') wrap every call, including those from scripts and sub-agents.
   const watched = Boolean(options.chatId) && pluginHost.hasToolHooks()
@@ -185,8 +236,17 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
     const notes = await pluginHost.afterToolCall(name, args, toolResultToText(result), Boolean(result.isError), scope)
     return notes.length ? { ...result, content: [...result.content, { type: 'text', text: `\n[hook] ${notes.join('\n')}` }] } : result
   }
+  const runSearch = (args: Record<string, unknown>): Promise<McpToolResult> => {
+    const query = typeof args.query === 'string' ? args.query : ''
+    const before = new Set(loaded)
+    const found = searchTools(allowedTools(mcpTools, { plan: planNow() }), query, Number(args.max_results) || undefined)
+    load(found.map((t) => t.name))
+    return Promise.resolve({ content: [{ type: 'text', text: searchResultText(found, before, query) }] })
+  }
   const call: ToolBridge['call'] = (name, args) =>
-    !current().some((t) => t.name === name)
+    name === TOOL_SEARCH && search
+      ? runSearch(args)
+      : !reachable().some((t) => t.name === name)
       ? Promise.resolve({ content: [{ type: 'text', text: `${name} is not available in this chat${planNow() ? ' while plan mode is on' : ''}.` }], isError: true })
       : name === EXIT_PLAN && options.chatId
       ? runExitPlan(args, options.chatId, () => chatService.setPlan(options.chatId!, false), options.signal)
@@ -197,7 +257,7 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
         : fromPlugins.has(name)
           ? pluginHost.callModelTool(name, args)
           : name === RUN_CODE
-            ? runCode(args, { tools: current().filter((t) => t.name !== RUN_CODE), call: hooked }, { chatId: options.chatId, project: options.project })
+            ? runCode(args, { tools: reachable().filter((t) => t.name !== RUN_CODE), call: hooked }, { chatId: options.chatId, project: options.project })
             : name === BUNDLE_INSTALL
               ? runBundleInstall(args, options.chatId, { addMcpServer: (s) => mcp.saveServer(s), removeMcpServer: (n) => mcp.remove(n) }, options.signal)
               : options.chatId && appTools.has(options.chatId, name)
@@ -211,38 +271,84 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
                   generate,
                   readOnly: planNow()
                 })
-              : mcp.callTool(name, args)
+              : (load([name]), mcp.callTool(name, args))
+  // Long results go to a file with a preview, where read_file can page through them (not for scripts: they get it all).
+  const spill = everything.some((t) => t.name === 'read_file')
+  const outer: ToolBridge['call'] = async (name, args) => {
+    const result = await hooked(name, args)
+    return spill && name !== 'read_file' && name !== RUN_CODE ? spillResult(result, name, options.chatId) : result
+  }
   return {
     get tools() {
       return current()
     },
     // One desktop, one action at a time; other tools in the same step run together. A script may drive the desktop too.
     sequential: (name) => isComputerTool(name) || name === RUN_CODE,
-    call: hooked
+    call: outer
   }
 }
 
 /**
- * Each chat's memories-and-skills block as it was at its first turn. Kept as is,
- * the prompt starts the same on every turn and the provider's prompt cache keeps
- * working; a memory saved mid-chat shows in its tool result and joins the prompt
- * at the next chat or compaction (which starts the cache over anyway).
+ * Each chat's system prompt as it was at its first turn: memories and skills,
+ * the project's instructions, what plugins added and (when it was on) computer
+ * use. Kept as is, every request of the chat starts the same and the
+ * provider's prompt cache keeps working; a memory saved mid-chat shows in its
+ * tool result and joins the prompt at the next chat or compaction (which
+ * starts the cache over anyway). What changes from turn to turn goes in a note
+ * on the newest message instead (see promptFor).
  */
-const promptSnapshots = new Map<string, string>()
+const promptSnapshots = new Map<string, { base: string; plugins: string; computer: boolean }>()
+
+function snapshotFor(chatId: string | undefined, shell: boolean, computerOn: boolean): { base: string; plugins: string; computer: boolean } {
+  const cached = chatId ? promptSnapshots.get(chatId) : undefined
+  if (cached) return cached
+  const project = chatId ? chatStore.get(chatId)?.project : undefined
+  const base = [builtinInstructions({ shell }), projectInstructions(validProject(project))].filter(Boolean).join('\n\n')
+  // A chat's turns mostly agree on computer use (it's a setting); the snapshot follows the setting, not whoever asked first.
+  const snapshot = { base, plugins: pluginHost.contextText(), computer: chatId ? Boolean(settings.get('computerUse')) || computerOn : computerOn }
+  if (chatId) promptSnapshots.set(chatId, snapshot)
+  return snapshot
+}
+
+/** A turn's instructions split for caching: `system` stays the same all chat, `note` is this turn's own (added to the newest message). */
+export interface TurnPrompt {
+  system?: string
+  note?: string
+}
+
+export function promptFor(turn?: string, shell = false, computerOn = false, install = false, chatId?: string): TurnPrompt {
+  const snap = snapshotFor(chatId, shell, computerOn)
+  const system = [snap.base, snap.plugins, snap.computer ? computerInstructions() : ''].filter(Boolean).join('\n\n')
+  const plugins = pluginHost.contextText()
+  const note = [
+    plugins !== snap.plugins && plugins ? `What plugins add now (in place of what the instructions say they added):\n${plugins}` : '',
+    computerOn && !snap.computer ? computerInstructions() : '',
+    install ? installNote() : '',
+    turn?.trim()
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+  return { ...(system ? { system } : {}), ...(note ? { note } : {}) }
+}
 
 /**
- * Instructions for a turn, most stable first so a cached prefix lasts: memories
- * and skills, what plugins added, computer use, an install note, then the turn's own.
+ * Instructions for a turn as one text, most stable first: memories and skills,
+ * what plugins added, computer use, an install note, then the turn's own.
+ * (Requests send the turn's own part as a note on the newest message; see promptFor.)
  */
 export function systemFor(turn?: string, shell = false, computerOn = false, install = false, chatId?: string): string | undefined {
-  let base = chatId ? promptSnapshots.get(chatId) : undefined
-  if (base === undefined) {
-    const project = chatId ? chatStore.get(chatId)?.project : undefined
-    base = [builtinInstructions({ shell }), projectInstructions(validProject(project))].filter(Boolean).join('\n\n')
-    if (chatId) promptSnapshots.set(chatId, base)
-  }
-  const parts = [base, pluginHost.contextText(), computerOn ? computerInstructions() : '', install ? installNote() : '', turn?.trim()].filter(Boolean)
-  return parts.length ? parts.join('\n\n') : undefined
+  const { system, note } = promptFor(turn, shell, computerOn, install, chatId)
+  const text = [system, note].filter(Boolean).join('\n\n')
+  return text || undefined
+}
+
+/** The newest user message with this turn's note after it; earlier messages (the cached part) stay as they were. */
+export function withTurnNote(history: HistoryMessage[], note: string | undefined): HistoryMessage[] {
+  const last = history.length - 1
+  if (!note || last < 0 || history[last].role !== 'user') return history
+  const out = history.slice()
+  out[last] = { ...history[last], content: `${history[last].content}\n\n<turn-instructions>\n${note}\n</turn-instructions>` }
+  return out
 }
 
 /** Takes a fresh memories-and-skills block on the chat's next turn. */
@@ -331,6 +437,14 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
   private queued = new Map<string, QueuedMessage[]>()
   /** Replies stopped at the tool-round cap, per chat: the message and where it stopped. */
   private paused = new Map<string, { messageId: string; pause: ToolPause; turn?: TurnOptions }>()
+  /** Each chat's latest requests with their breakdown, for the usage view (this session only). */
+  private requests = new Map<string, RequestUsage[]>()
+
+  private recordRequest(chatId: string, request: RequestUsage): void {
+    const list = this.requests.get(chatId) ?? []
+    list.push(request)
+    this.requests.set(chatId, list.slice(-MAX_REQUESTS_KEPT))
+  }
 
   constructor() {
     super()
@@ -406,6 +520,12 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     forgetChanges(id)
     stopChatProcesses(id)
     usageStore.forgetChat(id)
+    catalogs.delete(id)
+    try {
+      forgetSpilled(id)
+    } catch {
+      // Nothing saved for it.
+    }
   }
 
   cancel(id: string): void {
@@ -518,7 +638,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
             .then((r) => describeAccount(r.byModel ?? []))
             .catch(() => '')
         : ''
-      const report = [describeUsage(chat ? usageStore.forChat(chat.id) : undefined), describeDays(usageStore.days(30)), account].filter(Boolean).join('\n\n')
+      const report = [describeUsage(chat ? usageStore.forChat(chat.id) : undefined), describeRequests(chat ? this.requests.get(chat.id) : undefined), describeDays(usageStore.days(30)), account].filter(Boolean).join('\n\n')
       return this.post(chatId, report, 'Llama Run').chatId
     }
     const learn = !attachments?.length ? /^\/learn(?:\s+([\s\S]*))?$/i.exec(text.trim()) : null
@@ -677,10 +797,17 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     const info = await contextFor(id)
     // Measured with the tools a typed turn sends, so the ring matches what the next message costs.
     const computerOn = settings.get('computerUse') ? { screenshots: false } : undefined
-    const tools = chatTools({ shell: true, computer: computerOn })?.tools ?? []
+    const tools = chatTools({ shell: true, computer: computerOn, chatId: chat?.id })?.tools ?? []
     const parts = estimateParts(historyFor(chat?.messages ?? [], chat?.compaction), systemFor(undefined, true, Boolean(computerOn), false, chat?.id), tools)
+    const deferred = deferredCount(tools)
+    if (deferred) parts.deferredTools = deferred
     const spent = chat ? usageStore.forChat(chat.id) : undefined
-    return { ...usageOf(info, parts.conversation + parts.instructions + parts.tools, parts), ...(spent ? { spent } : {}) }
+    const requests = chat ? this.requests.get(chat.id) : undefined
+    return {
+      ...usageOf(info, parts.conversation + parts.instructions + parts.tools + (parts.attachments ?? 0), parts),
+      ...(spent ? { spent } : {}),
+      ...(requests?.length ? { requests: [...requests] } : {})
+    }
   }
 
   /** Summarises the chat's older messages now (the /compact command and the menu item). */
@@ -707,10 +834,12 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     const tokensBefore = estimateTokens(historyFor(chat.messages, chat.compaction), system)
     this.emit('event', { type: 'status', chatId: chat.id, status: 'compacting' })
     try {
-      const transcript = transcriptOf(split.older, chat.compaction?.summary, Math.floor(info.tokens * 4 * 0.6))
-      const summary = (
-        await generate(compactionRequest(transcript, instructions), { model, system: COMPACT_SYSTEM, signal, contextTokens: info.tokens })
-      ).trim()
+      const transcript = transcriptOf(split.older, chat.compaction?.summary, Math.floor(Math.min(info.tokens, COMPACT_INPUT_TOKENS) * 4 * 0.6))
+      const request = compactionRequest(transcript, instructions)
+      // A small fast model writes the summary when there is one; the chat's own model if it fails.
+      const small = await sideModel(model, Math.ceil(request.length / 4) + 8000)
+      const summarise = (m: string): Promise<string> => generate(request, { model: m, system: COMPACT_SYSTEM, signal, contextTokens: info.tokens, source: 'compaction' })
+      const summary = (small === model ? await summarise(model) : await summarise(small).catch(() => (signal.aborted ? '' : summarise(model)))).trim()
       if (signal.aborted) return
       if (!summary) throw new Error('The model returned an empty summary')
       const through = chat.messages[chat.messages.indexOf(split.kept[0]) - 1]
@@ -740,9 +869,9 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     const used = estimateTokens(
       historyFor(chat.messages, chat.compaction),
       systemFor(undefined, shell, Boolean(computerOn), false, chat.id),
-      chatTools({ shell, computer: computerOn })?.tools
+      chatTools({ shell, computer: computerOn, chatId: chat.id })?.tools
     )
-    if (used < (info.tokens * info.compactAtPercent) / 100) return
+    if (used < compactThreshold(info)) return
     try {
       await this.compactNow(chat, model, undefined, false, signal)
     } catch (err) {
@@ -1060,14 +1189,20 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
 
       // The chat's choice, else the model's default from Model settings, else low for computer-use steps.
       const turnThinking = resolveThinking(info, { chat: chat.thinking, modelDefault: settings.get('modelContext')?.[model]?.thinking, computerOn: Boolean(computerOn) })
-      const text = await generate(historyFor(chat.messages.slice(0, -1), chat.compaction), {
+      const prompt = promptFor([turn?.system, hookContext, appContext.text(chat.id)].filter(Boolean).join('\n\n') || undefined, shell, Boolean(computerOn), install, chat.id)
+      const history = withTurnNote(historyFor(chat.messages.slice(0, -1), chat.compaction), prompt.note)
+      const bridge =
+        turn?.tools === false
+          ? undefined
+          : chatTools({ shell, chatId: chat.id, messageId: assistant.id, computer: computerOn, routine: turn?.routine, model, thinking: turnThinking, signal: controller.signal, plan: chat.plan, project: validProject(chat.project) })
+      // For the per-request breakdown: what this turn started with.
+      const startParts = estimateParts(history, prompt.system)
+      const text = await generate(history, {
         model,
         signal: controller.signal,
-        tools:
-          turn?.tools === false
-            ? undefined
-            : chatTools({ shell, chatId: chat.id, messageId: assistant.id, computer: computerOn, routine: turn?.routine, model, thinking: turnThinking, signal: controller.signal, plan: chat.plan, project: validProject(chat.project) }),
-        system: systemFor([turn?.system, hookContext, appContext.text(chat.id)].filter(Boolean).join('\n\n') || undefined, shell, Boolean(computerOn), install, chat.id),
+        cacheKey: chat.ephemeral ? undefined : chat.id,
+        tools: bridge,
+        system: prompt.system,
         maxToolRounds: maxRounds,
         vision: Boolean(info?.capabilities?.includes('vision')),
         thinking: turnThinking,
@@ -1092,6 +1227,23 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
           usage.inputTokens += u.inputTokens
           usage.outputTokens += u.outputTokens
           usageStore.record(chat.ephemeral ? undefined : chat.id, model, u)
+          // Tools and instructions as sent in this request; the conversation is what the provider counted beyond them.
+          const tools = bridge?.tools ?? []
+          const sent = estimateParts([], prompt.system, tools)
+          const fixed = sent.instructions + sent.tools + (startParts.attachments ?? 0)
+          this.recordRequest(chat.id, {
+            at: Date.now(),
+            model,
+            inputTokens: u.inputTokens,
+            cachedInputTokens: u.cachedInputTokens ?? 0,
+            outputTokens: u.outputTokens,
+            parts: {
+              ...sent,
+              conversation: Math.max(0, u.inputTokens - fixed) || startParts.conversation,
+              ...(startParts.attachments ? { attachments: startParts.attachments } : {}),
+              ...(deferredCount(tools) ? { deferredTools: deferredCount(tools) } : {})
+            }
+          })
         },
         onThinking: (t) => {
           // Sent in the order it happened: text waiting to go out goes first.

@@ -94,6 +94,11 @@ export interface GenerateOptions {
   system?: string
   /** Carries on from a pause: runs the tool calls it was holding, then continues. `input` is ignored. */
   resume?: ToolPause
+  /**
+   * Cloud models: the same for every request of one chat (its id), so the
+   * provider can route them to the same prompt cache. Not sent when absent.
+   */
+  cacheKey?: string
   /** Most characters of history to send (defaults to MAX_HISTORY_CHARS). */
   historyChars?: number
   /** Ollama: context window for this request (`num_ctx`), from the model's own size or the user's override. */

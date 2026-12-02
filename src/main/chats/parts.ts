@@ -12,8 +12,12 @@ import { toolResultToText } from '../llm/toolPayload'
 const MAX_STORED_RESULT = 12_000
 /** Longest single argument value kept (typed text, code). */
 const MAX_STORED_ARG = 1000
-/** How much of an older reply's tool results later turns see. */
-const MAX_RECALLED_RESULT = 2000
+/**
+ * How much of an older reply's tool results later turns see: a line, like the
+ * stubs a long reply leaves (see clearOldResults). Every later request sent the
+ * old results again; the model can run a tool again when it needs the data.
+ */
+const MAX_RECALLED_RESULT = 200
 /** The newest replies with tool calls, whose results later turns see in full (as stored). */
 const RECALL_FULL = 2
 

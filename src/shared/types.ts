@@ -103,6 +103,21 @@ export interface ContextBreakdown {
   /** Every tool definition sent with each request (built-in, MCP and plugin tools). */
   tools: number
   toolCount: number
+  /** Attached documents and images in the history (counted apart from the conversation). */
+  attachments?: number
+  /** MCP tools listed by name only behind tool_search, not sent in full. */
+  deferredTools?: number
+}
+
+/** One request as the provider counted it, next to the estimate of its parts. */
+export interface RequestUsage {
+  at: number
+  model: string
+  inputTokens: number
+  cachedInputTokens: number
+  outputTokens: number
+  /** The estimate of what the request carried, taken when the reply started. */
+  parts?: ContextBreakdown
 }
 
 export interface ContextUsage extends ModelContextInfo {
@@ -110,8 +125,12 @@ export interface ContextUsage extends ModelContextInfo {
   used: number
   percent: number
   breakdown?: ContextBreakdown
+  /** The request size that triggers auto-compaction (the smaller of its share of the window and a fixed cap). */
+  compactAtTokens?: number
   /** What the chat has used so far, as providers counted it. */
   spent?: TokenUsage
+  /** The chat's latest requests, newest last (this session only). */
+  requests?: RequestUsage[]
 }
 
 /** Tokens counted by the provider, summed over requests. */
@@ -399,6 +418,8 @@ export interface Chat {
   project?: string
   /** Synced to the account even though only local models answered (the user chose to). Chats a cloud model answered always sync. */
   synced?: boolean
+  /** MCP tools the model loaded with tool_search, in load order; sent with every later request of this chat. */
+  loadedTools?: string[]
 }
 
 /** Chosen in the chat box before a chat exists; goes with its first message. */

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import type { TokenUsage, UsageDay } from '@shared/types'
+import type { RequestUsage, TokenUsage, UsageDay } from '@shared/types'
 import { readJson, writeJson } from './jsonFile'
 import { userDataPath } from './paths'
 
@@ -106,6 +106,20 @@ export function describeUsage(u: TokenUsage | undefined, title = 'This chat'): s
   const cached = u.cachedInputTokens ? ` (${formatCount(u.cachedInputTokens)} read from the cache)` : ''
   const reasoning = u.reasoningTokens ? `, ${formatCount(u.reasoningTokens)} of them thinking` : ''
   return `${title}: ${formatCount(u.inputTokens)} tokens in${cached}, ${formatCount(u.outputTokens)} out${reasoning}, over ${u.requests} request${u.requests === 1 ? '' : 's'}.`
+}
+
+/** The chat's latest requests, each split into what it carried, for /usage. */
+export function describeRequests(requests: RequestUsage[] | undefined, show = 5): string {
+  if (!requests?.length) return ''
+  const rows = requests.slice(-show).map((r) => {
+    const cached = r.cachedInputTokens ? ` (${formatCount(r.cachedInputTokens)} cached)` : ''
+    const p = r.parts
+    const parts = p
+      ? `: tools ${formatCount(p.tools)} (${p.toolCount}${p.deferredTools ? ` + ${p.deferredTools} by name` : ''}), instructions ${formatCount(p.instructions)}, conversation ${formatCount(p.conversation)}${p.attachments ? `, attachments ${formatCount(p.attachments)}` : ''}`
+      : ''
+    return `- ${formatCount(r.inputTokens)} in${cached}, ${formatCount(r.outputTokens)} out${parts}`
+  })
+  return `Latest requests in this chat (estimated split):\n${rows.join('\n')}`
 }
 
 /** The account's totals per model across all its devices (GET /api/v1/usage), for /usage. */

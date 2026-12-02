@@ -1,6 +1,7 @@
 import { Ollama, type Message, type Tool } from 'ollama'
 import type { ModelCapability, ModelInfo } from '@shared/types'
 import { OLLAMA_HOST } from '@shared/constants'
+import { CLEAR_RESULTS_AT, KEEP_RESULTS, resultStub } from './conversation'
 import { SupersededResults, toolResultImages, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
 import {
@@ -141,6 +142,7 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
   const bridge = opts.tools
   const maxRounds = opts.maxToolRounds ?? MAX_TOOL_ROUNDS
   const superseded = new SupersededResults()
+  const results: { message: Message; name: string; cleared?: boolean }[] = []
   const runTools = async (calls: ToolCall[]): Promise<void> => {
     if (!bridge) return
     const outcomes = await runToolCalls(
@@ -160,6 +162,16 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
         delete message.images
       })
       messages.push(message)
+      results.push({ message, name: call.name })
+    }
+    // Older results become stubs in one batch once they pile up (see clearOldResults).
+    const older = results.slice(0, Math.max(0, results.length - KEEP_RESULTS)).filter((r) => !r.cleared)
+    if (older.reduce((n, r) => n + r.message.content.length, 0) >= CLEAR_RESULTS_AT) {
+      for (const r of older) {
+        r.message.content = resultStub(r.name, r.message.content)
+        delete r.message.images
+        r.cleared = true
+      }
     }
   }
 

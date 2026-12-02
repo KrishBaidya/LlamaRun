@@ -10,7 +10,7 @@ import type { HistoryImage } from './types'
 export type Turn =
   | { role: 'user'; content: string; images?: HistoryImage[] }
   | { role: 'assistant'; content: string; toolCalls?: TurnToolCall[] }
-  | { role: 'tool'; toolCallId: string; toolName: string; content: string; isError?: boolean; images?: HistoryImage[] }
+  | { role: 'tool'; toolCallId: string; toolName: string; content: string; isError?: boolean; images?: HistoryImage[]; cleared?: boolean }
 
 export interface TurnToolCall {
   id: string
@@ -55,6 +55,38 @@ export function keepNewestImages(turns: Turn[], max = MAX_TURN_IMAGES): void {
     if (kept >= max) delete turn.images
     else kept += turn.images.length
   }
+}
+
+/** The newest tool results a reply keeps in full; older ones become a one-line stub once enough piles up. */
+export const KEEP_RESULTS = 3
+/** Characters of older results that may pile up before they are cleared, all at once. */
+export const CLEAR_RESULTS_AT = 24_000
+const STUB_CHARS = 160
+
+/** An older tool result as one line: its tool, its start, and that the model can run it again. */
+export function resultStub(toolName: string, content: string): string {
+  const start = content.replace(/\s+/g, ' ').trim().slice(0, STUB_CHARS)
+  return `[${toolName} result cleared to save space (${content.length} characters). It began: ${start}${content.length > STUB_CHARS ? '…' : ''} Call the tool again if you need it.]`
+}
+
+/**
+ * Context garbage collection for long tool loops: every round sends all the
+ * earlier results again, so once the results older than the newest
+ * KEEP_RESULTS add up to CLEAR_RESULTS_AT characters, they all become stubs in
+ * one go. Clearing in batches, not one result per round, changes the request's
+ * start rarely, so the provider's prompt cache still covers most rounds.
+ */
+export function clearOldResults(turns: Turn[], keep = KEEP_RESULTS, at = CLEAR_RESULTS_AT): number {
+  const results = turns.filter((t): t is Extract<Turn, { role: 'tool' }> => t.role === 'tool')
+  const older = results.slice(0, Math.max(0, results.length - keep)).filter((t) => !t.cleared)
+  const size = older.reduce((n, t) => n + t.content.length, 0)
+  if (size < at) return 0
+  for (const t of older) {
+    t.content = resultStub(t.toolName, t.content)
+    t.cleared = true
+    delete t.images
+  }
+  return older.length
 }
 
 // The model's own earlier tool calls go back exactly as it made them. Cutting
