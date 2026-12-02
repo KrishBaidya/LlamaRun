@@ -36,6 +36,7 @@ vi.mock('../src/main/plugins/host', () => ({
       host.calls++
       return host.works ? { content: [{ type: 'text', text: '{"issues": []}' }], isError: false } : { content: [{ type: 'text', text: 'failed' }], isError: true }
     }),
+    manifestOf: () => null,
     log: vi.fn()
   }
 }))

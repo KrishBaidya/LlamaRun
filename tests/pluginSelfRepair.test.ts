@@ -10,7 +10,7 @@ import type { ChatMessage, PluginInfo } from '../src/shared/types'
  * repairer reads, failure signatures, and a whole repair of a planted bug with no prompt.
  */
 
-const host = vi.hoisted(() => ({ plugins: [] as Partial<PluginInfo>[], swaps: 0 }))
+const host = vi.hoisted(() => ({ plugins: [] as Partial<PluginInfo>[], swaps: 0, manifests: {} as Record<string, any>, settings: {} as Record<string, Record<string, unknown>> }))
 vi.mock('../src/main/plugins/host', () => ({
   pluginHost: {
     get list() {
@@ -25,6 +25,10 @@ vi.mock('../src/main/plugins/host', () => ({
       return { ...p }
     }),
     callModelTool: vi.fn(async () => ({ content: [{ type: 'text', text: '{"title": "Notepad"}' }], isError: false })),
+    manifestOf: (id: string) => host.manifests[id] ?? null,
+    tunableValue: (id: string, key: string) => host.settings[id]?.[key] ?? host.manifests[id]?.tunables[key]?.default,
+    saveSettings: vi.fn(async (id: string, values: Record<string, unknown>) => void (host.settings[id] = { ...(host.settings[id] ?? {}), ...values })),
+    unsetSettings: vi.fn(async (id: string, keys: string[]) => { for (const k of keys) delete host.settings[id]?.[k] }),
     log: vi.fn()
   }
 }))
@@ -379,3 +383,75 @@ describe('the baseline from code', () => {
 })
 
 mkdirSync(scratch, { recursive: true })
+
+describe('declared settings (SDK 1.8 tunables)', () => {
+  const lsp = {
+    version: '1.1.0',
+    module: 'lsp_diagnostics',
+    tunables: {
+      wait_seconds: { type: 'number', default: 8, min: 2, max: 30, step: 4, label: 'Seconds to wait for the language server', autonomous: true, raiseOn: ['LspTimeout', 'LspEmptyResult'] }
+    }
+  }
+  const timeout = (at: number) => ({ at, kind: 'error' as const, part: 'report', message: 'LspTimeout', signature: { type: 'LspTimeout', frames: [], message: '' } })
+
+  it('are typed and bounded in plugin.json, and autonomous ones say what moves them', async () => {
+    const { validateManifest, clampTunable } = await import('../src/main/plugins/manifest')
+    const base = { name: 'L', description: 'd', version: '1.1.0', author: 'Llama Run', sdk_version: '1.8', entry: { module: 'l', class: 'L' }, permissions: [] }
+    const m = validateManifest({ ...base, tunables: { wait_seconds: { type: 'number', default: 8, min: 2, max: 30, step: 4, label: 'Wait', autonomous: true, raise_on: ['LspTimeout'] } } })
+    expect(m.tunables.wait_seconds).toMatchObject({ autonomous: true, raiseOn: ['LspTimeout'] })
+    expect(() => validateManifest({ ...base, tunables: { x: { type: 'number', default: 8, min: 2, max: 30, label: 'X', autonomous: true } } })).toThrow(/autonomous tunables need/)
+    expect(() => validateManifest({ ...base, tunables: { x: { type: 'integer', default: 99, min: 1, max: 10, label: 'X' } } })).toThrow(/within its bounds/)
+    expect(clampTunable(m.tunables.wait_seconds, 99)).toBe(30)
+    expect(clampTunable(m.tunables.wait_seconds, 'x')).toBeNull()
+  })
+
+  it('show in the settings form and stay within bounds when saved', async () => {
+    const { pluginSettings } = await import('../src/main/plugins/ui/settingsForms')
+    const t = lsp.tunables as never
+    expect(pluginSettings.view('form_plugin', 'form_module', t).schema).toEqual([expect.objectContaining({ type: 'Slider', props: expect.objectContaining({ name: 'wait_seconds', min: 2, max: 30 }) })])
+    expect(pluginSettings.save('form_plugin', 'form_module', { wait_seconds: 500, other: 1 }, t)).toEqual({ wait_seconds: 30 })
+    expect(pluginSettings.effective('form_module', t)).toEqual({ wait_seconds: 30 })
+  })
+
+  it('an autonomous one moves up a step when its failures repeat, in a bundled plugin too, with Undo', async () => {
+    host.plugins = [{ id: 'lsp_bundled', name: 'LSP Diagnostics', author: 'Llama Run', folder: 'x', version: '1.1.0', linked: false, permissions: [], granted: [], state: 'running', sdkVersion: '1.8' }]
+    host.manifests.lsp_bundled = lsp
+    const posted: NonNullable<ChatMessage['repair']>[] = []
+    repair.registerRepairChat({ get: () => null, runningChatId: () => null, postRepair: (_c, r) => void posted.push(r), markRepairUndone: () => undefined })
+    const now = Date.now()
+    for (const at of [now - 3000, now - 2000]) recordHealth('lsp_bundled', '1.1.0', 'error', 'LspTimeout', at, { part: 'report', signature: timeout(at).signature })
+    expect(await repair.moveTunable('lsp_bundled', '1.1.0', timeout(now - 2000), now)).toBe(true)
+    expect(host.settings.lsp_bundled?.wait_seconds).toBeUndefined() // two isn't enough
+    recordHealth('lsp_bundled', '1.1.0', 'error', 'LspTimeout', now - 1000, { part: 'report', signature: timeout(now - 1000).signature })
+    expect(await repair.moveTunable('lsp_bundled', '1.1.0', timeout(now - 1000), now)).toBe(true)
+    expect(host.settings.lsp_bundled.wait_seconds).toBe(12)
+    expect(posted).toEqual([expect.objectContaining({ verb: 'changed', what: 'seconds to wait for the language server: 8 → 12' })])
+    const state = repair.repairState(host.plugins[0] as PluginInfo)
+    expect(state.eligible).toBe(true)
+    expect(state.changes[0]).toMatchObject({ setting: { key: 'wait_seconds', from: 8, to: 12 }, by: 'auto' })
+    // The same failures don't move it again.
+    expect(await repair.moveTunable('lsp_bundled', '1.1.0', timeout(now), now)).toBe(true)
+    expect(host.settings.lsp_bundled.wait_seconds).toBe(12)
+    await repair.undoChange('lsp_bundled', '1.1.0')
+    expect(host.settings.lsp_bundled.wait_seconds).toBe(8)
+  })
+
+  it('carry over an update: a value now built in, a changed default that wins, and one the user asked for in their words', async () => {
+    const { pluginDataDir } = await import('../src/main/paths')
+    const { recordAsk } = await import('../src/main/plugins/ledger')
+    const { writeFileSync: write, mkdirSync: mkdir } = await import('node:fs')
+    host.plugins = [{ id: 'insights', name: 'Usage Insights', author: 'Llama Run', folder: 'x', version: '1.1.0', linked: false, permissions: [], granted: [], state: 'running', sdkVersion: '1.8' }]
+    const t = (d: number) => ({ type: 'integer', default: d, min: 1, max: 365, step: 1, label: 'Days to show', autonomous: false, raiseOn: [] })
+    const w = (d: number) => ({ type: 'number', default: d, min: 2, max: 30, step: 4, label: 'Seconds to wait', autonomous: true, raiseOn: ['LspTimeout'] })
+    const before = { version: '1.0.0', module: 'insights_mod', tunables: { days: t(30), wait: w(8), keep: w(8) } } as never
+    const after = { version: '1.1.0', module: 'insights_mod', tunables: { days: t(7), wait: w(10), keep: w(10) } } as never
+    mkdir(join(pluginDataDir(), 'insights_mod'), { recursive: true })
+    write(join(pluginDataDir(), 'insights_mod', 'settings.json'), JSON.stringify({ days: 7, wait: 12, keep: 20 }))
+    recordAsk('insights', 'please keep the language server wait at 20 seconds, keep it like that')
+    await repair.carryOver('insights', before, after)
+    const notes = repair.repairState(host.plugins[0] as PluginInfo).changes.map((c) => c.what)
+    expect(notes).toEqual(expect.arrayContaining(['Days to show 7 is built in since 1.1.0', 'Seconds to wait 12 not carried over: 1.1.0 uses 10', 'kept seconds to wait at 20, as you asked']))
+    const { unsetSettings } = (await import('../src/main/plugins/host')).pluginHost as unknown as { unsetSettings: ReturnType<typeof vi.fn> }
+    expect(unsetSettings).toHaveBeenLastCalledWith('insights', ['days', 'wait'])
+  })
+})

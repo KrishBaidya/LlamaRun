@@ -7,7 +7,7 @@ import { pluginHost } from './host'
 import { installRequirements } from './install'
 import { readManifest } from './manifest'
 import { isNewer } from '@shared/semver'
-import { backupVersion, isEvolved } from './versions'
+import { backupVersion } from './versions'
 
 /**
  * Plugins shipped inside the installer (resources/plugins, staged by
@@ -58,13 +58,12 @@ async function setUpAll(): Promise<void> {
   )
 }
 
-/** Installed, older than the copy this app ships, and not changed here by the model. */
+/** Installed and older than the copy this app ships (Llama Run's changes to it are carried over after). */
 function needsRefresh(id: string, source: string): boolean {
   const installed = join(pluginsDir(), id)
   if (!existsSync(installed)) return false
   try {
-    const current = readManifest(installed).version
-    return isNewer(readManifest(source).version, current) && !isEvolved(id, current)
+    return isNewer(readManifest(source).version, readManifest(installed).version)
   } catch {
     return false
   }
@@ -78,6 +77,7 @@ async function refresh(id: string, source: string): Promise<void> {
   try {
     await installRequirements(staging)
     const version = readManifest(staging).version
+    const before = readManifest(join(pluginsDir(), id))
     await pluginHost.swap(id, () => {
       const installed = join(pluginsDir(), id)
       backupVersion(id, installed)
@@ -86,6 +86,7 @@ async function refresh(id: string, source: string): Promise<void> {
       if (AUTO_GRANT.has(id)) settings.set({ pluginGrants: { ...settings.get('pluginGrants'), [id]: readManifest(installed).permissions } })
     })
     pluginHost.log('info', `Updated bundled plugin ${id} to ${version}`)
+    await (await import('./selfRepair')).carryOver(id, before, readManifest(join(pluginsDir(), id)))
   } catch (err) {
     pluginHost.log('error', `Could not update bundled plugin ${id}; will retry next launch: ${(err as Error).message}`)
   } finally {

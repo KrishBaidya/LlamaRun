@@ -418,7 +418,10 @@ export interface MarketplaceVersion {
   permissions: string[]
   /** What it adds: commands, tools, MCP servers, skills, surfaces. */
   contributes: Record<string, string[]>
+  /** Ed25519 signature by the publisher of the signed statement (id, version, minVersion, sha256). */
   signature?: string
+  /** The lowest version that may be installed after this one (signed; protects against rollbacks). */
+  minVersion?: string
   releasedAt?: string
   notes?: string
 }
@@ -965,8 +968,12 @@ export interface PluginChange {
   what: string
   /** Made on its own (a repair), or because you asked in chat. */
   by: 'auto' | 'chat' | 'you'
-  /** Undone, put back because the same failure came back, or because it reached somewhere new. */
-  undone?: 'you' | 'recurred' | 'reach'
+  /** Undone, put back because the same failure came back or it reached somewhere new, or not carried over by an update. */
+  undone?: 'you' | 'recurred' | 'reach' | 'update'
+  /** A declared setting Llama Run moved (no new version): Undo sets it back. */
+  setting?: { key: string; from: number | boolean; to: number | boolean }
+  /** Only a note ("Built in since 1.1"): nothing to undo. */
+  note?: boolean
 }
 
 /** A newer release of a library a plugin uses that would fix a failure, but is too new to install by itself. */
@@ -1024,6 +1031,8 @@ export interface PluginInspection {
   hasRequirements: boolean
   /** What it adds (SDK 1.7 "contributes"): commands, tools, MCP servers, skills, panels. */
   contributes?: Record<string, string[]>
+  /** From the marketplace: signed by its publisher. */
+  signed?: boolean
 }
 
 /** One node of a plugin UI tree (see llamarun.ui). Callback props are `{ $cb: id }`. */

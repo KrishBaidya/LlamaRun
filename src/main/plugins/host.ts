@@ -736,19 +736,37 @@ class PluginHost extends EventEmitter<{
   settingsView(id: string) {
     const record = this.records.get(id)
     if (!record?.manifest) throw new Error(`Unknown plugin: ${id}`)
-    return pluginSettings.view(id, record.manifest.module)
+    return pluginSettings.view(id, record.manifest.module, record.manifest.tunables)
   }
 
   async saveSettings(id: string, values: Record<string, unknown>) {
     const record = this.records.get(id)
     if (!record?.manifest) throw new Error(`Unknown plugin: ${id}`)
-    const changed = pluginSettings.save(id, record.manifest.module, values)
+    const changed = pluginSettings.save(id, record.manifest.module, values, record.manifest.tunables)
     if (Object.keys(changed).length && record.process?.running) {
       await record.process.request('settings.changed', { values: changed }, 30_000).catch((err) => {
         this.log('warning', `settings.changed: ${(err as Error).message}`, record.manifest!.name)
       })
     }
-    return pluginSettings.view(id, record.manifest.module)
+    return pluginSettings.view(id, record.manifest.module, record.manifest.tunables)
+  }
+
+  /** Drops saved values so those declared settings follow their (new) defaults; tells the running plugin. */
+  async unsetSettings(id: string, keys: string[]): Promise<void> {
+    const record = this.records.get(id)
+    if (!record?.manifest || !keys.length) return
+    pluginSettings.unset(id, record.manifest.module, keys)
+    const values = pluginSettings.effective(record.manifest.module, record.manifest.tunables)
+    const changed = Object.fromEntries(keys.filter((k) => k in values).map((k) => [k, values[k]]))
+    if (Object.keys(changed).length && record.process?.running)
+      await record.process.request('settings.changed', { values: changed }, 30_000).catch(() => undefined)
+  }
+
+  /** A declared setting's current value (its default when it was never changed). */
+  tunableValue(id: string, key: string): number | boolean | undefined {
+    const record = this.records.get(id)
+    if (!record?.manifest?.tunables[key]) return undefined
+    return pluginSettings.effective(record.manifest.module, record.manifest.tunables)[key] as number | boolean
   }
 
   /** Lets plugins subscribed to app.<topic> know something happened in the app. */
@@ -1286,6 +1304,8 @@ class PluginHost extends EventEmitter<{
         this.emitChanged()
         return values
       },
+      // SDK 1.8: declared settings' values at load.
+      'settings.values': () => pluginSettings.effective(manifest.module, manifest.tunables),
       'settings.set': (p) => {
         pluginSettings.setFromPlugin(record.id, manifest.module, (p.values as Record<string, unknown>) ?? {})
         return null
@@ -1432,7 +1452,7 @@ class PluginHost extends EventEmitter<{
       subscriptions: r.process?.info?.subscriptions ?? r.load?.subscriptions ?? [],
       hooks: r.load?.hooks ?? [],
       panels: Object.keys(m?.panels ?? {}),
-      hasSettings: pluginSettings.has(r.id),
+      hasSettings: pluginSettings.has(r.id, r.manifest?.tunables),
       linked: r.linked,
       blocked: [...r.blocked],
       ...(m && recentFailures(r.id, m.version) ? { failures: recentFailures(r.id, m.version) } : {}),

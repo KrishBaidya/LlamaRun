@@ -190,6 +190,8 @@ export interface EvolveArgs {
   rerun?: { tool: string; args: Record<string, unknown> }
   /** you: what the user's OK lets the new version reach (from the Fix list or the one prompt). */
   allow?: ReachEntry[]
+  /** How the chat line says it: "fixed" (a failure) or "changed" (an improvement). */
+  verb?: 'fixed' | 'changed'
 }
 
 interface Change {
@@ -353,8 +355,17 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
     const { recordChange, startProbation } = await import('./selfRepair')
     const what = args.goal.trim()
     recordChange(p.id, { at: Date.now(), version, previous, what, by: mode })
+    // The ledger: the user's own words for a change they asked for in chat, and how much the plugin has been patched.
+    const { recordAsk, recordPatch } = await import('./ledger')
+    if (mode === 'chat' && chatId) {
+      const lastTyped = [...(repairChat()?.get(chatId)?.messages ?? [])].reverse().find((m) => m.role === 'user' && !m.via && !m.hook && !m.skill && !m.attachments?.length)
+      if (lastTyped) recordAsk(p.id, lastTyped.content, chatId)
+    }
+    const changedLines = changes.reduce((n, c) => n + (c.before === null || c.after === null ? (c.before ?? c.after ?? '').split('\n').length : unifiedDiff(c.before, c.after).split('\n').filter((l) => /^[+-]/.test(l)).length), 0)
+    const totalLines = changes.reduce((n, c) => n + (c.before ?? '').split('\n').length, 0)
+    recordPatch(p.id, changedLines, totalLines)
     if (args.signatureKeys?.length) startProbation(p.id, version, previous, args.signatureKeys)
-    if (onItsOwn) repairChat()?.postRepair(mode === 'chat' ? (chatId ?? null) : null, { pluginId: p.id, plugin: p.name, version, previous, what, verb: mode === 'auto' ? 'fixed' : 'changed' })
+    if (onItsOwn) repairChat()?.postRepair(mode === 'chat' ? (chatId ?? null) : null, { pluginId: p.id, plugin: p.name, version, previous, what, verb: args.verb ?? (mode === 'auto' ? 'fixed' : 'changed') })
     return [
       `Applied: ${p.name} is now ${version} (${info!.state}).`,
       added.length ? `It asks for ${added.join(', ')}, which stays off until the user turns it on in Settings > Plugins > ${p.name}.` : '',

@@ -350,12 +350,29 @@ class PluginRunner:
             self._bind(instance)
             self.instance = instance
             self.error = None
+            self._install_tunables()
             try:
                 instance.on_load()
             except Exception:
                 self._report("on_load")
             events._sync()
             return self.info()
+
+    def _install_tunables(self) -> None:
+        """SDK 1.8: settings declared in plugin.json, readable with llamarun.settings.get() from the start."""
+        tunables = self.manifest.get("tunables") or {}
+        if not isinstance(tunables, dict) or not tunables:
+            return
+        defaults = {k: v.get("default") for k, v in tunables.items() if isinstance(v, dict)}
+        values = {}
+        if _rpc.in_app():
+            try:
+                values = _rpc.call("settings.values", {}) or {}
+            except Exception:
+                values = {}
+        from llamarun import settings as _settings
+
+        _settings._install_declared(defaults, values)
 
     def _bind(self, instance: llamarun.Plugin) -> None:
         """Collect @expose methods, @events.subscribe and @settings.on_change handlers."""

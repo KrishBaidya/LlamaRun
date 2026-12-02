@@ -1,9 +1,9 @@
 {
   "name": "Usage Insights",
-  "description": "How many tokens your chats used over the last 30 days, by model and by day: /insights, or open the panel.",
-  "version": "1.0.0",
+  "description": "How many tokens your chats used, by model and by day (the last 30 days unless you choose): /insights, /insights 7, or open the panel.",
+  "version": "1.1.0",
   "author": "Llama Run",
-  "sdk_version": "1.5",
+  "sdk_version": "1.8",
   "entry": {
     "module": "usage_insights",
     "class": "UsageInsights"
@@ -14,5 +14,17 @@
   ],
   "actions": {
     "open": "on_open"
+  },
+  "tunables": {
+    "days": {
+      "type": "integer",
+      "default": 30,
+      "min": 1,
+      "max": 365,
+      "step": 1,
+      "label": "Days to show",
+      "description": "How far back /insights and the panel look. /insights 7 shows 7 days once.",
+      "autonomous": false
+    }
   }
 }

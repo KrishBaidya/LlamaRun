@@ -10,6 +10,8 @@ import { applyLineEdits, codeViews, isReadOnlyTool, type CodeView, type LineEdit
 import { FAILING_AFTER, healthOf, onFailure, reduceMessage, signatureFromText, signatureKey } from './health'
 import { pluginHost } from './host'
 import { describeReach, type ReachEntry } from './reach'
+import { asksAbout } from './ledger'
+import type { PluginManifest, Tunable } from './manifest'
 
 /**
  * Llama Run repairs AI-built plugins by itself, in the open: a one-line note in chat with Undo,
@@ -58,6 +60,8 @@ interface StoredOffer extends PluginUpgradeOffer {
 
 interface RepairStore {
   enabled?: boolean
+  /** When each autonomous setting was last moved (failures before that don't count again). */
+  moved?: Record<string, number>
   changes: PluginChange[]
   fixes: StoredFix[]
   upgrades?: StoredOffer[]
@@ -111,9 +115,15 @@ export function isEligible(p: Pick<PluginInfo, 'id' | 'author' | 'linked'>): boo
   return !p.linked && /plugin creator/i.test(p.author ?? '') && !bundledIds().has(p.id)
 }
 
+/** Settings Llama Run may move by itself (declared autonomous in plugin.json), for any plugin it may touch at all. */
+function autonomousTunables(id: string): [string, Tunable][] {
+  return Object.entries(pluginHost.manifestOf(id)?.tunables ?? {}).filter(([, t]) => t.autonomous)
+}
+
 export function repairState(p: PluginInfo): PluginRepairState {
   const s = load(p.id)
-  const eligible = isEligible(p)
+  // Code changes only for AI-built plugins; declared settings for any plugin that isn't linked.
+  const eligible = isEligible(p) || (!p.linked && autonomousTunables(p.id).length > 0)
   return {
     enabled: eligible && s.enabled !== false,
     eligible,
@@ -168,12 +178,101 @@ function markUndone(id: string, version: string, why: 'you' | 'recurred' | 'reac
 
 /** Undo from the chat line or the Changes list: the version before the change comes back. */
 export async function undoChange(id: string, version: string): Promise<void> {
-  const change = [...load(id).changes].reverse().find((c) => c.version === version)
+  const s = load(id)
+  const change = [...s.changes].reverse().find((c) => c.version === version && !c.undone && !c.note)
   if (!change) throw new Error(`No change to ${version} to undo`)
-  const { rollbackPlugin } = await import('./evolve')
-  await rollbackPlugin(id, change.previous)
-  markUndone(id, version, 'you')
+  if (change.setting) {
+    // A setting Llama Run moved goes back to what it was.
+    await pluginHost.saveSettings(id, { [change.setting.key]: change.setting.from })
+    change.undone = 'you'
+    save(id, s)
+  } else {
+    const { rollbackPlugin } = await import('./evolve')
+    await rollbackPlugin(id, change.previous)
+    markUndone(id, version, 'you')
+  }
   chats?.markRepairUndone(id, version)
+}
+
+// ---------------------------------------------------------------- declared settings
+
+const fmt = (v: number | boolean): string => (typeof v === 'number' ? String(Math.round(v * 100) / 100) : v ? 'on' : 'off')
+
+/**
+ * A failure an autonomous setting is declared for (its `raise_on`): once it has happened
+ * FAILING_AFTER times since the setting last moved, the setting goes up a step (never past `max`),
+ * with one line in chat and Undo. Returns true when a setting covers this failure, so no code repair
+ * is started for it.
+ */
+export async function moveTunable(id: string, version: string, event: PluginHealthEvent, now = Date.now()): Promise<boolean> {
+  const sig = event.signature
+  if (!sig) return false
+  const entry = autonomousTunables(id).find(([, t]) => t.raiseOn.includes(sig.type))
+  if (!entry) return false
+  const p = pluginHost.list.find((x) => x.id === id)
+  const store = load(id)
+  if (!p || p.linked || store.enabled === false) return true
+  const [key, t] = entry
+  const since = store.moved?.[key] ?? 0
+  const matching = (healthOf(id)?.events ?? []).filter((e) => e.at > since && now - e.at < DAY_MS && e.signature && t.raiseOn.includes(e.signature.type)).length
+  if (matching < FAILING_AFTER) return true
+  const from = pluginHost.tunableValue(id, key)
+  if (typeof from !== 'number' || from >= t.max!) return true
+  const to = Math.min(t.max!, t.type === 'integer' ? Math.round(from + t.step!) : from + t.step!)
+  await pluginHost.saveSettings(id, { [key]: to })
+  const what = `${t.label.replace(/^./, (c) => c.toLowerCase())}: ${fmt(from)} → ${fmt(to)}`
+  store.moved = { ...(store.moved ?? {}), [key]: now }
+  save(id, store)
+  recordChange(id, { at: now, version, previous: version, what, by: 'auto', setting: { key, from, to } })
+  chats?.postRepair(null, { pluginId: id, plugin: p.name, version, previous: version, what, verb: 'changed' })
+  return true
+}
+
+// ---------------------------------------------------------------- updates
+
+/**
+ * After an update or a bundled refresh: what Llama Run (or the user) changed in the old version.
+ *
+ * - Code changes Llama Run made don't come along. A change the user asked for in their own words is
+ *   grown again from those words on the new version (if Llama Run may change it); the rest show as
+ *   "not carried over".
+ * - A setting whose new default is the user's value is "built in since <version>" (and follows the
+ *   default from now on). Where the publisher changed a default the user had changed, the new default
+ *   wins and the user's value goes dormant, unless their own words asked for it: then it comes back.
+ */
+export async function carryOver(id: string, before: PluginManifest, after: PluginManifest, now = Date.now()): Promise<void> {
+  const s = load(id)
+  const p = pluginHost.list.find((x) => x.id === id)
+  const regrow: string[] = []
+  for (const c of s.changes) {
+    if (c.undone || c.note || c.setting) continue
+    c.undone = 'update'
+    const asked = asksAbout(id, [c.what])
+    if (asked.length && p && isEligible(p)) regrow.push(asked[0].text)
+  }
+  const saved = (await import('./ui/settingsForms')).pluginSettings.values(after.module)
+  const unset: string[] = []
+  for (const [key, t] of Object.entries(after.tunables)) {
+    if (!(key in saved)) continue
+    const value = saved[key]
+    const oldDefault = before.tunables[key]?.default
+    if (JSON.stringify(value) === JSON.stringify(t.default)) {
+      unset.push(key)
+      s.changes.push({ at: now, version: after.version, previous: before.version, what: `${t.label} ${fmt(t.default)} is built in since ${after.version}`, by: 'you', note: true })
+    } else if (oldDefault !== undefined && JSON.stringify(oldDefault) !== JSON.stringify(t.default)) {
+      // Their own words asked for this value (they name the setting and the value).
+      const words = asksAbout(id, [key, t.label]).filter((a) => new RegExp(`(^|[^0-9.])${fmt(value as number | boolean).replace('.', '\\.')}([^0-9.]|$)`).test(a.text))
+      if (words.length) {
+        s.changes.push({ at: now, version: after.version, previous: before.version, what: `kept ${t.label.toLowerCase()} at ${fmt(value as number | boolean)}, as you asked`, by: 'you', note: true })
+      } else {
+        unset.push(key)
+        s.changes.push({ at: now, version: after.version, previous: before.version, what: `${t.label} ${fmt(value as number | boolean)} not carried over: ${after.version} uses ${fmt(t.default)}`, by: 'you', note: true, undone: 'update' })
+      }
+    }
+  }
+  save(id, s)
+  if (unset.length) await pluginHost.unsetSettings(id, unset)
+  for (const words of regrow) void improveFromWords(id, words).catch(() => undefined)
 }
 
 // ---------------------------------------------------------------- what the repairer reads
@@ -309,16 +408,51 @@ export function filesFromReply(folder: string, views: Record<string, CodeView>, 
 
 // ---------------------------------------------------------------- when it runs
 
-let generateFn: ((prompt: string, model: string) => Promise<string>) | null = null
+let generateFn: ((prompt: string, model: string, system: string) => Promise<string>) | null = null
 /** Tests: replaces the model. */
-export function setRepairModel(fn: ((prompt: string, model: string) => Promise<string>) | null): void {
+export function setRepairModel(fn: ((prompt: string, model: string, system: string) => Promise<string>) | null): void {
   generateFn = fn
 }
 
-async function writeRepair(prompt: string, model: string): Promise<string> {
-  if (generateFn) return generateFn(prompt, model)
+async function writeRepair(prompt: string, model: string, system = REPAIR_SYSTEM): Promise<string> {
+  if (generateFn) return generateFn(prompt, model, system)
   const { generate } = await import('../llm')
-  return generate(prompt, { model, system: REPAIR_SYSTEM, source: 'plugin-repair' })
+  return generate(prompt, { model, system, source: 'plugin-repair' })
+}
+
+export const IMPROVE_SYSTEM = REPAIR_SYSTEM.replace(
+  'Fix the failure with the smallest change that makes the failing part work: no new features,',
+  'Make the change the user asked for, in their words, with the smallest change that does it: nothing they didn\'t ask for,'
+)
+
+/**
+ * A change grown from the user's own typed words (a repeated ask, remarks that passed the threshold,
+ * or an ask an update didn't carry over). The words and the stripped code are all the model reads, so
+ * it applies by itself when the checks pass, as one line in chat with Undo.
+ */
+export async function improveFromWords(id: string, words: string): Promise<RepairOutcome> {
+  const p = pluginHost.list.find((x) => x.id === id)
+  if (!p) return { status: 'skipped', detail: 'not installed' }
+  if (!isEligible(p) || load(id).enabled === false) return { status: 'skipped', detail: 'not one Llama Run changes' }
+  if (running.has(id)) return { status: 'skipped', detail: 'a repair is already running' }
+  const model = settings.get('selectedModel')
+  if (!model && !generateFn) return { status: 'skipped', detail: 'no model' }
+  if (!spend(id)) return { status: 'skipped', detail: 'daily limit' }
+  running.add(id)
+  try {
+    const context = await buildRepairContext(p, {}, words)
+    const reply = parseRepairReply(await writeRepair(context.prompt, model, IMPROVE_SYSTEM))
+    if (!reply?.edits.length || !reply.what) return { status: 'failed', detail: 'no change written' }
+    const { readFileSync } = await import('node:fs')
+    const files = filesFromReply(p.folder, context.views, reply, (f) => readFileSync(f, 'utf8'))
+    const { evolvePlugin } = await import('./evolve')
+    const result = await evolvePlugin({ plugin: id, goal: reply.what, files, mode: 'auto', cleanContext: true, narrow: await isCloud(model), verb: 'changed' })
+    return { status: result.startsWith('Applied') ? 'applied' : result.startsWith('Waiting') ? 'waiting' : 'failed', detail: result }
+  } catch (err) {
+    return { status: 'failed', detail: (err as Error).message }
+  } finally {
+    running.delete(id)
+  }
 }
 
 async function isCloud(model: string): Promise<boolean> {
@@ -527,6 +661,11 @@ const pending = new Map<string, ReturnType<typeof setTimeout>>()
 
 /** A failure was recorded: probation first, then a repair once the plugin keeps failing. */
 export function handleFailure(id: string, version: string, event: PluginHealthEvent): void {
+  // A failure a declared setting covers moves the setting instead of changing code.
+  if (event.signature && autonomousTunables(id).some(([, t]) => t.raiseOn.includes(event.signature!.type))) {
+    void moveTunable(id, version, event)
+    return
+  }
   // Probation: the failure a repair was for came back, so the version before it returns.
   const store = load(id)
   const sig = event.signature ?? signatureFromText(event.message)

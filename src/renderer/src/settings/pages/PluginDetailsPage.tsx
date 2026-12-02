@@ -226,7 +226,8 @@ function SelfRepair({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (lis
       setState(await api.plugins.applyFix(plugin.id, fixId))
       onChanged(await api.plugins.list())
     })
-  const latest = state.changes.find((c) => !c.undone)?.version
+  const latest = state.changes.find((c) => !c.undone && !c.note && !c.setting)?.version
+  const latestSetting = (key: string) => state.changes.find((c) => c.setting?.key === key && !c.undone)
   return (
     <>
       {state.eligible && (
@@ -296,13 +297,26 @@ function SelfRepair({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (lis
               <div key={`${c.version}-${c.at}`} className="flex items-center gap-3 px-5 py-2.5 text-sm">
                 <History className="size-4 text-muted-foreground" />
                 <span className="flex-1">
-                  <span className={c.undone ? 'line-through' : ''}>{c.what}</span>
+                  <span className={c.undone && !c.note ? 'line-through' : ''}>{c.what}</span>
                   <span className="block text-xs text-muted-foreground">
-                    {when(c.at)} · {c.previous} → {c.version}
-                    {c.undone === 'recurred' ? ' · put back: the failure came back' : c.undone === 'reach' ? ' · put back: it reached somewhere new' : c.undone ? ' · undone' : c.by === 'auto' ? ' · by itself' : ''}
+                    {when(c.at)}
+                    {c.setting || c.note ? '' : ` · ${c.previous} → ${c.version}`}
+                    {c.note
+                      ? ''
+                      : c.undone === 'recurred'
+                        ? ' · put back: the failure came back'
+                        : c.undone === 'reach'
+                          ? ' · put back: it reached somewhere new'
+                          : c.undone === 'update'
+                            ? ' · not carried over by the update'
+                            : c.undone
+                              ? ' · undone'
+                              : c.by === 'auto'
+                                ? ' · by itself'
+                                : ''}
                   </span>
                 </span>
-                {!c.undone && c.version === latest && c.version === plugin.version && kept.includes(c.previous) && (
+                {!c.undone && !c.note && (c.setting ? latestSetting(c.setting.key) === c : c.version === latest && c.version === plugin.version && kept.includes(c.previous)) && (
                   <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void undo(c.version)}>
                     {busy === `undo-${c.version}` && <LoaderCircle className="animate-spin" />} Undo
                   </Button>
@@ -445,6 +459,9 @@ export function PluginDetailsPage() {
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-semibold tracking-tight">{plugin.name}</h1>
             <StateBadge plugin={plugin} />
+            <Badge variant="outline" title="Plugins are Python programs on your computer. The permissions below stop accidents and show what a plugin does; they don't contain a plugin written to get around them.">
+              Full access
+            </Badge>
           </div>
           <div className="text-xs text-muted-foreground">
             {plugin.author || 'Unknown author'} · {plugin.version}

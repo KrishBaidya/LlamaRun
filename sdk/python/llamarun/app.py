@@ -50,6 +50,32 @@ def open_path(path) -> None:
     _rpc.call("app.open_path", {"path": str(Path(path).resolve())})
 
 
+def report_failure(kind: str, detail: str = "") -> None:
+    """Report something that went wrong without an exception (a timeout, an empty answer) so it counts
+    as a failure: it goes into the plugin's health log, and settings declared in plugin.json with
+    ``"raise_on": [kind]`` and ``"autonomous": true`` may be moved by Llama Run when it keeps happening.
+
+    ``kind`` is a short name like ``"LspTimeout"`` (letters, digits and _); ``detail`` is only logged.
+    """
+    import re
+    import traceback
+
+    ctx = _rpc.current_plugin()
+    folder = ctx.folder.resolve() if ctx.folder else None
+    frames = []
+    for fr in traceback.extract_stack()[:-1]:
+        try:
+            path = Path(fr.filename).resolve()
+        except (OSError, ValueError):
+            continue
+        if folder is not None and folder in path.parents and (folder / ".deps") not in path.parents:
+            frames.append({"file": path.relative_to(folder).as_posix(), "line": fr.lineno or 0,
+                           "function": re.sub(r"[^A-Za-z0-9_]+", "_", fr.name or "")[:40]})
+    clean = re.sub(r"[^A-Za-z0-9_]+", "_", kind).strip("_")[:40] or "Failure"
+    signature = {"type": clean, "frames": frames[-8:], "message": re.sub(r"[^A-Za-z0-9_]+", "_", detail).strip("_")[:40]}
+    _rpc.notify("app.failure", {"part": "report", "message": f"{clean}: {detail}".rstrip(": "), "signature": signature, "plugin": ctx.name})
+
+
 def log(level: LogLevel, message: str) -> None:
     """Write a line to this plugin's ``debug.log`` and the app log.
 

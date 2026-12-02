@@ -5,7 +5,7 @@ import type { PluginPermission } from '@shared/types'
 import { isPermission } from './permissions'
 
 /** SDK version this app provides. Keep in sync with llamarun.__version__. */
-export const SDK_VERSION = '1.7'
+export const SDK_VERSION = '1.8'
 
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/
 const versionRange = /^\s*(>=|>|<=|<|==|=|\^|~)?\s*\d+(\.\d+){0,2}\s*$/
@@ -42,6 +42,31 @@ const schema = z.object({
       surfaces: z.array(z.string()).optional()
     })
     .optional(),
+  /**
+   * Settings the plugin declares up front (SDK 1.8): typed and bounded. `autonomous` ones Llama Run may
+   * move by itself, a `step` at a time toward `max`, when failures named in `raise_on` keep happening.
+   */
+  tunables: z
+    .record(
+      z.string().regex(identifier, 'tunable names must be identifiers'),
+      z
+        .object({
+          type: z.enum(['integer', 'number', 'boolean']),
+          default: z.union([z.number(), z.boolean()]),
+          min: z.number().optional(),
+          max: z.number().optional(),
+          step: z.number().positive().optional(),
+          label: z.string().min(1).max(80),
+          description: z.string().max(300).optional(),
+          autonomous: z.boolean().default(false),
+          raise_on: z.array(z.string().regex(identifier)).max(10).optional()
+        })
+        .refine((t) => (t.type === 'boolean') === (typeof t.default === 'boolean'), 'a tunable\'s default must match its type')
+        .refine((t) => t.type === 'boolean' || (t.min !== undefined && t.max !== undefined && t.min <= t.max), 'number tunables need "min" and "max"')
+        .refine((t) => t.type === 'boolean' || (typeof t.default === 'number' && t.default >= t.min! && t.default <= t.max!), 'a tunable\'s default must be within its bounds')
+        .refine((t) => !t.autonomous || (t.type !== 'boolean' && t.step !== undefined && !!t.raise_on?.length), 'autonomous tunables need a "step" and "raise_on"')
+    )
+    .optional(),
   ui: z
     .object({
       panels: z
@@ -68,6 +93,30 @@ export interface PluginManifest {
   panels: Record<string, string>
   /** What it says it adds (SDK 1.7): commands, tools, mcpServers, skills, surfaces. */
   contributes: Record<string, string[]>
+  /** Declared settings (SDK 1.8). */
+  tunables: Record<string, Tunable>
+}
+
+export interface Tunable {
+  type: 'integer' | 'number' | 'boolean'
+  default: number | boolean
+  min?: number
+  max?: number
+  step?: number
+  label: string
+  description?: string
+  autonomous: boolean
+  /** Failure types (a signature's `type`) that mean "move it a step toward max". */
+  raiseOn: string[]
+}
+
+/** A value for a tunable, kept to its type and bounds (null when it can't be one). */
+export function clampTunable(t: Tunable, value: unknown): number | boolean | null {
+  if (t.type === 'boolean') return typeof value === 'boolean' ? value : null
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN
+  if (!Number.isFinite(n)) return null
+  const v = Math.min(t.max!, Math.max(t.min!, t.type === 'integer' ? Math.round(n) : n))
+  return v
 }
 
 class ManifestError extends Error {}
@@ -120,7 +169,13 @@ export function validateManifest(data: unknown): PluginManifest {
     dependencies: m.dependencies ?? {},
     sharedWriters: m.shared?.writers ?? [],
     panels: m.ui?.panels ?? {},
-    contributes: Object.fromEntries(Object.entries(m.contributes ?? {}).filter(([, names]) => names?.length).map(([kind, names]) => [kind, names!.slice(0, 50)]))
+    contributes: Object.fromEntries(Object.entries(m.contributes ?? {}).filter(([, names]) => names?.length).map(([kind, names]) => [kind, names!.slice(0, 50)])),
+    tunables: Object.fromEntries(
+      Object.entries(m.tunables ?? {}).map(([name, t]) => [
+        name,
+        { type: t.type, default: t.default, min: t.min, max: t.max, step: t.step, label: t.label, description: t.description, autonomous: t.autonomous, raiseOn: t.raise_on ?? [] }
+      ])
+    )
   }
 }
 
