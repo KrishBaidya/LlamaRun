@@ -906,6 +906,24 @@ export interface PermissionInfo {
 
 export type PluginState = 'stopped' | 'starting' | 'running' | 'crashed' | 'error' | 'needs-consent' | 'disabled'
 
+/** What a plugin installed as an app may do beyond its window, when the user allows it (SDK 1.9). */
+export type PluginAppPermission = 'always_on_top' | 'shortcut' | 'notifications' | 'tray'
+
+/** A plugin's app: what its manifest declares and whether it is installed (Start menu and desktop). */
+export interface PluginAppInfo {
+  /** Name of its shortcuts and window. */
+  name: string
+  /** Declared with "app" in plugin.json (otherwise any of its windows can still be installed). */
+  declared: boolean
+  installed: boolean
+  /** App permissions it declares, with what they mean. */
+  permissions: { id: PluginAppPermission; label: string; description: string }[]
+  /** The ones the user allowed. */
+  granted: PluginAppPermission[]
+  /** Its keyboard shortcut, when it declares one. */
+  shortcut?: string
+}
+
 export interface PluginInfo {
   /** Folder name inside the Plugins directory (or the link name). */
   id: string
@@ -946,6 +964,8 @@ export interface PluginInfo {
   failures?: number
   /** This version is one Llama Run's model changed here (plugin_evolve): updates don't replace it on their own. */
   evolved?: boolean
+  /** Its app (SDK 1.9), when it declares one or is installed as one. */
+  app?: PluginAppInfo
 }
 
 /** One failure in a plugin's health log. */
@@ -1054,6 +1074,8 @@ export interface PluginInspection {
   contributes?: Record<string, string[]>
   /** From the marketplace: signed by its publisher. */
   signed?: boolean
+  /** It declares an app (SDK 1.9): its name and the app permissions it asks for. */
+  app?: { name: string; permissions: PluginAppPermission[] }
 }
 
 /** One node of a plugin UI tree (see llamarun.ui). Callback props are `{ $cb: id }`. */
@@ -1121,6 +1143,18 @@ export interface PluginViewInit {
   state?: Record<string, unknown>
   appearance: AppearanceInfo & { dark: boolean }
   error?: string
+  /** This window as an app (SDK 1.9). */
+  app?: PluginViewAppState
+}
+
+/** What a panel window shows about its app: installed, and whether it is the app's window. */
+export interface PluginViewAppState {
+  installed: boolean
+  /** This window is the installed app's window (its own taskbar icon). */
+  isApp: boolean
+  /** Kept above other windows (needs the always_on_top app permission). */
+  pinned: boolean
+  canPin: boolean
 }
 
 export interface PluginRuntimeStatus {

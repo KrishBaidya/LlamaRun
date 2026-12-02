@@ -614,11 +614,13 @@ class Panel:
     """A plugin window. Create it with :func:`panel`."""
 
     def __init__(self, title: str, *, view: Optional[View] = None, tsx: Optional[str] = None,
-                 state: Optional[Dict[str, Any]] = None, width: int = 480, height: int = 560):
+                 state: Optional[Dict[str, Any]] = None, width: int = 480, height: int = 560, app: bool = False):
         if (view is None) == (tsx is None):
             raise ValueError("pass exactly one of view= (a ui.View) or tsx= (a panel name from plugin.json)")
         self.id = _new_id("panel")
         self.title = title
+        #: The plugin's app window (SDK 1.9): installed as an app, it opens with the app's icon and place.
+        self.app = bool(app)
         self.view = view
         self.tsx = tsx
         self.width = width
@@ -681,6 +683,8 @@ class Panel:
     def show(self) -> "Panel":
         """Open the window, or bring it to the front if it's already open."""
         params: Dict[str, Any] = {"id": self.id, "title": self.title, "width": self.width, "height": self.height}
+        if self.app:
+            params["app"] = True
         if self.tsx is not None:
             params.update(tsx=self.tsx, state=self._state)
         else:
@@ -698,6 +702,15 @@ class Panel:
         if self._visible:
             self._visible = False
             _rpc.notify("ui.panel.close", {"id": self.id})
+
+    def set_always_on_top(self, on: bool = True) -> None:
+        """Keep the window above other windows, or stop (SDK 1.9).
+
+        Works for the installed app's window when the user allowed the ``always_on_top`` app permission;
+        otherwise Llama Run ignores it and logs why.
+        """
+        if self._visible:
+            _rpc.notify("ui.panel.top", {"id": self.id, "on": bool(on)})
 
     # -- internals
 
@@ -748,15 +761,42 @@ class Panel:
 
 
 def panel(title: str, *, view: Optional[View] = None, tsx: Optional[str] = None,
-          state: Optional[Dict[str, Any]] = None, width: int = 480, height: int = 560) -> Panel:
+          state: Optional[Dict[str, Any]] = None, width: int = 480, height: int = 560, app: bool = False) -> Panel:
     """Create a window. Call ``.show()`` to open it.
 
     * ``view=MyView()`` renders a Python :class:`View`.
     * ``tsx="History"`` renders the TSX component registered under
       ``"ui": {"panels": {"History": "ui/History.tsx"}}`` in plugin.json, with
       ``state`` as its initial state.
+    * ``app=True`` (SDK 1.9) makes it the plugin's app window: installed as an app, the plugin opens it
+      from its shortcut. Create it in ``on_load`` so it can open before anything else runs.
     """
-    return Panel(title, view=view, tsx=tsx, state=state, width=width, height=height)
+    return Panel(title, view=view, tsx=tsx, state=state, width=width, height=height, app=app)
+
+
+def _panels() -> List[Panel]:
+    with _surfaces_lock:
+        return [s for s in _surfaces.values() if isinstance(s, Panel)]
+
+
+def _app_panel(hint: Dict[str, Any]) -> Optional[Panel]:
+    """The app's window: the panel created with ``app=True``, else the one that opened as the app before."""
+    panels = _panels()
+    for p in panels:
+        if p.app:
+            return p
+    tsx, title = hint.get("tsx"), hint.get("title")
+    for p in panels:
+        if tsx and p.tsx == tsx:
+            return p
+        if not tsx and title and p.tsx is None and p.title == title:
+            return p
+    return None
+
+
+def _only_panel() -> Optional[Panel]:
+    panels = _panels()
+    return panels[0] if len(panels) == 1 else None
 
 
 # ------------------------------------------------- chat window and Settings (SDK 1.6)

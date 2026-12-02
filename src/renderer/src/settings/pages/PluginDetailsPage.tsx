@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { ArrowLeft, Blocks, ChevronDown, FolderOpen, History, LoaderCircle, MoreHorizontal, Play, RefreshCw, ShieldAlert, Sparkles, Trash2, Wand2 } from 'lucide-react'
+import { AppWindow, ArrowLeft, Blocks, ChevronDown, FolderOpen, History, LoaderCircle, MoreHorizontal, Play, RefreshCw, ShieldAlert, Sparkles, Trash2, Wand2 } from 'lucide-react'
 import { toast } from 'sonner'
-import type { PermissionInfo, PluginHealth, PluginInfo, PluginPermission, PluginRepairState, PluginSettingsView, PluginVersionInfo } from '@shared/types'
+import type { PermissionInfo, PluginAppPermission, PluginHealth, PluginInfo, PluginPermission, PluginRepairState, PluginSettingsView, PluginVersionInfo } from '@shared/types'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -85,6 +85,69 @@ function SettingsForm({ plugin }: { plugin: PluginInfo }) {
       {saving && <LoaderCircle className="absolute top-4 right-4 size-4 animate-spin text-muted-foreground" />}
       <TreeRenderer tree={view.schema} values={values} onChange={onChange} />
     </Card>
+  )
+}
+
+/** Its app (SDK 1.9): install it in the Start menu and on the desktop, open it, remove it, and what it may do. */
+function AppSection({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (list: PluginInfo[]) => void }) {
+  const [busy, setBusy] = useState(false)
+  const app = plugin.app
+  if (!app) return null
+  const run = async (fn: () => Promise<PluginInfo[] | void>, success?: string): Promise<void> => {
+    setBusy(true)
+    try {
+      const list = await fn()
+      if (list) onChanged(list)
+      if (success) toast.success(success)
+    } catch (err) {
+      toast.error(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const granted = new Set(app.granted)
+  const toggle = (id: PluginAppPermission, on: boolean): Promise<void> =>
+    run(() => api.plugins.setAppPermissions(plugin.id, app.permissions.map((p) => p.id).filter((x) => (x === id ? on : granted.has(x)))))
+  return (
+    <Section
+      title="App"
+      description={
+        app.installed
+          ? `“${app.name}” is in the Start menu and on the desktop. It opens in its own window, works offline, and gets this plugin's updates and fixes.`
+          : `Open ${app.name} from the Start menu or the desktop in its own window, even with Llama Run's windows closed. Works offline.`
+      }
+    >
+      <Card className="gap-0 divide-y py-0">
+        <div className="flex items-center gap-3 px-5 py-3">
+          <AppWindow className="size-4 shrink-0 text-muted-foreground" />
+          <div className="min-w-0 flex-1 text-sm font-medium">{app.installed ? 'Installed as an app' : 'Not installed as an app'}</div>
+          {app.installed ? (
+            <>
+              <Button size="sm" variant="outline" disabled={busy || !plugin.loaded} onClick={() => void run(() => api.plugins.openApp(plugin.id))}>
+                Open
+              </Button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.plugins.removeApp(plugin.id), `${app.name} removed from the Start menu and desktop`)}>
+                Remove app
+              </Button>
+            </>
+          ) : (
+            <Button size="sm" disabled={busy || !plugin.module} onClick={() => void run(() => api.plugins.installApp(plugin.id))}>
+              Install as app
+            </Button>
+          )}
+        </div>
+        {app.installed &&
+          app.permissions.map((p) => (
+            <div key={p.id} className="flex items-start justify-between gap-4 px-5 py-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium">{p.id === 'shortcut' && app.shortcut ? `${p.label} (${app.shortcut})` : p.label}</div>
+                <p className="text-xs text-muted-foreground">{p.description}</p>
+              </div>
+              <Switch checked={granted.has(p.id)} disabled={busy} onCheckedChange={(on) => void toggle(p.id, on)} aria-label={p.label} />
+            </div>
+          ))}
+      </Card>
+    </Section>
   )
 }
 
@@ -528,6 +591,8 @@ export function PluginDetailsPage() {
           ))}
         </div>
       )}
+
+      <AppSection plugin={plugin} onChanged={pick} />
 
       <Section title="Settings">
         <SettingsForm plugin={plugin} />

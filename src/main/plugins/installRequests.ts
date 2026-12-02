@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
-import type { McpDirectoryServer, McpServerConfig, PluginInspection, PluginPermission, UiNode } from '@shared/types'
+import type { McpDirectoryServer, McpServerConfig, PluginAppPermission, PluginInspection, PluginPermission, UiNode } from '@shared/types'
+import { APP_PERMISSIONS } from './apps'
 import { configFromDirectoryEntry, loadMcpConfig } from '../mcp/config'
 import { getDirectoryServer, listDirectory } from '../mcp/directory'
 import { mcp } from '../mcp/manager'
@@ -198,6 +199,8 @@ function listFiles(folder: string, limit = 12): string[] {
 export interface PluginInstallPlan {
   inspection: PluginInspection
   approved: PluginPermission[]
+  /** Install it as an app too (it declares one and the user left that ticked), with these app permissions. */
+  app?: { granted: PluginAppPermission[] }
 }
 
 /**
@@ -251,6 +254,21 @@ export async function confirmPluginInstall(
   } else {
     fields.push(node('Text', { text: 'It asks for no permissions.', tone: 'muted' }))
   }
+  if (inspection.app) {
+    // Plugin Creator's "an app for X": the same card offers the app, so nothing is asked twice.
+    fields.push(node('Heading', { text: 'App', level: 3 }))
+    fields.push(
+      node('Checkbox', {
+        name: 'app:install',
+        label: `Install as an app: “${inspection.app.name}” in the Start menu and on the desktop`,
+        description: 'It opens in its own window, even with Llama Run’s windows closed, and works offline.',
+        default: p.app !== false
+      })
+    )
+    for (const perm of inspection.app.permissions) {
+      fields.push(node('Checkbox', { name: `app:${perm}`, label: `App: ${APP_PERMISSIONS[perm].label}`, description: APP_PERMISSIONS[perm].description, default: true }))
+    }
+  }
   fields.push(node('Text', { text: `Files in ${folder}:\n${listFiles(folder).join('\n')}`, tone: 'muted', size: 'xs' }))
 
   const reason = p.reason ? String(p.reason).slice(0, 600) : ''
@@ -265,5 +283,6 @@ export async function confirmPluginInstall(
   })) as Record<string, unknown> | null
   if (!answer) return null
   const approved = inspection.permissions.map((perm) => perm.id).filter((id) => answer[`perm:${id}`] !== false && isPermission(id))
-  return { inspection, approved }
+  const app = inspection.app && answer['app:install'] !== false ? { granted: inspection.app.permissions.filter((perm) => answer[`app:${perm}`] !== false) } : undefined
+  return { inspection, approved, ...(app ? { app } : {}) }
 }

@@ -2,7 +2,8 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, shell, systemPreferences } from 'electron'
 import type { EventChannel, EventChannels, InvokeChannel, InvokeChannels } from '@shared/ipc'
-import type { ChatSetup, McpServerConfig, Settings, ThinkingChoice } from '@shared/types'
+import type { ChatSetup, McpServerConfig, PluginAppPermission, Settings, ThinkingChoice } from '@shared/types'
+import { APP_PERMISSION_IDS } from './plugins/manifest'
 import { THINKING_CHOICES } from '@shared/thinking'
 import { DEFAULT_CLOUD_MODEL } from '@shared/constants'
 import { analytics } from './analytics'
@@ -443,6 +444,12 @@ export function registerIpc(): void {
     void shell.openPath(dir)
   })
   handle('plugins:runAction', (_e, id, action) => pluginHost.runAction(id, action))
+  handle('plugins:installApp', (_e, id) => pluginHost.installApp(String(id)))
+  handle('plugins:removeApp', (_e, id) => pluginHost.removeApp(String(id)))
+  handle('plugins:openApp', (_e, id) => pluginHost.openApp(String(id)))
+  handle('plugins:setAppPermissions', (_e, id, granted) =>
+    pluginHost.setAppPermissions(String(id), Array.isArray(granted) ? granted.filter((p): p is PluginAppPermission => APP_PERMISSION_IDS.includes(p)) : [])
+  )
   handle('plugins:surfaces', () => pluginHost.surfaces())
   handle('plugins:renderBlock', (_e, language, code) => pluginHost.renderBlock(String(language ?? ''), String(code ?? '')))
   handle('plugins:clickButton', (_e, plugin, id, context) => pluginHost.clickButton(String(plugin), String(id), context ?? { chatId: null }))
@@ -461,7 +468,12 @@ export function registerIpc(): void {
   handle('pluginDialog:get', (_e, id) => getDialog(id))
   handle('pluginDialog:resolve', (_e, id, value) => resolveDialog(id, value))
   handle('pluginDialog:resize', (_e, id, height) => sizeDialog(id, height))
-  registerPanelIpc((pluginId, viewId, event, payload, handler) => pluginHost.sendUiEvent(pluginId, viewId, event, payload, handler))
+  registerPanelIpc((pluginId, viewId, event, payload, handler) => pluginHost.sendUiEvent(pluginId, viewId, event, payload, handler), {
+    install: async (pluginId, hint) => void (await pluginHost.installApp(pluginId, { hint })),
+    remove: async (pluginId) => void (await pluginHost.removeApp(pluginId)),
+    openPluginPage: (pluginId) => void openSettings(`/plugins/${pluginId}`),
+    notify: (pluginId, title, body) => void pluginHost.notifyAsApp(pluginId, title, body)
+  })
 
   // Side effects of settings changes.
   settings.on('changed', (all, patch) => {

@@ -1,7 +1,7 @@
 import { Component, useCallback, useEffect, useState, type ComponentType, type ReactNode } from 'react'
-import { AlertTriangle, LoaderCircle } from 'lucide-react'
+import { AlertTriangle, AppWindow, LoaderCircle, Pin } from 'lucide-react'
 import { toast } from 'sonner'
-import type { PluginViewInit, UiNode } from '@shared/types'
+import type { PluginViewAppState, PluginViewInit, UiNode } from '@shared/types'
 import { TitleBar } from '@/components/TitleBar'
 import { Toaster } from '@/components/ui/sonner'
 import { applyAppearance, errorMessage } from '@/lib/utils'
@@ -84,6 +84,25 @@ function TsxView({ init }: { init: PluginViewInit }) {
   )
 }
 
+/** Opens the window's app menu (Install as app, Keep on top, Remove app), which the main process draws natively. */
+function AppMenuButton({ app }: { app: PluginViewAppState | undefined }) {
+  const label = app?.isApp ? 'App' : app?.installed ? 'App' : 'Install as app'
+  return (
+    <button
+      type="button"
+      className="no-drag ms-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      title={label}
+      aria-label={label}
+      onClick={(e) => {
+        const r = e.currentTarget.getBoundingClientRect()
+        void view.appMenu(r.left, r.bottom + 4)
+      }}
+    >
+      {app?.pinned ? <Pin className="size-4" /> : <AppWindow className="size-4" />}
+    </button>
+  )
+}
+
 function Loading() {
   return (
     <div className="flex flex-1 items-center justify-center text-muted-foreground">
@@ -95,6 +114,7 @@ function Loading() {
 export function PluginViewApp() {
   const [init, setInit] = useState<PluginViewInit | null>(null)
   const [title, setTitle] = useState('')
+  const [app, setApp] = useState<PluginViewAppState | undefined>(undefined)
   useEffect(() => {
     if (title) document.title = title
   }, [title])
@@ -102,13 +122,16 @@ export function PluginViewApp() {
     void view.init().then((i) => {
       applyAppearance(i.appearance)
       setTitle(i.title)
+      setApp(i.app)
       setInit(i)
     })
     const offTitle = view.onTitle(setTitle)
     const offAppearance = view.onAppearance(applyAppearance)
+    const offApp = view.onApp(setApp)
     return () => {
       offTitle()
       offAppearance()
+      offApp()
     }
   }, [])
 
@@ -117,7 +140,8 @@ export function PluginViewApp() {
       <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
         <TitleBar>
           <span className="truncate text-sm font-medium">{title}</span>
-          {init && <span className="truncate text-xs text-muted-foreground">{init.pluginName}</span>}
+          {init && !app?.isApp && <span className="truncate text-xs text-muted-foreground">{init.pluginName}</span>}
+          {init && <AppMenuButton app={app} />}
         </TitleBar>
         <main className="flex min-h-0 flex-1 flex-col overflow-auto">
           {!init ? (

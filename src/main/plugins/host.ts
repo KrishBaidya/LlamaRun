@@ -7,6 +7,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statS
 import { join, relative, resolve, sep } from 'node:path'
 import { app, globalShortcut, Notification, shell } from 'electron'
 import type {
+  PluginAppPermission,
   ChatAttachment,
   ChatEvent,
   ChatMessage,
@@ -40,7 +41,20 @@ import { allows, effectiveGrants } from './permissions'
 import { PluginProcess, type LoadInfo } from './process'
 import { closePluginDialogs, showPluginDialog } from './ui/dialogs'
 import { hudHost } from './ui/hud'
-import { closePanel, closePluginPanels, openPanel, reloadPluginPanels, renderPanel, setPanelState, setPanelTitle } from './ui/panels'
+import {
+  appWindowOpen,
+  closePanel,
+  closePluginPanels,
+  openPanel,
+  refreshAppWindows,
+  reloadPluginPanels,
+  renderPanel,
+  setPanelOnTop,
+  setPanelState,
+  setPanelTitle
+} from './ui/panels'
+import { APP_PERMISSIONS as APP_PERMISSION_LABELS, AppExtras, appSpec, pluginApps, realExtrasDeps, type AppPanelHint, type AppSpec } from './apps'
+import { openSettings } from '../windows/settings'
 import { pluginSettings } from './ui/settingsForms'
 import { attachmentFiles, renderedHtml, SurfaceRegistry } from './surfaces'
 import { usageStore } from '../usage'
@@ -122,6 +136,8 @@ interface PluginRecord {
   commands?: Map<string, [string, string]>
   /** Theme CSS it applies to the app's windows. */
   css?: string
+  /** The action running now (a window it opens can then be opened again by its app). */
+  action?: string
 }
 
 /** Command names: letters, digits, - and _, starting with a letter. */
@@ -187,6 +203,9 @@ class PluginHost extends EventEmitter<{
   private surfacesTimer: NodeJS.Timeout | null = null
   private readonly surfaceRegistry = new SurfaceRegistry()
   readonly broker = new Broker(() => this.peers())
+  /** Plugins asked to open their app window: the first window each opens is it. */
+  private readonly appOpening = new Set<string>()
+  private extras: AppExtras | null = null
 
   constructor() {
     super()
@@ -273,6 +292,14 @@ class PluginHost extends EventEmitter<{
       }
       const icon = join(folder, 'icon.png')
       record.icon = existsSync(icon) ? `data:image/png;base64,${readFileSync(icon).toString('base64')}` : undefined
+      // An update may rename the app or change its icon: its shortcuts follow.
+      if (record.manifest && pluginApps.get(id)) {
+        try {
+          if (pluginApps.refresh(this.appSpecOf(record)!)) this.extras?.sync()
+        } catch (err) {
+          this.log('warning', `couldn't refresh its app shortcuts: ${(err as Error).message}`, record.manifest.name)
+        }
+      }
       if (linked && !record.watcher) this.watchLinked(record)
       this.records.set(id, record)
     }
@@ -385,9 +412,11 @@ class PluginHost extends EventEmitter<{
   }
 
   private async restartPlugin(record: PluginRecord): Promise<void> {
+    const reopen = appWindowOpen(record.id)
     await this.stopPlugin(record)
     record.crashes = []
     await this.startPlugin(record)
+    if (reopen) void this.openApp(record.id)
   }
 
   private cleanupSurfaces(record: PluginRecord): void {
@@ -626,12 +655,14 @@ class PluginHost extends EventEmitter<{
     if (id) {
       const record = this.records.get(id)
       if (!record) throw new Error(`Unknown plugin: ${id}`)
+      const reopen = appWindowOpen(id)
       await this.stopPlugin(record)
       this.discover()
       const fresh = this.records.get(id)
       if (fresh) {
         fresh.crashes = []
         await this.startPlugin(fresh)
+        if (reopen) void this.openApp(id)
       }
     } else {
       await Promise.allSettled([...this.records.values()].map((r) => this.stopPlugin(r)))
@@ -648,6 +679,8 @@ class PluginHost extends EventEmitter<{
   async swap(id: string, replace: () => void | Promise<void>): Promise<PluginInfo | undefined> {
     await this.start()
     const record = this.records.get(id)
+    // An update, repair or change reaches the installed app as it is: its window comes back on the new version.
+    const reopen = appWindowOpen(id)
     if (record) await this.stopPlugin(record)
     try {
       await replace()
@@ -657,6 +690,7 @@ class PluginHost extends EventEmitter<{
       if (fresh) {
         fresh.crashes = []
         await this.startPlugin(fresh)
+        if (reopen) void this.openApp(id)
       }
     }
     return this.list.find((p) => p.id === id)
@@ -704,6 +738,8 @@ class PluginHost extends EventEmitter<{
       await this.stopPlugin(record)
       record.watcher?.close()
     }
+    // Its app goes with it: shortcuts, icon, keyboard shortcut and tray icon.
+    if (pluginApps.remove(id)) this.extras?.sync()
     if (record?.linked) {
       const links = { ...settings.get('pluginLinks') }
       delete links[id]
@@ -723,7 +759,140 @@ class PluginHost extends EventEmitter<{
   async runAction(id: string, action: string): Promise<void> {
     const record = this.records.get(id)
     if (!record?.process?.running) throw new Error(`${record?.manifest?.name ?? id} isn't running`)
-    await record.process.request('events.custom', { action })
+    record.action = action
+    try {
+      await record.process.request('events.custom', { action })
+    } finally {
+      if (record.action === action) record.action = undefined
+    }
+  }
+
+  // ------------------------------------------------------------- apps (SDK 1.9)
+
+  private appSpecOf(record: PluginRecord): AppSpec | null {
+    if (!record.manifest) return null
+    return appSpec({ id: record.id, name: record.manifest.name, folder: record.folder, app: record.manifest.app })
+  }
+
+  /** Sets up the keyboard shortcuts and tray icons of installed apps (with those app permissions). */
+  startApps(): void {
+    this.extras ??= new AppExtras(pluginApps, realExtrasDeps((message) => this.log('warning', message)), (id) => void this.openApp(id))
+    this.extras.sync()
+  }
+
+  stopApps(): void {
+    this.extras?.stop()
+  }
+
+  /**
+   * Opens a plugin's app window (from its shortcut, keyboard shortcut, tray icon or notification). The plugin
+   * opens it itself (`app.open`), so it is the plugin's own window. No model is called.
+   */
+  async openApp(id: string): Promise<void> {
+    const installed = pluginApps.get(id)
+    await this.start()
+    const record = this.records.get(id)
+    if (!record?.manifest) {
+      if (installed) {
+        // Its plugin was deleted outside Llama Run: the app's shortcuts go too.
+        pluginApps.remove(id)
+        this.extras?.sync()
+        hudHost.toast('Llama Run', { message: `${installed.name} isn't installed any more`, description: 'Its shortcuts were removed.', kind: 'info' })
+      }
+      return
+    }
+    const name = installed?.name ?? record.manifest.name
+    if (!installed) {
+      hudHost.toast('Llama Run', { message: `${name} isn't installed as an app`, description: 'Install it as an app from its window or its plugin page.', kind: 'info' })
+      openSettings(`/plugins/${id}`)
+      return
+    }
+    if (!record.process?.running) await this.startPlugin(record)
+    if (!record.process?.running) {
+      const why = record.state === 'needs-consent' ? 'It needs your approval first.' : record.state === 'disabled' ? 'Its plugin is turned off.' : record.error ?? record.problem ?? 'Its plugin didn’t start.'
+      hudHost.toast('Llama Run', { message: `${name} couldn’t open`, description: why, kind: 'error' })
+      openSettings(`/plugins/${id}`)
+      return
+    }
+    const spec = this.appSpecOf(record)!
+    this.appOpening.add(id)
+    try {
+      await record.process.request('app.open', { hint: installed.panel ?? {}, action: spec.action ?? null }, CLICK_TIMEOUT_MS)
+    } catch (err) {
+      this.log('warning', `couldn't open its app window: ${(err as Error).message}`, name)
+      hudHost.toast('Llama Run', { message: `${name} couldn’t open its window`, description: (err as Error).message.slice(0, 300), kind: 'error' })
+    } finally {
+      this.appOpening.delete(id)
+    }
+  }
+
+  /**
+   * Installs a plugin as an app: Start menu and desktop shortcuts. App permissions it declares are asked
+   * about once, here (unless `granted` says already), in Llama Run's own dialog; with none, nothing is asked.
+   */
+  async installApp(id: string, options: { granted?: PluginAppPermission[]; hint?: AppPanelHint } = {}): Promise<PluginInfo[]> {
+    const record = this.records.get(id)
+    const spec = record ? this.appSpecOf(record) : null
+    if (!record || !spec) throw new Error(`Unknown plugin: ${id}`)
+    let granted = options.granted
+    if (!granted && spec.permissions.length && !pluginApps.get(id)) {
+      const answer = (await showPluginDialog(
+        { id, name: spec.name, icon: record.icon },
+        {
+          kind: 'form',
+          title: `Install ${spec.name} as an app?`,
+          message: 'It opens from the Start menu and the desktop in its own window, and works offline. It also asks for:',
+          fields: spec.permissions.map((p) => ({
+            type: 'Checkbox',
+            props: { name: p, label: p === 'shortcut' && spec.shortcut ? `Keyboard shortcut (${spec.shortcut})` : APP_PERMISSION_LABELS[p].label, description: APP_PERMISSION_LABELS[p].description, default: true }
+          })),
+          confirmLabel: 'Install',
+          cancelLabel: 'Cancel'
+        }
+      )) as Record<string, unknown> | null
+      if (!answer) return this.list
+      granted = spec.permissions.filter((p) => answer[p] !== false)
+    }
+    pluginApps.install(spec, granted ?? pluginApps.get(id)?.granted ?? [])
+    if (options.hint) pluginApps.setPanel(id, options.hint)
+    this.log('info', `installed as an app (${pluginApps.get(id)!.shortcuts.length} shortcuts)`, spec.name)
+    this.extras?.sync()
+    refreshAppWindows(id)
+    this.emitChanged()
+    hudHost.toast('Llama Run', { message: `${spec.name} is installed as an app`, description: 'Open it from the Start menu or the desktop.', kind: 'success' })
+    return this.list
+  }
+
+  /** "Remove app": deletes its shortcuts. The plugin stays. */
+  async removeApp(id: string): Promise<PluginInfo[]> {
+    if (pluginApps.remove(id)) {
+      this.extras?.sync()
+      refreshAppWindows(id)
+      this.emitChanged()
+    }
+    return this.list
+  }
+
+  /** The app permissions the user allows, from the plugin page (no prompt). */
+  async setAppPermissions(id: string, granted: PluginAppPermission[]): Promise<PluginInfo[]> {
+    const record = this.records.get(id)
+    const spec = record ? this.appSpecOf(record) : null
+    if (!spec) throw new Error(`Unknown plugin: ${id}`)
+    pluginApps.setGranted(id, granted, spec.permissions)
+    this.extras?.sync()
+    refreshAppWindows(id)
+    this.emitChanged()
+    return this.list
+  }
+
+  /** A notification from an app with the "notifications" app permission: its icon, and a click opens it. */
+  notifyAsApp(id: string, title: string, body: string): boolean {
+    const installed = pluginApps.get(id)
+    if (!installed?.granted.includes('notifications') || !Notification.isSupported()) return false
+    const notice = new Notification({ title: title || installed.name, body, icon: installed.icon })
+    notice.on('click', () => void this.openApp(id))
+    notice.show()
+    return true
   }
 
   manifestOf(id: string): PluginManifest | null {
@@ -871,6 +1040,14 @@ class PluginHost extends EventEmitter<{
     if (!record) throw new Error('The plugin was installed but could not be found')
     record.crashes = []
     await this.startPlugin(record)
+    // Built as "an app for X": installed as one too when the user left that ticked on the install card.
+    if (plan.app) {
+      try {
+        await this.installApp(installedId, { granted: plan.app.granted })
+      } catch (err) {
+        this.log('warning', `couldn't install it as an app: ${(err as Error).message}`, manifest.name)
+      }
+    }
     return this.summary(record)
   }
 
@@ -1094,6 +1271,7 @@ class PluginHost extends EventEmitter<{
     return {
       'app.get_version': () => app.getVersion(),
       'app.notify': (p) => {
+        if (this.notifyAsApp(record.id, String(p.title), String(p.message))) return null
         if (Notification.isSupported()) {
           new Notification({ title: String(p.title), body: String(p.message), icon: iconPath() }).show()
         }
@@ -1412,8 +1590,24 @@ class PluginHost extends EventEmitter<{
       case 'ui.toast':
         hudHost.toast(name, params)
         return
-      case 'ui.panel.open':
-        void openPanel(this.panelPlugin(record), params).catch((err) => this.log('error', `panel: ${(err as Error).message}`, name))
+      case 'ui.panel.open': {
+        // The app's window: the plugin marked it, it is the first one opened for app.open, or it opened as the app before.
+        const opening = this.appOpening.delete(record.id)
+        const asApp = opening || pluginApps.isAppPanel(record.id, params)
+        const spec = asApp ? this.appSpecOf(record) : null
+        void openPanel(this.panelPlugin(record), params, {
+          app: asApp,
+          ...(spec ? { appSize: { width: spec.width, height: spec.height } } : {}),
+          ...(record.action ? { openedBy: record.action } : opening && spec?.action ? { openedBy: spec.action } : {})
+        }).catch((err) => this.log('error', `panel: ${(err as Error).message}`, name))
+        return
+      }
+      case 'ui.panel.top':
+        try {
+          setPanelOnTop(record.id, viewId, params.on === true)
+        } catch (err) {
+          this.log('warning', (err as Error).message, name)
+        }
         return
       case 'ui.panel.close':
         closePanel(record.id, viewId)
@@ -1448,6 +1642,7 @@ class PluginHost extends EventEmitter<{
   private info(r: PluginRecord): PluginInfo {
     const m = r.manifest
     const grants = settings.get('pluginGrants')[r.id]
+    const app = m ? pluginApps.info(this.appSpecOf(r)!) : undefined
     return {
       id: r.id,
       name: m?.name ?? r.id,
@@ -1476,7 +1671,8 @@ class PluginHost extends EventEmitter<{
       linked: r.linked,
       blocked: [...r.blocked],
       ...(m && recentFailures(r.id, m.version) ? { failures: recentFailures(r.id, m.version) } : {}),
-      ...(m && isEvolved(r.id, m.version) ? { evolved: true } : {})
+      ...(m && isEvolved(r.id, m.version) ? { evolved: true } : {}),
+      ...(app ? { app } : {})
     }
   }
 

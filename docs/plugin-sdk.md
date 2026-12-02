@@ -2,7 +2,7 @@
 
 LlamaRun plugins are Python packages that hook into chats, talk to your models in chats, and use MCP tools, storage and notifications. They can also build UI that the app draws with its own components: a settings page, status cards, dialogs, toasts and windows. Plugins run on the **bundled CPython 3.13**, so users don't need Python installed. Each plugin runs **in its own process with only the permissions the user allowed**.
 
-- SDK version: **1.8** (`llamarun.__version__`). 1.8 adds [declared settings (`tunables`)](#declared-settings-sdk-18) and `app.report_failure`. 1.7 added [`contributes`, updates and plugins that improve themselves](#updates-versions-and-improvements-sdk-17). 1.6 added [the chat window and Settings](#the-chat-window-and-settings-sdk-16): code blocks a plugin draws, buttons, tool cards, status items, Settings pages and attach-menu entries. 1.5 added tool-call, session start and stop hooks, `llamarun.usage` and plugin skills. 1.3 added [tools for your models](#tools-for-your-models-needs-tools) and [installing MCP servers and plugins](#installing-mcp-servers-and-plugins-needs-install). 1.2 added [`llamarun.chats`](#llamarunchats-needs-chats) and [global shortcuts](#llamarunapp).
+- SDK version: **1.9** (`llamarun.__version__`). 1.9 adds [apps](#apps-sdk-19): a plugin window installed in the Start menu and on the desktop. 1.8 added [declared settings (`tunables`)](#declared-settings-sdk-18) and `app.report_failure`. 1.7 added [`contributes`, updates and plugins that improve themselves](#updates-versions-and-improvements-sdk-17). 1.6 added [the chat window and Settings](#the-chat-window-and-settings-sdk-16): code blocks a plugin draws, buttons, tool cards, status items, Settings pages and attach-menu entries. 1.5 added tool-call, session start and stop hooks, `llamarun.usage` and plugin skills. 1.3 added [tools for your models](#tools-for-your-models-needs-tools) and [installing MCP servers and plugins](#installing-mcp-servers-and-plugins-needs-install). 1.2 added [`llamarun.chats`](#llamarunchats-needs-chats) and [global shortcuts](#llamarunapp).
 - Examples:
   - [`examples/plugins/prompt_logger`](../examples/plugins/prompt_logger) uses the chat hooks and a settings page.
   - [`examples/plugins/ui_showcase`](../examples/plugins/ui_showcase) uses every kind of UI and exposes a service to other plugins.
@@ -76,6 +76,7 @@ To try it, go to **Settings → Plugins → Install from Disk** and pick the fol
 | `ui.panels` | no | TSX panels: `{"History": "ui/History.tsx"}`. See [TSX panels](#tsx-panels). |
 | `contributes` | no | What the plugin adds, by kind: `{"tools": ["screenshot"], "commands": ["capture"]}`. Kinds are `commands`, `tools`, `mcpServers`, `skills` and `surfaces`. Shown on the install card before anything installs (SDK 1.7). |
 | `tunables` | no | Settings declared up front, typed and bounded. See [Declared settings](#declared-settings-sdk-18) (SDK 1.8). |
+| `app` | no | Installable as an app of its own: `{"name", "icon", "width", "height", "action", "permissions", "shortcut"}`, all optional. See [Apps](#apps-sdk-19) (SDK 1.9). |
 
 Validation errors are reported per field and shown on the plugin's card.
 
@@ -320,9 +321,70 @@ panel.show()
   - `emit(event, payload)` sends an event without waiting.
   - `call(event, payload)` returns a promise of the handler's return value.
   - It also provides `close()`, `setTitle()` and `usePanel()`.
+  - In an installed app's window (SDK 1.9): `setAlwaysOnTop(on)` and `notify(title, body)`, each only with the matching [app permission](#app-permissions).
 - You can import `react` and files in your plugin folder, nothing else. Tailwind classes work: LlamaRun generates the ones your panel uses, against the app's theme.
 - LlamaRun compiles panels itself (with esbuild) when they open, and caches the result. There is no build step and nothing to install. For editor autocomplete, map the two modules to the type definitions in [`sdk/ts`](../sdk/ts). The ui_showcase example includes a `tsconfig.json`.
 - **Panels are sandboxed.** They run in a separate browser session with no network access (CSP plus a request filter), no Node.js, and no access to the app's API. They can only talk to their own plugin, through the bridge above, and LlamaRun checks every message.
+
+### Apps (SDK 1.9)
+
+A plugin window can be installed as an app. Llama Run then puts it in the Start menu and on the desktop. Opening it shows just that window, with its own taskbar button and icon. The chat window stays closed and Llama Run waits in the notification area. The window opens where it was last time and at the same size.
+
+An app is the plugin's own window, the same sandboxed panel as before, so it has exactly the power its panel has. Updates from the marketplace, self-repairs and changes the user asks for reach it by themselves because it is the same plugin. Installing or opening an app calls no model and needs no network, so it works offline with local models.
+
+**Declaring one.** Add `app` to plugin.json. Every field is optional, and a plugin without `app` can still be installed as one from its window's menu:
+
+```json
+"app": {
+  "name": "Daily Notes",
+  "icon": "assets/app.png",
+  "width": 720,
+  "height": 900,
+  "action": "Open notes",
+  "permissions": ["always_on_top", "shortcut"],
+  "shortcut": "Ctrl+Alt+N"
+}
+```
+
+| Field | Notes |
+|---|---|
+| `name` | The app's name in the Start menu, on the desktop and in its title bar. Defaults to the plugin's `name`. |
+| `icon` | A `.png` or `.ico` inside the plugin folder (256×256 looks best). Defaults to `icon.png`, then Llama Run's icon. |
+| `width`, `height` | The window's size the first time it opens (280–1600 by 200–1200). After that it opens at the user's size. |
+| `action` | The entry in `actions` that opens the window, for plugins that create their window there. |
+| `permissions` | [App permissions](#app-permissions) it asks for: `always_on_top`, `shortcut`, `notifications`, `tray`. |
+| `shortcut` | The key combination for the `shortcut` permission, with at least one modifier, like `"Ctrl+Alt+N"`. |
+
+**Which window opens.** When the app is opened, Llama Run asks the plugin to show its window. The first of these that applies is used:
+
+1. `on_app_open(self)`, if the plugin defines it.
+2. The panel created with `ui.panel(..., app=True)`. Create it in `on_load` so it exists before anything else runs.
+3. The window that opened as the app last time.
+4. The `app.action` action.
+5. The plugin's only panel, if it has exactly one.
+
+```python
+class Notes(llamarun.Plugin):
+    def on_load(self):
+        self.window = ui.panel("Notes", tsx="Notes", state={"notes": []}, app=True, width=720, height=900)
+        self.window.on("add", self.add)
+```
+
+<a id="app-permissions"></a>**Permissions.** There are three levels:
+
+- **By default** the app window is the plugin's panel under the same CSP and request filter: no network, no Node.js, only its own plugin.
+- **App permissions**, which the plugin declares in `app.permissions`. Each is asked about once, at install, in Llama Run's own dialog, and nothing is asked when it declares none. The plugin page has a switch for each.
+  - `always_on_top`: "Keep on top" in the window's menu, `setAlwaysOnTop(on)` in TSX, `panel.set_always_on_top(on)` in Python.
+  - `shortcut`: `app.shortcut` opens the app from anywhere while Llama Run runs.
+  - `notifications`: `notify(title, body)` in TSX shows a Windows notification with the app's icon, and a click opens the app. `app.notify` from Python then uses the app's icon too.
+  - `tray`: an icon next to the clock that opens the app. Its menu can hide it, which turns the permission off.
+- **Python permissions** stay as they were: the plugin process keeps the grants the user gave the plugin. An app gets nothing more.
+
+**Installing.** "Install as app" is in the menu at the top of the plugin's window and on its plugin page. Plugin code can't install itself: only the user can, from Llama Run's own controls. When a plugin with `app` is installed through `plugins.install` (Plugin Creator's "an app for X"), the install card has a ticked "Install as an app" box and the app permissions, so the user answers once. A plugin built as an app should declare `app`, make its window with `app=True`, and keep everything it needs local.
+
+**Removing.** "Remove app" on the window's menu or the plugin page deletes the shortcuts and keeps the plugin. Uninstalling the plugin removes its app too. Llama Run only deletes shortcut files it wrote that still open that app. If a file of the same name already exists and belongs to something else, Llama Run leaves it and names its shortcut "Name (Llama Run)".
+
+**Under the hood.** Shortcuts run Llama Run with `--plugin-app=<plugin id>` and carry an AppUserModelID of `com.krishbaidya.llamarun.app.<id>`, which the window uses too. A second launch goes to the running Llama Run. For testing, `LLAMARUN_SHORTCUTS_DIR` puts the shortcuts in `<dir>/Start Menu` and `<dir>/Desktop` instead of the real ones. Shortcuts made with `LLAMARUN_USER_DATA` set carry `--llamarun-user-data=<profile>`, so they open that profile and not the user's own.
 
 ### The chat window and Settings (SDK 1.6)
 
@@ -778,7 +840,8 @@ For each enabled plugin, the app starts `python -I -X utf8 -B -u plugin_host.py 
 
 - The app calls `plugin.load`, `events.before_text_generation`, `ui.event`, `services.call`, `settings.changed`, and so on.
 - Plugin code calls the app for `llm.*`, `mcp.*`, `app.*`, `ui.dialog`, `settings.*`, `services.*` and `shared.*`.
-- UI updates are notifications: `ui.hud`, `ui.toast`, `ui.panel.open`, `ui.render` and `ui.state`.
+- UI updates are notifications: `ui.hud`, `ui.toast`, `ui.panel.open`, `ui.render` and `ui.state`. In SDK 1.9 `ui.panel.open` can carry `"app": true`, and `ui.panel.top` asks to keep an app window on top.
+- Opening an installed app (SDK 1.9) sends the plugin `app.open` with `{"hint": {"tsx", "title", "action"}, "action"}`: what opened as the app before and `app.action`. The plugin shows its window, and the first panel it opens then becomes the app window.
 - The chat window's surfaces (SDK 1.6) are registered with requests (`renderers.register`, `buttons.register`, `toolcards.register`, `statusbar.set`, `pages.register`, `attachments.register`) so a missing permission raises in the plugin. The app asks the plugin back with `ui.render_block`, `ui.render_card`, `ui.button`, `ui.status_click` and `ui.attach`; Settings pages get `ui.event` like panels.
 
 `print()` output goes to stderr and ends up in `plugins.log`. The main process routes everything between plugins and checks every call against the caller's grants and dependencies.

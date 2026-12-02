@@ -505,6 +505,35 @@ class PluginRunner:
             raise RpcError(f"{action} failed: {exc}") from exc
         return True
 
+    def open_app(self, params: dict) -> bool:
+        """Show the app's window (SDK 1.9): ``on_app_open``, else the app panel, else what opened it before."""
+        inst = self.instance
+        if inst is None:
+            raise RpcError(f"{self.name} is not loaded")
+        hint = params.get("hint") or {}
+        actions = self.manifest.get("actions") or {}
+        try:
+            if getattr(type(inst), "on_app_open", None) is not getattr(llamarun.Plugin, "on_app_open"):
+                inst.on_app_open()
+                return True
+            panel = ui._app_panel(hint)
+            if panel is None:
+                action = hint.get("action") or params.get("action")
+                if action and action in actions:
+                    getattr(inst, actions[action])()
+                    return True
+                panel = ui._only_panel()
+            if panel is not None:
+                panel.show()
+                return True
+        except Exception as exc:
+            self._report("on_app_open")
+            raise RpcError(f"opening its window failed: {exc}") from exc
+        raise RpcError(
+            f"{self.name} has no window to open. Create it in on_load with ui.panel(..., app=True), define "
+            f"on_app_open(), or name the action that opens it as \"app\": {{\"action\": ...}} in plugin.json."
+        )
+
     def call_service(self, method: str, args: List[Any], kwargs: Dict[str, Any]) -> Any:
         if self.instance is None:
             raise RpcError(f"{self.name} is not loaded")
@@ -655,6 +684,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         # Notifications from the app: streamed chat replies and global shortcuts.
         "chats.stream": lambda p: chats._deliver(p),
         "app.shortcut": lambda p: app._shortcut_pressed(p),
+        # SDK 1.9: the plugin's app was opened (its shortcut, tray icon or a notification): show its window.
+        "app.open": runner.open_app,
         # A /command the plugin added was typed; the return value is posted as the reply.
         "commands.run": lambda p: chats._run_command(p),
     }

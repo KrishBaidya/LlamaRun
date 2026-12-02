@@ -128,6 +128,7 @@ export async function inspectPlugin(source: string, kind: PluginInspection['kind
       existing,
       hasRequirements: existsSync(join(root, 'requirements.txt')),
       ...(Object.keys(manifest.contributes).length ? { contributes: manifest.contributes } : {}),
+      ...(manifest.app ? { app: { name: manifest.app.name ?? manifest.name, permissions: manifest.app.permissions } } : {}),
       ...(checked ? { signed: checked.signed } : {})
     }
     inspected.set(`${kind}:${source}`, inspection)
