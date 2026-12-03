@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import type { SyncKind, SyncStatus } from '@shared/types'
-import { requestJson, ServerError } from '../server/client'
+import { requestJson, ServerError, SessionChangedError } from '../server/client'
 import { hashOf, stableJson } from './records'
 
 /**
@@ -29,6 +29,14 @@ export interface SyncAdapter {
   busy?(): boolean
   /** After a pull changed something (restart MCP servers, say). */
   changed?(): void | Promise<void>
+  /**
+   * A pulled record of a shape this version never uses (an MCP server that runs a command, synced
+   * before that stopped): never applied, and deleted from the account even if something of the same
+   * id stays here.
+   */
+  obsolete?(payload: unknown): boolean
+  /** Before each pull: tries again what an earlier pull couldn't apply here (a plugin download, say). */
+  retry?(): void | Promise<void>
 }
 
 export interface LocalRecord {
@@ -84,6 +92,8 @@ const MAX_PUSH_BYTES = 3_300_000
 /** A record's size in the push body. */
 const wireBytes = (data: string): number => Buffer.byteLength(JSON.stringify(data), 'utf8')
 const MAX_PUSH_RECORDS = 50
+/** What `known` holds for a pulled record that is never applied here (SyncAdapter.obsolete). */
+const OBSOLETE = 'obsolete'
 const CHANGE_DELAY_MS = 4_000
 const MIN_GAP_MS = 15_000
 const FOCUS_STALE_MS = 60_000
@@ -100,6 +110,8 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
   private skipped = new Set<string>()
   private conflicts = 0
   private adapters: Map<SyncKind, SyncAdapter>
+  /** Whether the account the running round belongs to is still the one signed in. */
+  private still: () => boolean = () => true
 
   constructor(
     adapters: SyncAdapter[],
@@ -197,6 +209,9 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
       const before = this.state.account
       this.state = { cursors: {}, known: {}, stamps: {}, account, ...(before ? { held: {} } : {}) }
     }
+    // Every request, retry and local write of this round belongs to this account: once someone else
+    // signs in (or nobody is), the round stops where it is.
+    this.still = () => this.account() === account
     try {
       for (const kind of ORDER) {
         const adapter = this.adapters.get(kind)
@@ -216,10 +231,21 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
       this.state.lastSyncedAt = Date.now()
       this.error = undefined
     } catch (err) {
+      if (err instanceof SessionChangedError) {
+        // Not this round's account anymore: the next round starts for whoever is signed in now.
+        this.request('timer', 2000)
+        return
+      }
       this.error = err instanceof ServerError && err.code === 'UNAUTHORIZED' ? 'Signed out: sign in to keep syncing.' : ((err as Error)?.message ?? String(err))
     } finally {
+      this.still = () => true
       this.persist()
     }
+  }
+
+  /** Stops the round when its account isn't signed in anymore. */
+  private check(): void {
+    if (!this.still()) throw new SessionChangedError()
   }
 
   private async syncKind(adapter: SyncAdapter): Promise<void> {
@@ -234,6 +260,7 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
       this.persist()
     }
     const held = new Set(this.state.held?.[kind] ?? [])
+    if (adapter.retry) await this.whileApplying(() => adapter.retry!())
 
     // Pull. From cursor 0 the pull sees everything the server has, so what it lacks can be uploaded.
     const full = !this.state.cursors[kind]
@@ -241,15 +268,18 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
     let after = this.state.cursors[kind] ?? 0
     let pulled = false
     for (;;) {
-      const page = await requestJson<PullPage>(`/api/v1/sync/${kind}?after=${after}`, { auth: 'required', timeoutMs: 60_000 })
+      const page = await requestJson<PullPage>(`/api/v1/sync/${kind}?after=${after}`, { auth: 'required', timeoutMs: 60_000, still: this.still })
+      this.check()
       for (const record of page.records) {
         seen.add(record.id)
         if (await this.merge(adapter, record, locals, known, stamps, held)) pulled = true
       }
+      // A page the server filtered down to nothing still moves the cursor: keep going while it does.
+      const moved = page.cursor > after
       after = page.cursor
       this.state.cursors[kind] = after
       this.persist()
-      if (!page.more || !page.records.length) break
+      if (!page.more || (!page.records.length && !moved)) break
     }
     if (pulled) {
       await this.whileApplying(() => adapter.changed?.())
@@ -276,16 +306,18 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
       pushes.push({ record: { id: local.id, updatedAt: Math.max(local.updatedAt || Date.now(), (k?.updatedAt ?? 0) + 1), data }, hash })
     }
     for (const [id, k] of Object.entries(known)) {
-      if (locals.has(id) || adapter.exists?.(id)) continue
+      if (locals.has(id) || (k.hash !== OBSOLETE && adapter.exists?.(id))) continue
       if (full && !seen.has(id)) delete known[id]
       else pushes.push({ record: { id, updatedAt: Math.max(Date.now(), k.updatedAt + 1), deleted: true }, hash: null })
     }
     for (const batch of batches(pushes)) {
+      this.check()
       const res = await requestJson<{ cursor: number; results: { id: string; status: 'applied' | 'stale' }[] }>(`/api/v1/sync/${kind}`, {
         method: 'POST',
         body: { records: batch.map((p) => p.record) },
         auth: 'required',
-        timeoutMs: 120_000
+        timeoutMs: 120_000,
+        still: this.still
       })
       let applied = 0
       res.results.forEach((result, i) => {
@@ -316,13 +348,24 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
     held: Set<string>
   ): Promise<boolean> {
     if (held.has(record.id)) {
-      // This account has its own record under the same id: its version wins, and the record is
-      // this account's from now on. Nothing of the earlier account's is copied or pushed.
+      // This account has its own record under the same id: its version replaces the earlier account's
+      // here, and only once it has, the record is this account's. A deletion (or anything that can't be
+      // applied) leaves the earlier account's record held: it stays here and is never uploaded to this one.
+      if (record.deleted) return false
+      let payload: unknown
+      try {
+        payload = JSON.parse(record.data ?? '')
+      } catch {
+        return false
+      }
+      if (adapter.obsolete?.(payload)) return false
+      await this.whileApplying(() => adapter.apply(record.id, payload))
       held.delete(record.id)
       const list = this.state.held?.[adapter.kind]
       if (list) this.state.held![adapter.kind] = list.filter((id) => id !== record.id)
       locals.delete(record.id)
-      delete known[record.id]
+      known[record.id] = { hash: hashOf(payload), updatedAt: record.updatedAt }
+      return true
     }
     const k = known[record.id]
     if (k && record.updatedAt <= k.updatedAt) return false
@@ -348,6 +391,11 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
     } catch {
       return false // not JSON: leave it
     }
+    if (adapter.obsolete?.(payload)) {
+      // Never applied; the push that follows deletes it from the account.
+      known[record.id] = { hash: OBSOLETE, updatedAt: record.updatedAt }
+      return false
+    }
     const remoteHash = hashOf(payload)
     if (local && localHash === remoteHash) {
       known[record.id] = { hash: remoteHash, updatedAt: record.updatedAt }
@@ -370,6 +418,7 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
   }
 
   private async whileApplying<T>(fn: () => T | Promise<T>): Promise<T> {
+    this.check()
     this.applyingDepth++
     try {
       return await fn()

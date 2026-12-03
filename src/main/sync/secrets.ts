@@ -38,6 +38,28 @@ function redactUrl(url: string | null | undefined): string | null | undefined {
   }
 }
 
+/**
+ * Whether a URL carries a credential where it can't be blanked without breaking the address: a path
+ * segment or fragment shaped like a key (https://mcp.example.com/s/<token>/sse). Such a server stays on
+ * the computer it was added on.
+ */
+export function urlHasPathSecret(url: string | null | undefined): boolean {
+  if (!url) return false
+  try {
+    const u = new URL(url)
+    const parts = [...u.pathname.split('/'), ...u.hash.replace(/^#/, '').split(/[/&=]/)].map((p) => {
+      try {
+        return decodeURIComponent(p)
+      } catch {
+        return p
+      }
+    })
+    return parts.some((p) => p && looksLikeToken(p))
+  } catch {
+    return false
+  }
+}
+
 function redactArg(arg: string, previous: string | undefined): string {
   if (SECRET_FLAG_VALUE.test(arg)) return arg.replace(SECRET_FLAG_VALUE, '$1')
   if (previous !== undefined && SECRET_FLAG.test(previous)) return ''

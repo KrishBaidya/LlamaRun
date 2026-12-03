@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { request } from '../src/main/server/client'
+import { request, SessionChangedError, setTokenSource } from '../src/main/server/client'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -19,5 +19,23 @@ describe('server requests', () => {
     const reading = res.body!.getReader().read()
     stop.abort()
     await expect(reading).rejects.toThrow(/aborted/)
+  })
+
+  it('send nothing once Stop was pressed while the token was being read, or the account changed', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const stop = new AbortController()
+    setTokenSource({
+      token: async () => {
+        stop.abort()
+        return 'access'
+      },
+      refresh: async () => false
+    })
+    await expect(request('/api/v1/llm/generate', { body: {}, auth: 'required', signal: stop.signal })).rejects.toThrow(/abort/i)
+    setTokenSource({ token: async () => 'access', refresh: async () => false })
+    await expect(request('/api/v1/sync/chats', { auth: 'required', still: () => false })).rejects.toBeInstanceOf(SessionChangedError)
+    expect(fetchMock).not.toHaveBeenCalled()
+    setTokenSource(null)
   })
 })

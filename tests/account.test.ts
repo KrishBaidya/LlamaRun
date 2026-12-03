@@ -208,11 +208,52 @@ describe('desktop sign-in', () => {
     expect(auth.token).toBe('')
   })
 
-  it('still accepts a token link from an older server, but only for a sign-in started here', async () => {
+  it('never takes a bare token link, even while a sign-in started here is pending', async () => {
     await startSignIn()
     vi.stubGlobal('fetch', vi.fn(async () => json(200, ME)))
     await auth.handleProtocolUrl('llama-run://auth?token=legacy-token')
-    expect(auth.token).toBe('legacy-token')
+    expect(auth.token).toBe('')
+  })
+
+  it('drops tokens whose code was still being traded when the user signed out or started another sign-in', async () => {
+    for (const interrupt of [() => auth.signOut(), () => auth.openLogin()]) {
+      const state = await startSignIn()
+      let answer!: () => void
+      const traded = new Promise<void>((resolve) => (answer = resolve))
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          if (url.endsWith('/api/v1/auth/exchange')) {
+            await traded
+            return json(200, { token: 'late', refreshToken: 'late-r', expiresIn: 3600 })
+          }
+          return json(200, ME)
+        })
+      )
+      const done = auth.handleProtocolUrl(`llama-run://auth?code=c1&state=${state}`)
+      await Promise.resolve()
+      interrupt()
+      answer()
+      await done
+      expect(auth.token).toBe('')
+    }
+  })
+
+  it('shows nobody as signed in for sync until the new account has been read', async () => {
+    let read!: () => void
+    const gate = new Promise<void>((resolve) => (read = resolve))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        await gate
+        return json(200, ME)
+      })
+    )
+    const signing = auth.setTokens({ token: 'access-2', refreshToken: 'r', expiresIn: 3600 })
+    expect(auth.accountId()).toBeNull()
+    read()
+    await signing
+    expect(auth.accountId()).toBe(ME.profile.email)
   })
 
   it('refreshes the access token once after a 401 and retries the request', async () => {

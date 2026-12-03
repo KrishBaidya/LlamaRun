@@ -19,10 +19,8 @@ const fileStorage: SyncStorage = {
 export const sync = new SyncEngine(
   adapters(),
   fileStorage,
-  () => {
-    const profile = auth.profile()
-    return profile.signedIn ? profile.email || 'account' : null
-  },
+  // The account, once it has been read for the tokens in use (auth clears it at every sign-in).
+  () => auth.accountId(),
   () => {
     const local = localOnlyChats().length
     return local ? { localChats: local } : {}

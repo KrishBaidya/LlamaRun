@@ -7,7 +7,7 @@ import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.j
 import type { McpAppRef, McpAppResource, McpServerConfig, McpServerStatus, McpToolInfo, SlashCommand } from '@shared/types'
 import { cleanCsp, MCP_APP_MIME, MCP_APPS_EXTENSION, toolUiMeta, type McpAppToolMeta } from '@shared/mcpApps'
 import { loadMcpConfig, saveMcpConfig } from './config'
-import { forgetSignIn, McpOAuthProvider } from './oauth'
+import { endpointOf, forgetSignIn, McpOAuthProvider } from './oauth'
 
 /** A server that needs the user to sign in before it can connect. */
 class SignInNeeded extends Error {}
@@ -117,6 +117,12 @@ const fits = (v: unknown): boolean => {
  * Keeps one live client per configured server and caches its tool list,
  * so prompts and plugins don't reconnect on every generation.
  */
+/** A model-facing tool name pinned to the server and tool it was offered as. */
+export interface McpToolBinding {
+  server: string
+  tool: string
+}
+
 class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
   private connections = new Map<string, Connection>()
   private generation = 0
@@ -243,12 +249,32 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     await this.start()
   }
 
-  async callTool(called: string, args: Record<string, unknown>): Promise<McpToolResult> {
+  /** Which server, and which of its tools, a model-facing name stands for right now. */
+  binding(called: string): McpToolBinding | undefined {
     const found = this.addressed().find((a) => a.name === called)
-    const conn = found?.conn
-    if (!found || !conn?.client) throw new Error(`MCP tool not found: ${called}`)
-    const name = found.tool.name
-    const result = await conn.client.callTool({ name, arguments: args })
+    return found && { server: found.conn.config.name, tool: found.tool.name }
+  }
+
+  /**
+   * Calls a tool by its model-facing name. With `bound` (what the name stood for when the model was
+   * offered it), the call goes to that server's tool or nowhere: names shift when a server is turned
+   * off or reconnects, and a call must never reach a different service than the one offered.
+   */
+  async callTool(called: string, args: Record<string, unknown>, bound?: McpToolBinding): Promise<McpToolResult> {
+    let conn: Connection | undefined
+    let name: string
+    if (bound) {
+      conn = this.connections.get(bound.server)
+      if (!conn?.client || !conn.tools.some((t) => t.name === bound.tool)) throw new Error(`${called} isn't available anymore: ${bound.server} was turned off or disconnected.`)
+      name = bound.tool
+    } else {
+      const found = this.addressed().find((a) => a.name === called)
+      conn = found?.conn
+      if (!found || !conn?.client) throw new Error(`MCP tool not found: ${called}`)
+      name = found.tool.name
+    }
+    const client = conn.client!
+    const result = await client.callTool({ name, arguments: args })
     const content = (result.content as unknown[]) ?? []
     const uri = conn.ui?.get(name)?.resourceUri
     if (!uri) return { content, isError: Boolean(result.isError) }
@@ -389,7 +415,7 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
       } else {
         if (!config.data.URL) throw new Error('No URL configured')
         const url = new URL(config.data.URL)
-        const auth = new McpOAuthProvider(config.name, interactive)
+        const auth = new McpOAuthProvider(config.name, interactive, undefined, endpointOf(config.data.URL))
         // Waits for the browser, then finishes signing in on the transport that asked.
         const finish = async (transport: { finishAuth(code: string): Promise<void> }): Promise<void> => {
           if (!interactive || !auth.code) throw new SignInNeeded('Sign in to use this server.')

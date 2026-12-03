@@ -120,6 +120,8 @@ class AuthService extends EventEmitter<{ changed: [UserProfile] }> {
   private avatarTried = new Set<string>()
   /** The state sent with the sign-in the user started (llama-run://auth must bring it back). */
   private pending: { state: string; verifier: string; at: number } | null = null
+  /** Goes up with every sign-in started here, so the answer to an earlier one is dropped. */
+  private attempt = 0
   /** Tokens kept in memory only, when the OS can't encrypt them (they're never written in plain text). */
   private session: { token: string; refreshToken?: string; expiresAt?: number } | null = null
   private refreshing: Promise<boolean> | undefined
@@ -246,6 +248,15 @@ class AuthService extends EventEmitter<{ changed: [UserProfile] }> {
     } satisfies StoredAuth)
   }
 
+  /**
+   * Who is signed in (their email), once the account has been read for the tokens in use; null
+   * when signed out or while a new sign-in's account is still being read. Sync binds to this.
+   */
+  accountId(): string | null {
+    const email = this.read().email
+    return this.token && email ? email : null
+  }
+
   profile(): UserProfile {
     const s = this.read()
     const signedIn = Boolean(this.token)
@@ -267,6 +278,7 @@ class AuthService extends EventEmitter<{ changed: [UserProfile] }> {
     const verifier = randomBytes(32).toString('base64url')
     const challenge = createHash('sha256').update(verifier).digest('base64url')
     this.pending = { state, verifier, at: Date.now() }
+    this.attempt++
     void shell.openExternal(serverUrl(`/login?state=${state}&code_challenge=${challenge}&code_challenge_method=S256`))
   }
 
@@ -281,10 +293,11 @@ class AuthService extends EventEmitter<{ changed: [UserProfile] }> {
   }
 
   /**
-   * Handles the sign-in deep link: `llama-run://auth?code=…&state=…` from the current server, whose code
-   * is traded for tokens, or `?token=…` from an older one. Either is accepted only while a sign-in the
-   * user started here is pending and, for a code, only with that sign-in's state, so a link from
-   * anywhere else can't sign the app into someone else's account.
+   * Handles the sign-in deep link `llama-run://auth?code=…&state=…`: accepted only while a sign-in the
+   * user started here is pending, only with that sign-in's state, and the code is good only with its
+   * PKCE verifier, so a link from anywhere else can't sign the app into someone else's account. A bare
+   * `?token=…` link (older servers, with no state or verifier) is never accepted. The tokens are kept
+   * only if nobody signed out, and no newer sign-in started, while the code was being traded.
    */
   async handleProtocolUrl(rawUrl: string): Promise<boolean> {
     if (!rawUrl.startsWith(`${PROTOCOL}://`)) return false
@@ -295,24 +308,25 @@ class AuthService extends EventEmitter<{ changed: [UserProfile] }> {
       return false
     }
     const code = params.get('code')
-    const token = params.get('token')
-    if (!code && !token) return false
+    if (!code && !params.get('token')) return false
     const pending = this.pending
     if (!pending || Date.now() - pending.at > SIGN_IN_WINDOW_MS) return true // not a sign-in started here: ignore it
-    if (code) {
-      if (params.get('state') !== pending.state) return true
-      this.pending = null
-      const tokens = await requestJson<DesktopTokens>('/api/v1/auth/exchange', { body: { code, state: pending.state, codeVerifier: pending.verifier }, auth: 'none', timeoutMs: 15_000 })
-      await this.setTokens(tokens)
-      return true
-    }
+    if (!code || params.get('state') !== pending.state) return true
     this.pending = null
-    await this.setTokens({ token: token! })
+    const epoch = this.epoch
+    const attempt = this.attempt
+    const tokens = await requestJson<DesktopTokens>('/api/v1/auth/exchange', { body: { code, state: pending.state, codeVerifier: pending.verifier }, auth: 'none', timeoutMs: 15_000 })
+    if (this.epoch !== epoch || this.attempt !== attempt) return true
+    await this.setTokens(tokens)
     return true
   }
 
   async setTokens(tokens: DesktopTokens): Promise<void> {
     this.epoch++
+    // Until the account is read for these tokens, nobody is shown or synced as signed in: the stored
+    // name and email may be the previous account's.
+    const { name: _n, email: _e, photoURL: _p, uid: _u, plan: _pl, usage: _us, fetchedAt: _f, ...rest } = this.read()
+    writeJson(this.path, { ...EMPTY, ...rest, name: EMPTY.name, email: '', photoURL: '' } satisfies StoredAuth)
     this.storeTokens(tokens)
     // A refresh already in flight was for the previous token; read the account again for this one.
     await this.inflight
@@ -382,6 +396,7 @@ class AuthService extends EventEmitter<{ changed: [UserProfile] }> {
 
   private clear(): void {
     this.epoch++
+    this.pending = null
     clearTimeout(this.refreshTimer)
     this.session = null
     writeJson(this.path, EMPTY)

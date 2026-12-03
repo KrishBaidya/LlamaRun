@@ -445,6 +445,9 @@ export async function rollbackPlugin(id: string, version: string): Promise<Plugi
       // A kept copy with its packages brings them back as they were; otherwise they're installed again.
       if (!hasDeps(staging)) await installRequirements(p.folder)
       setOrigin(p.id, { version })
+      // A store plugin put back to an earlier store release syncs as that release, not the one it replaced.
+      const { markFromStore, storePlugins } = await import('./storeOrigin')
+      if (storePlugins()[p.id]) markFromStore(p.id, version)
     })
   } finally {
     rmSync(staging, { recursive: true, force: true })

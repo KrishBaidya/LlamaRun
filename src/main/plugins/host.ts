@@ -32,7 +32,7 @@ import { iconPath, logsDir, pluginDataDir, pluginsDir, pythonExecutable } from '
 import { settings } from '../settings'
 import { openChatWindow } from '../windows/chat'
 import { Broker, type BrokerPeer } from './broker'
-import { installPlugin, removePluginFolder } from './install'
+import { installPlugin, installRequirements, removePluginFolder } from './install'
 import { confirmPluginInstall, directoryServer, listServers, requestMcpServer, searchDirectory } from './installRequests'
 import { searchMarketplace } from './marketplace'
 import { orderPlugins, readManifest, type PluginManifest } from './manifest'
@@ -705,6 +705,9 @@ class PluginHost extends EventEmitter<{
     const record = this.records.get(id)
     if (!record?.manifest) throw new Error(`Unknown plugin: ${id}`)
     const allowed = effectiveGrants(record.manifest.permissions, grants)
+    // A plugin installed without a review (synced from the user's other computer) gets its packages
+    // only now that it's approved.
+    if (!record.linked && existsSync(join(record.folder, 'requirements.txt')) && !existsSync(join(record.folder, '.deps'))) await installRequirements(record.folder)
     settings.set({ pluginGrants: { ...settings.get('pluginGrants'), [id]: allowed } })
     await this.restartPlugin(record)
     return this.list

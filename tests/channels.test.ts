@@ -354,7 +354,24 @@ describe('the channel hub', () => {
     expect(await channelHub.complete('telegram', 'stranger', 'command', '')).toEqual([])
   })
 
+  it('drops a message that was waiting its turn when its sender is blocked meanwhile', async () => {
+    port.busy.mockReturnValue(false)
+    await channelHub.onMessage('telegram', me, 'start a chat')
+    port.busy.mockReturnValue(true)
+    port.ask.mockClear()
+    const run = channelHub.onMessage('telegram', me, 'do something')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(sent.at(-1)!.text).toContain('Queued')
+    channelHub.block('telegram', '42')
+    const before = sent.length
+    port.busy.mockReturnValue(false)
+    await run
+    expect(port.ask).not.toHaveBeenCalled()
+    expect(sent.length).toBe(before)
+  })
+
   it('ignores blocked people, and caps how many strangers can wait', async () => {
+    port.ask.mockClear()
     channelHub.block('telegram', '42')
     const before = sent.length
     await channelHub.onMessage('telegram', me, 'let me in')

@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
+import { wentToCloud } from '@shared/chatSync'
 import type { Chat, ChatAttachment, ChatMessage, McpServerConfig, Settings } from '@shared/types'
 import { chatService } from '../chats/service'
 import { chatStore } from '../chats/store'
 import { isCloudModel } from '../llm/models'
 import { isServerConfig, loadMcpConfig, saveMcpConfig } from '../mcp/config'
 import { mcp } from '../mcp/manager'
-import { forgetSignIn } from '../mcp/oauth'
+import { endpointOf, forgetSignIn } from '../mcp/oauth'
 import { mcpConfigPath, userDataPath } from '../paths'
 import { settings } from '../settings'
 import { isNewer } from '@shared/semver'
@@ -16,7 +17,7 @@ import { storePlugins } from '../plugins/storeOrigin'
 import { readJson, writeJson } from '../jsonFile'
 import { SKILL_META, skillsDir, skillStore, type SkillMeta } from '../skills/store'
 import { idOf } from './records'
-import { redactServer, withLocalSecrets } from './secrets'
+import { redactServer, urlHasPathSecret, withLocalSecrets } from './secrets'
 import type { LocalRecord, SyncAdapter } from './engine'
 
 /**
@@ -88,22 +89,37 @@ const mtime = (path: string): number => {
 export const isRemoteServer = (s: McpServerConfig): boolean =>
   s.mcpType === 'SSE' && typeof s.data.URL === 'string' && s.data.URL.trim() !== '' && !s.data.Command
 
+/** A remote server that syncs: one whose address carries a credential in its path stays on this computer. */
+const syncsServer = (s: McpServerConfig): boolean => isRemoteServer(s) && !urlHasPathSecret(s.data.URL)
+
 export const mcpAdapter: SyncAdapter = {
   kind: 'mcp',
   list: () => {
     const updatedAt = Math.floor(mtime(mcpConfigPath()))
     return loadMcpConfig()
-      .filter(isRemoteServer)
+      .filter(syncsServer)
       .map((s) => ({ id: idOf('mcp', s.name), updatedAt, payload: redactServer(s) }))
   },
-  // A local server's old record is ignored; it isn't listed here, so the next push deletes it from the account.
+  // An old record of a server that runs a command is never applied, and the push deletes it from the account.
+  obsolete: (payload) => !isServerConfig(payload) || !isRemoteServer(payload),
+  // A remote server on the account that can't be added here (a local server already has its name) isn't
+  // a deletion to pass on: other computers keep it.
+  exists: (id) => loadMcpConfig().some((s) => idOf('mcp', s.name) === id && !isRemoteServer(s)),
   apply: (id, payload) => {
     if (!isServerConfig(payload) || !isRemoteServer(payload) || idOf('mcp', payload.name) !== id) return
     const servers = loadMcpConfig()
     const local = servers.find((s) => s.name === payload.name)
     // A local server of the same name here stays as it is.
     if (local && !isRemoteServer(local)) return
-    saveMcpConfig([...servers.filter((s) => s.name !== payload.name), withLocalSecrets(payload, local)])
+    const next = withLocalSecrets(payload, local)
+    if (local && endpointOf(local.data.URL) !== endpointOf(next.data.URL)) {
+      // Moved to another address on the other computer: this computer's sign-in and "Always allow" for
+      // its app were given to the old address, so neither carries over to the new one.
+      forgetSignIn(local.name)
+      const trusted = settings.get('mcpAppsTrusted') ?? []
+      if (trusted.includes(local.name)) settings.set({ mcpAppsTrusted: trusted.filter((n) => n !== local.name) })
+    }
+    saveMcpConfig([...servers.filter((s) => s.name !== payload.name), next])
   },
   remove: (id) => {
     const servers = loadMcpConfig()
@@ -250,47 +266,97 @@ const setNotHere = (id: string, missing: boolean): void => {
   writeJson(notHereFile(), missing ? [...rest, id] : rest)
 }
 
+/**
+ * Store versions the other computer has that couldn't install here yet (offline, the store down, an
+ * update that asks for more): tried again with growing gaps, and meanwhile what this computer lists for
+ * the plugin is that version, so its older one isn't pushed back over it.
+ */
+interface Pending {
+  version: string
+  tries: number
+  at: number
+}
+const pendingFile = (): string => userDataPath('sync-plugins-pending.json')
+const pendingPlugins = (): Record<string, Pending> => readJson<Record<string, Pending>>(pendingFile(), {})
+const setPending = (pluginId: string, version: string | null): void => {
+  const all = pendingPlugins()
+  if (version === null) delete all[pluginId]
+  else all[pluginId] = { version, tries: all[pluginId]?.version === version ? all[pluginId].tries + 1 : 1, at: Date.now() }
+  writeJson(pendingFile(), all)
+}
+/** 10 minutes after the first failure, doubling up to a day. */
+const retryGap = (tries: number): number => Math.min(10 * 60_000 * 2 ** Math.max(0, tries - 1), 24 * 60 * 60_000)
+
 export async function syncedPlugins(): Promise<PluginPayload[]> {
   const { pluginHost } = await import('../plugins/host')
   const store = storePlugins()
-  return pluginHost.list.filter((p) => !p.linked && PLUGIN_ID.test(p.id) && store[p.id]).map((p) => ({ id: p.id, version: store[p.id] }))
+  const pending = pendingPlugins()
+  return pluginHost.list
+    .filter((p) => !p.linked && PLUGIN_ID.test(p.id) && store[p.id])
+    .map((p) => {
+      const waiting = pending[p.id]?.version
+      return { id: p.id, version: waiting && isNewer(waiting, store[p.id]) ? waiting : store[p.id] }
+    })
+}
+
+/** Installs (or updates to) a store version the other computer has; false when it couldn't. */
+async function installSynced(p: PluginPayload): Promise<boolean> {
+  const id = idOf('plugin', p.id)
+  const { pluginHost } = await import('../plugins/host')
+  const installed = pluginHost.list.find((x) => x.id === p.id)
+  const store = storePlugins()
+  try {
+    if (installed) {
+      setPending(p.id, null)
+      // A plugin of the same id that isn't the store's (built here, linked, bundled) stays as it is.
+      if (installed.linked || !store[p.id]) {
+        setNotHere(id, true)
+        return true
+      }
+      // An update that asks for more than was granted here fails, and waits for "Update" in Settings › Plugins.
+      if (isNewer(p.version, store[p.id])) await (await import('../plugins/updater')).updatePlugin(installed, p.version, true)
+      setNotHere(id, false)
+      return true
+    }
+    const { downloadPlugin } = await import('../plugins/marketplace')
+    const { discardReview, installPlugin } = await import('../plugins/install')
+    const inspection = await downloadPlugin(p.id, p.version, true)
+    try {
+      if (inspection.id !== p.id || inspection.version !== p.version) throw new Error(`the download is ${inspection.id} ${inspection.version}`)
+      // Nothing is granted and no packages are installed until the user approves it here (Settings › Plugins).
+      await installPlugin(inspection.source, 'zip', [], { awaitConsent: true })
+    } finally {
+      discardReview(inspection.source, 'zip')
+    }
+    await pluginHost.reload()
+    setNotHere(id, false)
+    setPending(p.id, null)
+    return true
+  } catch (err) {
+    if (!installed) setNotHere(id, true)
+    setPending(p.id, p.version)
+    pluginHost.log('warning', `couldn't install ${p.id} ${p.version} from your other computer: ${(err as Error).message}`)
+    return false
+  }
 }
 
 export const pluginsAdapter: SyncAdapter = {
   kind: 'plugins',
   list: async () => (await syncedPlugins()).map((payload) => ({ id: idOf('plugin', payload.id), updatedAt: 0, payload })),
-  exists: (id) => notHere().includes(id),
+  exists: (id) => notHere().includes(id) || Object.keys(pendingPlugins()).some((p) => idOf('plugin', p) === id),
+  retry: async () => {
+    for (const [pluginId, p] of Object.entries(pendingPlugins())) {
+      if (Date.now() - p.at >= retryGap(p.tries)) await installSynced({ id: pluginId, version: p.version })
+    }
+  },
   apply: async (id, payload) => {
     const p = payload as PluginPayload
     if (!p || typeof p.id !== 'string' || !PLUGIN_ID.test(p.id) || typeof p.version !== 'string' || idOf('plugin', p.id) !== id) return
-    const { pluginHost } = await import('../plugins/host')
-    const installed = pluginHost.list.find((x) => x.id === p.id)
-    const store = storePlugins()
-    try {
-      if (installed) {
-        // A plugin of the same id that isn't the store's (built here, linked, bundled) stays as it is.
-        if (installed.linked || !store[p.id]) return setNotHere(id, true)
-        if (isNewer(p.version, store[p.id])) await (await import('../plugins/updater')).updatePlugin(installed, p.version, true)
-        return setNotHere(id, false)
-      }
-      const { downloadPlugin } = await import('../plugins/marketplace')
-      const { discardReview, installPlugin } = await import('../plugins/install')
-      const inspection = await downloadPlugin(p.id, p.version, true)
-      try {
-        if (inspection.id !== p.id || inspection.version !== p.version) throw new Error(`the download is ${inspection.id} ${inspection.version}`)
-        await installPlugin(inspection.source, 'zip', [])
-      } finally {
-        discardReview(inspection.source, 'zip')
-      }
-      await pluginHost.reload()
-      setNotHere(id, false)
-    } catch (err) {
-      setNotHere(id, true)
-      pluginHost.log('warning', `couldn't install ${p.id} ${p.version} from your other computer: ${(err as Error).message}`)
-    }
+    await installSynced(p)
   },
   remove: async (id) => {
     setNotHere(id, false)
+    for (const p of Object.keys(pendingPlugins())) if (idOf('plugin', p) === id) setPending(p, null)
     const plugin = (await syncedPlugins()).find((p) => idOf('plugin', p.id) === id)
     if (!plugin) return
     const { pluginHost } = await import('../plugins/host')
@@ -359,7 +425,7 @@ export function boundChat(incoming: Chat, local: Chat | undefined): Chat {
  */
 export function chatSyncs(chat: Chat): boolean {
   // Not the model picked for the next message: choosing a cloud model sends nothing until the user writes.
-  return chat.synced === true || chat.messages.some((m) => !!m.model && isCloudModel(m.model))
+  return chat.synced === true || chat.messages.some((m) => wentToCloud(m, isCloudModel))
 }
 
 /** Each chat's synced form as of its last save: an unchanged chat isn't copied (or hashed) again every round. */

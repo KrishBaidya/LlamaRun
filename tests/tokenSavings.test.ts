@@ -84,7 +84,7 @@ describe('deferred MCP tools', () => {
 
     // A tool that wasn't loaded still works when called by name, and is loaded from then on.
     await bridge.call('canva-export-design', { field_0: 'x' })
-    expect(callMcp).toHaveBeenCalledWith('canva-export-design', { field_0: 'x' })
+    expect(callMcp).toHaveBeenCalledWith('canva-export-design', { field_0: 'x' }, undefined)
     expect(bridge.tools.map((t) => t.name).at(-1)).toBe('canva-export-design')
     vi.restoreAllMocks()
   })

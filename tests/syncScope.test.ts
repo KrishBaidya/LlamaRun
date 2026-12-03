@@ -83,6 +83,38 @@ describe('what leaves this computer', () => {
     expect(stored.get(idOf('mcp', 'docs'))?.data).toContain('mcp.example.com')
   })
 
+  it('keeps a remote server on the account when a local server here has its name, and pages past filtered pages', async () => {
+    const remoteDocs = JSON.stringify({ name: 'files', mcpType: 'SSE', data: { URL: 'https://mcp.example.com/files' } })
+    let posted: unknown[] = []
+    const pages = [
+      { records: [], cursor: 3, more: true },
+      { records: [{ id: idOf('mcp', 'files'), updatedAt: 1000, deleted: false, data: remoteDocs }], cursor: 4, more: false }
+    ]
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string, init?: RequestInit) => {
+        if ((init?.method ?? 'GET') === 'GET') return json(pages.shift() ?? { records: [], cursor: 4, more: false })
+        const body = JSON.parse(String(init!.body)) as { records: unknown[] }
+        posted = [...posted, ...body.records]
+        return json({ cursor: 5, results: (body.records as { id: string }[]).map((r) => ({ id: r.id, status: 'applied' })) })
+      })
+    )
+    saveMcpConfig([local])
+    let state: Partial<SyncState> = {}
+    const engine = new SyncEngine([{ ...mcpAdapter, changed: undefined }], { load: () => state, save: (s) => (state = structuredClone(s)) }, () => 'someone@example.com')
+    await engine.syncNow()
+    engine.stop()
+    expect(pages).toEqual([])
+    expect(loadMcpConfig()).toEqual([local])
+    expect(posted).toEqual([])
+  })
+
+  it('keeps a server whose address carries a key in its path on this computer', () => {
+    saveMcpConfig([remote, { name: 'zap', mcpType: 'SSE', data: { URL: 'https://mcp.example.com/s/8f3kQ9x2Lm7vB4nR1tY6wZ0pA5cE2gH8/sse' } }])
+    expect((mcpAdapter.list() as { payload: McpServerConfig }[]).map((r) => r.payload.name)).toEqual(['docs'])
+  })
+
   it('lists only plugins installed from the store, as their id and store version', async () => {
     host.list = [
       { id: 'news_digest', linked: false }, // built here by Plugin Creator: never marked

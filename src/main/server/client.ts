@@ -30,6 +30,14 @@ export interface TokenSource {
 
 let tokens: TokenSource | null = null
 
+/** The account signed in or out while a request that belongs to the earlier one was on its way. */
+export class SessionChangedError extends Error {
+  constructor() {
+    super('Signed in as someone else, or signed out, while this was on its way.')
+    this.name = 'SessionChangedError'
+  }
+}
+
 export function setTokenSource(source: TokenSource | null): void {
   tokens = source
 }
@@ -46,6 +54,11 @@ export interface RequestOptions {
   /** Give up after this long (ms). Streams pass none. */
   timeoutMs?: number
   headers?: Record<string, string>
+  /**
+   * The request belongs to one account's session (a sync round): checked right before every send,
+   * the retry after a 401 included, so it never goes out with another account's token.
+   */
+  still?: () => boolean
 }
 
 export const serverUrl = (path: string): string => `${BASE_SERVER_URL}${path}`
@@ -54,6 +67,9 @@ export const serverUrl = (path: string): string => `${BASE_SERVER_URL}${path}`
 export async function request(path: string, options: RequestOptions = {}): Promise<Response> {
   const auth = options.auth ?? 'optional'
   const send = async (token: string): Promise<Response> => {
+    // Stopped while the token was being read or refreshed: nothing goes out.
+    if (options.signal?.aborted) throw options.signal.reason ?? new DOMException('This operation was aborted', 'AbortError')
+    if (options.still && !options.still()) throw new SessionChangedError()
     const headers: Record<string, string> = { Accept: 'application/json', ...options.headers }
     if (options.body !== undefined) headers['Content-Type'] = 'application/json'
     if (auth !== 'none' && token) headers.Authorization = `Bearer ${token}`

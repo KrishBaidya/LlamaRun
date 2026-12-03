@@ -713,6 +713,9 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
     }
     // A reply is running: this message waits its turn here, then goes in the same way as any other (as a
     // remote message, with its files, and answered in this chat), not as if it had been typed on the desktop.
+    // Blocked, removed or disconnected while this waited or ran: nothing more goes in from them, and
+    // nothing more goes back to them.
+    const allowed = (): boolean => this.live.get(id) === channel && this.record(id).paired.includes(paired)
     let release = (): void => {}
     if (paired.chatId && port.busy(paired.chatId)) {
       const chatId = paired.chatId
@@ -723,8 +726,9 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
       this.lanes.set(chatId, lane)
       void lane.then(() => this.lanes.get(chatId) === lane && this.lanes.delete(chatId))
       await before
-      while (port.busy(chatId)) await new Promise((r) => setTimeout(r, QUEUE_POLL_MS))
+      while (port.busy(chatId) && allowed()) await new Promise((r) => setTimeout(r, QUEUE_POLL_MS))
     }
+    if (!allowed()) return release()
     const typing = setInterval(() => void channel.typing(from.peer), 4500)
     void channel.typing(from.peer)
     let unwatch = (): void => {}
@@ -739,6 +743,7 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
       }
       unwatch =
         port.watch?.(run.chatId, (event) => {
+          if (!allowed()) return
           if (event.type === 'delta') stream?.add(event.text)
           else if (event.type === 'tool') stream?.tool(`Using ${event.tool.name}…`)
           else if (event.type === 'tool-done') {
@@ -749,7 +754,7 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
         }) ?? unwatch
       const done = await run.done
       unwatch()
-      if (done.status === 'cancelled') return void (await stream?.abandon())
+      if (done.status === 'cancelled' || !allowed()) return void (await stream?.abandon())
       if (done.status === 'error') {
         await stream?.abandon()
         return reply(`Something went wrong: ${done.error ?? 'the reply failed'}`)
@@ -764,7 +769,7 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
     } catch (err) {
       unwatch()
       await stream?.abandon()
-      await reply(`Couldn't send that to Llama Run: ${(err as Error).message}`)
+      if (allowed()) await reply(`Couldn't send that to Llama Run: ${(err as Error).message}`)
     } finally {
       clearInterval(typing)
       release()

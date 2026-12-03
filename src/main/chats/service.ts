@@ -210,6 +210,8 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
   // Many MCP tools: names only, behind tool_search; what the model loads joins the list for the rest of the chat.
   const defer = shouldDefer(mcpTools)
   const mcpByName = new Map(mcpTools.map((t) => [t.name, t]))
+  // Each MCP name stays bound to the server and tool it was offered as for the whole reply.
+  const mcpBound = new Map(mcpTools.map((t) => [t.name, mcp.binding(t.name)]))
   const loaded = defer ? loadedToolsOf(options.chatId) : []
   const search = defer ? toolSearchTool(catalogFor(options.chatId, mcpTools)) : undefined
   const loadedTools = (): McpToolInfo[] => loaded.map((n) => mcpByName.get(n)).filter((t): t is McpToolInfo => !!t)
@@ -274,7 +276,7 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
                   generate,
                   readOnly: planNow()
                 })
-              : (load([name]), mcp.callTool(name, args))
+              : (load([name]), mcp.callTool(name, args, mcpBound.get(name)))
   // Long results go to a file with a preview, where read_file can page through them (not for scripts: they get it all).
   // Llama Run's own read_file: a plugin's tool of that name can't open the local file the preview points to.
   const spill = own.some((t) => t.name === 'read_file')

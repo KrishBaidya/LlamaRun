@@ -83,7 +83,8 @@ export function hardline(command: string): string | null {
 /**
  * Whether the command uses shell syntax the rules can't see through: command substitution ($(…), `…`,
  * <(…)), expansions that run code (${…}, @(…)), a lone & (background job in sh, call operator mid-line in
- * PowerShell), or redirection into a file. PowerShell and sh run those as more work than the words a rule
+ * PowerShell), redirection into a file, or an unquoted ( or { (a PowerShell expression or script block such
+ * as `Write-Output (Get-Date)`, which runs Get-Date on its own; a subshell or command group in sh). PowerShell and sh run those as more work than the words a rule
  * matched, so a rule never allows them on its own; the user is asked as for any command no rule covers.
  */
 export function beyondRules(command: string): boolean {
@@ -100,6 +101,7 @@ export function beyondRules(command: string): boolean {
       quote = c
       continue
     }
+    if (c === '(' || c === '{') return true
     if (c === '&') {
       if (command[i + 1] === '&') {
         i++

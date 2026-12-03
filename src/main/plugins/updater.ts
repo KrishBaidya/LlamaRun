@@ -46,9 +46,11 @@ async function installUpdate(plugin: PluginInfo, version: string, inspection: Pl
   const asksMore = inspection.permissions.map((p) => p.id).filter((p) => !plugin.granted.includes(p))
   if (asksMore.length) throw new Error(`${plugin.name} ${version} asks for ${asksMore.join(', ')}: update it from Settings › Plugins to review that.`)
   let info: PluginInfo | undefined
+  // The publisher's key and floor, the grants and the store version are saved only once it has loaded.
+  let record: (() => void) | undefined
   try {
     info = await pluginHost.swap(plugin.id, async () => {
-      await installPlugin(inspection.source, 'zip', plugin.granted)
+      await installPlugin(inspection.source, 'zip', plugin.granted, { deferRecord: (save) => (record = save) })
     })
   } catch (err) {
     // The install stops before it touches the installed version, unless the folder was already swapped.
@@ -59,6 +61,7 @@ async function installUpdate(plugin: PluginInfo, version: string, inspection: Pl
     await rollbackPlugin(plugin.id, plugin.version)
     throw new Error(`${plugin.name} ${version} didn't load (${info?.error ?? info?.state}), so ${plugin.version} was put back.`)
   }
+  record?.()
   await (await import('./selfRepair')).carryOver(plugin.id, before, readManifest(plugin.folder))
   return info
 }

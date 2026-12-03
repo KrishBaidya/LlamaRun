@@ -25,6 +25,19 @@ interface Saved {
   client?: OAuthClientInformationMixed
   tokens?: OAuthTokens
   verifier?: string
+  /** The server address (origin and path) these were made for: never sent to another one. */
+  endpoint?: string
+}
+
+/** The address a sign-in belongs to: origin and path, without the query or fragment. */
+export function endpointOf(url: string | null | undefined): string {
+  if (!url) return ''
+  try {
+    const u = new URL(url)
+    return `${u.origin}${u.pathname}`
+  } catch {
+    return url
+  }
 }
 
 const storePath = (): string => userDataPath('mcp-auth.json')
@@ -119,7 +132,9 @@ export class McpOAuthProvider implements OAuthClientProvider {
   constructor(
     private readonly name: string,
     private readonly interactive: boolean,
-    private readonly open: (url: string) => Promise<void> = (url) => shell.openExternal(url)
+    private readonly open: (url: string) => Promise<void> = (url) => shell.openExternal(url),
+    /** The server's address: what was saved for another address (the URL changed) isn't used or sent. */
+    private readonly endpoint?: string
   ) {}
 
   get redirectUrl(): string {
@@ -141,11 +156,12 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   private load(): Saved {
-    return readAll()[this.name] ?? {}
+    const saved = readAll()[this.name] ?? {}
+    return this.endpoint && saved.endpoint && saved.endpoint !== this.endpoint ? {} : saved
   }
 
   private save(patch: Partial<Saved>): void {
-    writeOne(this.name, { ...this.load(), ...patch })
+    writeOne(this.name, { ...this.load(), ...patch, ...(this.endpoint ? { endpoint: this.endpoint } : {}) })
   }
 
   clientInformation(): OAuthClientInformationMixed | undefined {

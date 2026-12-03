@@ -23,6 +23,7 @@ const tool = (name: string, server: string) => ({ name, server, description: '',
 describe('chatTools', () => {
   it('offers MCP and plugin tools together and calls each where it lives', async () => {
     vi.spyOn(mcp, 'tools').mockReturnValue([tool('search', 'github')])
+    vi.spyOn(mcp, 'binding').mockReturnValue({ server: 'github', tool: 'search' })
     const modelTools = vi.spyOn(pluginHost, 'modelTools').mockReturnValue([tool('create_plugin', 'Plugin Creator')])
     const callMcp = vi.spyOn(mcp, 'callTool').mockResolvedValue({ content: [{ type: 'text', text: 'mcp' }] })
     const callPlugin = vi.spyOn(pluginHost, 'callModelTool').mockResolvedValue({ content: [{ type: 'text', text: 'plugin' }] })
@@ -33,9 +34,14 @@ describe('chatTools', () => {
     expect(modelTools).toHaveBeenCalledWith(new Set(['search']))
     await bridge.call('search', { q: 1 })
     await bridge.call('create_plugin', { name: 'x' })
-    expect(callMcp).toHaveBeenCalledWith('search', { q: 1 })
+    // Bound to the server it was offered from, for the whole reply.
+    expect(callMcp).toHaveBeenCalledWith('search', { q: 1 }, { server: 'github', tool: 'search' })
     expect(callPlugin).toHaveBeenCalledWith('create_plugin', { name: 'x' })
     vi.restoreAllMocks()
+  })
+
+  it('never sends a call to another server when the one a tool was offered from is gone', async () => {
+    await expect(mcp.callTool('search', { q: 1 }, { server: 'github', tool: 'search' })).rejects.toThrow(/isn't available anymore: github/)
   })
 
   it("puts Llama Run's own tools first, keeps their names, and calls them itself", async () => {

@@ -243,6 +243,41 @@ describe('sync with the account', () => {
     expect(server.stored('chats')[0].deleted).toBe(false)
   })
 
+  it('stops a round when another account signs in while it runs, so nothing of the first goes to the second', async () => {
+    const server = fakeServer()
+    const a = make('first@example.com')
+    a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: 1000, text: 'mine' })
+    // The second account signs in while the first pull is on its way back.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        const res = await server.fetch(input, init)
+        a.me.account = 'second@example.com'
+        return res
+      })
+    )
+    await a.engine.syncNow()
+    expect(server.fetch.mock.calls.filter((c) => (c[1]?.method ?? 'GET') === 'POST')).toEqual([])
+    expect(a.engine.status().error).toBeUndefined()
+  })
+
+  it('keeps the first account’s record held when the second account has it deleted', async () => {
+    const first = fakeServer()
+    vi.stubGlobal('fetch', first.fetch)
+    const a = make('first@example.com')
+    a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: 1000, text: 'first' })
+    await a.engine.syncNow()
+
+    const second = fakeServer()
+    await second.fetch('https://x/api/v1/sync/chats', { method: 'POST', body: JSON.stringify({ records: [{ id: 'c1', updatedAt: 500, deleted: true }] }) })
+    vi.stubGlobal('fetch', second.fetch)
+    a.me.account = 'second@example.com'
+    await a.engine.syncNow()
+    await a.engine.syncNow()
+    expect(second.stored('chats')).toEqual([expect.objectContaining({ id: 'c1', deleted: true })])
+    expect(a.chats.get('c1')?.text).toBe('first')
+  })
+
   it('starts over when a different account signs in, without deleting anything from the first one', async () => {
     const first = fakeServer()
     vi.stubGlobal('fetch', first.fetch)
