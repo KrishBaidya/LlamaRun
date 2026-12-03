@@ -332,7 +332,7 @@ A plugin window can be installed as an app. Llama Run then puts it in the Start 
 
 An app is the plugin's own window, the same sandboxed panel as before, so it has exactly the power its panel has. Updates from the marketplace, self-repairs and changes the user asks for reach it by themselves because it is the same plugin. Installing or opening an app calls no model and needs no network, so it works offline with local models.
 
-**Declaring one.** Add `app` to plugin.json. Every field is optional, and a plugin without `app` can still be installed as one from its window's menu:
+**Declaring one.** Add `app` to plugin.json. Every field is optional. Llama Run never reads a plugin's code to decide whether it has a window. A plugin without `app` becomes installable once it declares TSX panels under `ui`, or once it has opened a Llama Run window (from then on, Install as app is in that window's menu and on its plugin page):
 
 ```json
 "app": {

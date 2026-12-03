@@ -55,7 +55,7 @@ import {
   setPanelState,
   setPanelTitle
 } from './ui/panels'
-import { APP_PERMISSIONS as APP_PERMISSION_LABELS, AppExtras, appSpec, pluginApps, realExtrasDeps, windowsOf, type AppPanelHint, type AppSpec, type PluginWindows } from './apps'
+import { APP_PERMISSIONS as APP_PERMISSION_LABELS, AppExtras, appSpec, pluginApps, realExtrasDeps, windowsOf, type AppPanelHint, type AppSpec } from './apps'
 import { openSettings } from '../windows/settings'
 import { pluginSettings } from './ui/settingsForms'
 import { attachmentFiles, renderedHtml, SurfaceRegistry } from './surfaces'
@@ -138,8 +138,6 @@ interface PluginRecord {
   commands?: Map<string, [string, string]>
   /** Theme CSS it applies to the app's windows. */
   css?: string
-  /** Which windows its code can open, for the version it was read at (see windowsOf). */
-  windows?: { version: string; found: PluginWindows }
   /** The action running now (a window it opens can then be opened again by its app). */
   action?: string
 }
@@ -299,7 +297,6 @@ class PluginHost extends EventEmitter<{
       record.linked = linked
       record.problem = undefined
       try {
-        record.windows = undefined
         record.manifest = readManifest(folder)
       } catch (err) {
         record.manifest = null
@@ -757,6 +754,7 @@ class PluginHost extends EventEmitter<{
     }
     // Its app goes with it: shortcuts, icon, keyboard shortcut and tray icon.
     if (pluginApps.remove(id)) this.extras?.sync()
+    pluginApps.forgetWindows(id)
     if (record?.linked) {
       const links = { ...settings.get('pluginLinks') }
       delete links[id]
@@ -793,16 +791,9 @@ class PluginHost extends EventEmitter<{
       name: record.manifest.name,
       folder: record.folder,
       app: record.manifest.app,
-      windows: this.windowsOfRecord(record),
+      windows: windowsOf(record.manifest?.panels, pluginApps.hasSeenWindow(record.id)),
       actions: Object.keys(record.manifest.actions ?? {})
     })
-  }
-
-  /** Which windows the plugin's code can open, read once per version. */
-  private windowsOfRecord(record: PluginRecord): PluginWindows {
-    const version = record.manifest?.version ?? ''
-    if (record.windows?.version !== version) record.windows = { version, found: windowsOf(record.folder, record.manifest?.panels) }
-    return record.windows.found
   }
 
   /** Sets up installed apps' keyboard shortcuts and tray icons (with those app permissions) and their jump lists (their actions). */
@@ -1702,11 +1693,8 @@ class PluginHost extends EventEmitter<{
       case 'ui.panel.open': {
         // The app's window: the plugin marked it, it is the first one opened for app.open, or it opened as the app before.
         const opening = this.appOpening.delete(record.id)
-        // It opens Llama Run windows, whatever reading its code found: it can be installed as an app.
-        if (!this.windowsOfRecord(record).panel) {
-          record.windows = { version: record.manifest?.version ?? '', found: { panel: true } }
-          this.emitChanged()
-        }
+        // It opens Llama Run windows: it can be installed as an app from now on.
+        if (pluginApps.sawWindow(record.id)) this.emitChanged()
         const asApp = opening || pluginApps.isAppPanel(record.id, params)
         const spec = asApp ? this.appSpecOf(record) : null
         void openPanel(this.panelPlugin(record), params, {

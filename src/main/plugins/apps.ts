@@ -368,7 +368,7 @@ export interface AppSpec {
   permissions: PluginAppPermission[]
   shortcut?: string
   declared: boolean
-  /** The windows its code can open (see windowsOf). */
+  /** The windows it declares or was seen to open (see windowsOf). */
   windows: PluginWindows
   /** Its actions now (an opener is only one of these). */
   actions?: readonly string[]
@@ -376,82 +376,19 @@ export interface AppSpec {
 
 /** Which kinds of window a plugin's code can open. */
 export interface PluginWindows {
-  /** Llama Run windows (ui.panel, or panels declared in plugin.json): these can be installed as apps. */
+  /** Llama Run windows (panels declared in plugin.json, or one it opened): these can be installed as apps. */
   panel: boolean
 }
 
 export const NO_WINDOWS: PluginWindows = { panel: false }
 
-const PANEL_CALL = /\bui\s*\.\s*panel\s*\(/
-// `from llamarun.ui import panel` (also `import Panel, panel as p`, or in parentheses over several lines).
-const PANEL_IMPORT = /^[ \t]*from[ \t]+llamarun\.ui[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)/gm
-const SCAN_MAX_FILE_BYTES = 500_000
-
-/** Does this Python source open a Llama Run window? Comments don't count. */
-export function opensPanel(source: string): boolean {
-  const code = source.replace(/^[ \t]*#.*$/gm, '')
-  if (PANEL_CALL.test(code)) return true
-  for (const match of code.matchAll(PANEL_IMPORT)) {
-    for (const part of match[1].replace(/[()]/g, '').split(',')) {
-      const m = /^\s*panel(?:\s+as\s+([A-Za-z_]\w*))?\s*$/.exec(part.replace(/#.*$/gm, ''))
-      if (m && new RegExp(`(^|[^\\w.])${m[1] ?? 'panel'}\\s*\\(`, 'm').test(code.replace(match[0], ''))) return true
-    }
-  }
-  return false
-}
-const SCAN_SKIP = new Set(['.deps', '__pycache__', '.git', '.venv', 'node_modules', 'tests', '.pytest_cache'])
-const SCAN_EXTENSIONS = new Set(['.py', '.pyw'])
-const SCAN_MAX_FILES = 200
-const SCAN_MAX_BYTES = 2_000_000
-
 /**
- * Whether a plugin can open a Llama Run window, read from its code. Windows of its own (tkinter, Qt, wx, a program
- * it starts), HUD overlays and toasts don't count: those can't be installed as apps. Read once per version (the host
- * caches it); nothing runs.
+ * Whether a plugin can open a Llama Run window, from what it declares (TSX panels under "ui" in plugin.json) and
+ * what Llama Run has seen it do (a window it opened). Its code is never read for this: a plugin that wants to be an
+ * app from the start declares "app" (Plugin Creator writes it).
  */
-export function windowsOf(folder: string, declaredPanels: Record<string, string> = {}): PluginWindows {
-  const found: PluginWindows = { panel: Object.keys(declaredPanels).length > 0 }
-  let files = 0
-  let bytes = 0
-  const walk = (dir: string, depth: number): void => {
-    if (depth > 6 || found.panel) return
-    let names: string[]
-    try {
-      names = readdirSync(dir)
-    } catch {
-      return
-    }
-    for (const name of names) {
-      if (SCAN_SKIP.has(name) || files >= SCAN_MAX_FILES || bytes >= SCAN_MAX_BYTES) continue
-      const full = join(dir, name)
-      let st: ReturnType<typeof lstatSync>
-      try {
-        // lstat: links (and junctions) are never followed out of the plugin's folder.
-        st = lstatSync(full)
-      } catch {
-        continue
-      }
-      if (st.isSymbolicLink()) continue
-      if (st.isDirectory()) {
-        walk(full, depth + 1)
-      } else if (st.isFile() && SCAN_EXTENSIONS.has(extname(name).toLowerCase())) {
-        // Sized before reading: a huge file is skipped, and the total stays under the cap.
-        if (st.size > SCAN_MAX_FILE_BYTES || bytes + st.size > SCAN_MAX_BYTES) continue
-        files++
-        bytes += st.size
-        let text: string
-        try {
-          text = readFileSync(full, 'utf8')
-        } catch {
-          continue
-        }
-        if (!found.panel && opensPanel(text)) found.panel = true
-      }
-      if (found.panel) return
-    }
-  }
-  walk(folder, 0)
-  return found
+export function windowsOf(declaredPanels: Record<string, string> = {}, seen = false): PluginWindows {
+  return { panel: seen || Object.keys(declaredPanels).length > 0 }
 }
 
 export function appSpec(
@@ -573,6 +510,41 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
 
   constructor(private readonly deps: AppDeps) {
     super()
+  }
+
+  private seen: Record<string, true> | null = null
+
+  /** Plugins seen opening a Llama Run window (kept across restarts and updates, so they stay installable). */
+  private get seenStore(): Record<string, true> {
+    if (!this.seen) {
+      const raw = this.deps.files.read(join(this.deps.dataDir(), 'windows.json'))
+      try {
+        const parsed = raw ? (JSON.parse(raw.toString('utf8')) as unknown) : {}
+        this.seen = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, true>) : {}
+      } catch {
+        this.seen = {}
+      }
+    }
+    return this.seen
+  }
+
+  hasSeenWindow(id: string): boolean {
+    return this.seenStore[id] === true
+  }
+
+  /** Remembers that the plugin opened a Llama Run window. Returns whether that is news. */
+  sawWindow(id: string): boolean {
+    if (this.hasSeenWindow(id)) return false
+    this.seenStore[id] = true
+    this.deps.files.write(join(this.deps.dataDir(), 'windows.json'), JSON.stringify(this.seenStore, null, 2))
+    return true
+  }
+
+  /** Forgets what was seen of a plugin that was uninstalled. */
+  forgetWindows(id: string): void {
+    if (!this.hasSeenWindow(id)) return
+    delete this.seenStore[id]
+    this.deps.files.write(join(this.deps.dataDir(), 'windows.json'), JSON.stringify(this.seenStore, null, 2))
   }
 
   private get store(): Record<string, InstalledApp> {

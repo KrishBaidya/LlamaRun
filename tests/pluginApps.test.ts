@@ -1,7 +1,6 @@
 // Plugin windows installed as apps (SDK 1.9): shortcuts, launch arguments, app permissions and removal.
 // The shell and the filesystem are fakes: nothing here touches the real Start menu or desktop.
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ShortcutDetails } from 'electron'
@@ -32,7 +31,7 @@ const toasts: string[] = []
 vi.spyOn(hudHost, 'toast').mockImplementation((_name, params) => void toasts.push(String(params.message)))
 const { validateManifest } = await import('../src/main/plugins/manifest')
 const { badgeBitmap, badgeText, monogramBitmap, monogramColour, monogramLetter } = await import('../src/main/plugins/monogram')
-const { AppExtras, NO_WINDOWS, PluginApps, aumidFor, appSpec, commandLine, findAppShortcuts, parseCommandLine, opensPanel, windowsOf, driftOf, encodeIco, fileNameFor, fitBounds, jumpTasksFor, pluginActionArg, pluginAppArg, profileArg, sourceAppArg, withoutDrift } = apps
+const { AppExtras, NO_WINDOWS, PluginApps, aumidFor, appSpec, commandLine, findAppShortcuts, parseCommandLine, windowsOf, driftOf, encodeIco, fileNameFor, fitBounds, jumpTasksFor, pluginActionArg, pluginAppArg, profileArg, sourceAppArg, withoutDrift } = apps
 type JumpTask = import('../src/main/plugins/apps').JumpTask
 
 const START = join('F:', 'Users', 'u', 'Start Menu', 'Programs')
@@ -522,39 +521,27 @@ describe('app permissions', () => {
 })
 
 describe('which plugins can open a window', () => {
-  const folderWith = (files: Record<string, string>): string => {
-    const dir = mkdtempSync(join(tmpdir(), 'lr-windows-'))
-    for (const [rel, text] of Object.entries(files)) {
-      mkdirSync(dirname(join(dir, rel)), { recursive: true })
-      writeFileSync(join(dir, rel), text)
-    }
-    return dir
-  }
-
-  it("finds Llama Run windows in its code; overlays and windows of its own (tkinter, Qt) don't count", () => {
-    expect(windowsOf(folderWith({ 'p/__init__.py': 'from llamarun import ui\npanel = ui.panel("Notes", tsx="notes.tsx")\n' }))).toEqual({ panel: true })
-    expect(windowsOf(folderWith({ 'p/__init__.py': 'from llamarun import ui\nui.hud("hi")\nui.toast("x")\n' }))).toEqual(NO_WINDOWS)
-    expect(windowsOf(folderWith({ 'p/__init__.py': 'import tkinter as tk\n' }))).toEqual(NO_WINDOWS)
-    // Panels it declares count; its installed packages and tests don't.
-    expect(windowsOf(folderWith({ 'p/__init__.py': '' }), { main: 'main.tsx' })).toEqual({ panel: true })
-    expect(windowsOf(folderWith({ '.deps/x/x.py': 'ui.panel("x")\n', 'tests/t.py': 'ui.panel("t")\n', 'p/__init__.py': 'x = 1\n' }))).toEqual(NO_WINDOWS)
+  it('counts panels it declares and a window it was seen opening, never its code', () => {
+    expect(windowsOf()).toEqual(NO_WINDOWS)
+    expect(windowsOf({ main: 'main.tsx' })).toEqual({ panel: true })
+    expect(windowsOf({}, true)).toEqual({ panel: true })
   })
 
-  it('reads panel imported by name, and not one in a comment', () => {
-    expect(opensPanel('from llamarun.ui import panel\nw = panel("Notes")\n')).toBe(true)
-    expect(opensPanel('from llamarun.ui import (\n    Panel,\n    panel as open_window,\n)\nopen_window("Notes")\n')).toBe(true)
-    expect(opensPanel('from llamarun.ui import panel\n')).toBe(false)
-    expect(opensPanel('from llamarun.ui import toast\nx.panel("a")\n')).toBe(false)
-    expect(opensPanel('# ui.panel("Notes") would open a window\n    # ui.panel("x")\n')).toBe(false)
+  it('remembers a plugin that opened a window across restarts, until it is uninstalled', () => {
+    const f = fakes()
+    const store = f.make()
+    expect(store.hasSeenWindow('notes')).toBe(false)
+    expect(store.sawWindow('notes')).toBe(true)
+    expect(store.sawWindow('notes')).toBe(false)
+    expect(f.make().hasSeenWindow('notes')).toBe(true)
+    f.make().forgetWindows('notes')
+    expect(f.make().hasSeenWindow('notes')).toBe(false)
   })
 
-  it('skips huge files and never follows a link out of the folder', () => {
-    const outside = folderWith({ 'w.py': 'from llamarun import ui\nui.panel("x")\n' })
-    const linked = folderWith({ 'p/__init__.py': 'x = 1\n' })
-    symlinkSync(outside, join(linked, 'p', 'elsewhere'), 'junction')
-    expect(windowsOf(linked)).toEqual(NO_WINDOWS)
-    const huge = folderWith({ 'p/big.py': `${'#'.repeat(600_000)}\nui.panel("x")\n` })
-    expect(windowsOf(huge)).toEqual(NO_WINDOWS)
+  it('reads a damaged list as empty', () => {
+    const f = fakes()
+    f.disk.set(join(DATA, 'windows.json'), Buffer.from('[1,2'))
+    expect(f.make().hasSeenWindow('notes')).toBe(false)
   })
 })
 
@@ -862,10 +849,13 @@ describe('through the plugin host', () => {
     expect(toasts).toContain("Gone isn't installed any more")
   })
 
-  it('offers an app for a plugin with a Llama Run window that declares none, and opens it with the action the user picks', async () => {
+  it('offers an app for a plugin that declares none once it opened a Llama Run window, and opens it with the action the user picks', async () => {
     plugin('tk_clock', undefined, { actions: { 'Show clock': 'show', Reset: 'reset' }, code: 'from llamarun import ui\nclock = ui.panel("Clock", tsx="clock.tsx")\n' })
     plugin('quiet_tool', undefined, { code: 'import tkinter\n' })
     await pluginHost.reload()
+    // Its code isn't read: until it opens a window, nothing says it has one.
+    expect(pluginHost.list.find((p) => p.id === 'tk_clock')?.app).toBeUndefined()
+    pluginApps.sawWindow('tk_clock')
     expect(pluginHost.list.find((p) => p.id === 'tk_clock')?.app).toMatchObject({ declared: false, installed: false })
     expect(pluginHost.list.find((p) => p.id === 'quiet_tool')?.app).toBeUndefined()
 
@@ -879,6 +869,7 @@ describe('through the plugin host', () => {
     expect(pluginHost.list.find((p) => p.id === 'tk_clock')?.app?.opensWith).toBeUndefined()
     await expect(pluginHost.setAppAction('quiet_tool', null)).rejects.toThrow(/isn't installed as an app/)
     await pluginHost.remove('tk_clock')
+    expect(pluginApps.hasSeenWindow('tk_clock')).toBe(false)
     await pluginHost.remove('quiet_tool')
   })
 
