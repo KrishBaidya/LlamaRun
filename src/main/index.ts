@@ -21,7 +21,7 @@ import { pluginHost } from './plugins/host'
 import { startRoutines } from './routines/scheduler'
 import { hudHost } from './plugins/ui/hud'
 import { registerPanelScheme } from './plugins/ui/panels'
-import { pluginAppArg, profileArg } from './plugins/apps'
+import { LLAMARUN_AUMID, pluginActionArg, pluginAppArg, profileArg } from './plugins/apps'
 import { settings } from './settings'
 import { createTray } from './tray'
 import { openOnboarding } from './windows/onboarding'
@@ -62,6 +62,9 @@ if (profile) {
 
 /** `--plugin-app=<id>`: started from a plugin app's shortcut, to open just that app's window. */
 const launchApp = pluginAppArg(process.argv)
+/** With it, `--plugin-action=<action>`: a task from the app's jump list, run instead of opening its window. */
+const launchAction = launchApp ? pluginActionArg(process.argv) : null
+const appOptions = (action: string | null): { action?: string } => (action === null ? {} : { action })
 
 // Plugin panels load from their own scheme; it must be registered before 'ready'.
 registerPanelScheme()
@@ -130,7 +133,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', (_e, argv) => {
     const url = protocolUrlIn(argv)
     const pluginApp = pluginAppArg(argv)
-    if (pluginApp) void pluginHost.openApp(pluginApp).catch((err) => logCrash('plugin app', err))
+    if (pluginApp) void pluginHost.openApp(pluginApp, appOptions(pluginActionArg(argv))).catch((err) => logCrash('plugin app', err))
     else if (url) handleProtocolUrl(url)
     else if (settings.get('isFirstRun')) openOnboarding()
     else showOverlay('second-instance')
@@ -158,7 +161,7 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
-    if (process.platform === 'win32') app.setAppUserModelId('com.krishbaidya.llamarun')
+    if (process.platform === 'win32') app.setAppUserModelId(LLAMARUN_AUMID)
     analytics.start(settings.get('isFirstRun'))
     registerIpc()
     createTray()
@@ -186,7 +189,7 @@ if (!app.requestSingleInstanceLock()) {
       await pluginHost.start()
       // Installed apps' keyboard shortcuts and tray icons (the ones the user allowed).
       pluginHost.startApps()
-      if (launchApp) void pluginHost.openApp(launchApp)
+      if (launchApp) void pluginHost.openApp(launchApp, appOptions(launchAction))
       // Then keep them up to date with the marketplace.
       startPluginUpdates()
       // And repair the AI-built ones when they fail (and what failed before this version of Llama Run).

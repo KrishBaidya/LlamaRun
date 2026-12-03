@@ -305,7 +305,9 @@ class PluginHost extends EventEmitter<{
       // An update may rename the app or change its icon: its shortcuts follow.
       if (record.manifest && pluginApps.get(id)) {
         try {
-          if (pluginApps.refresh(this.appSpecOf(record)!)) this.extras?.sync()
+          pluginApps.refresh(this.appSpecOf(record)!)
+          // Also new or renamed actions: its jump list follows (only what changed is rewritten).
+          this.extras?.sync()
         } catch (err) {
           this.log('warning', `couldn't refresh its app shortcuts: ${(err as Error).message}`, record.manifest.name)
         }
@@ -791,9 +793,14 @@ class PluginHost extends EventEmitter<{
     return record.windows.found
   }
 
-  /** Sets up the keyboard shortcuts and tray icons of installed apps (with those app permissions). */
+  /** Sets up installed apps' keyboard shortcuts and tray icons (with those app permissions) and their jump lists (their actions). */
   startApps(): void {
-    this.extras ??= new AppExtras(pluginApps, realExtrasDeps((message) => this.log('warning', message)), (id) => void this.openApp(id))
+    this.extras ??= new AppExtras(
+      pluginApps,
+      realExtrasDeps((message) => this.log('warning', message)),
+      (id) => void this.openApp(id),
+      (id) => Object.keys(this.records.get(id)?.manifest?.actions ?? {})
+    )
     this.extras.sync()
   }
 
@@ -803,9 +810,10 @@ class PluginHost extends EventEmitter<{
 
   /**
    * Opens a plugin's app window (from its shortcut, keyboard shortcut, tray icon or notification). The plugin
-   * opens it itself (`app.open`), so it is the plugin's own window. No model is called.
+   * opens it itself (`app.open`), so it is the plugin's own window. With `action` (a task on its jump list), that
+   * action runs instead, starting the plugin first if needed. No model is called.
    */
-  async openApp(id: string): Promise<void> {
+  async openApp(id: string, options: { action?: string } = {}): Promise<void> {
     const installed = pluginApps.get(id)
     await this.start()
     const record = this.records.get(id)
@@ -833,6 +841,21 @@ class PluginHost extends EventEmitter<{
       const why = record.state === 'needs-consent' ? 'It needs your approval first.' : record.state === 'disabled' ? 'Its plugin is turned off.' : record.error ?? record.problem ?? 'Its plugin didn’t start.'
       hudHost.toast('Llama Run', { message: `${name} couldn’t open`, description: why, kind: 'error' })
       openSettings(`/plugins/${id}`)
+      return
+    }
+    if (options.action !== undefined) {
+      this.appOpening.delete(id)
+      const action = options.action
+      if (!(action in (record.manifest.actions ?? {}))) {
+        hudHost.toast('Llama Run', { message: `${name} has no “${action.slice(0, 80)}” any more`, description: 'Its jump list is updated.', kind: 'info' })
+        this.extras?.sync()
+        return
+      }
+      try {
+        await this.runAction(id, action)
+      } catch (err) {
+        hudHost.toast('Llama Run', { message: `${name}: ${action} failed`, description: (err as Error).message.slice(0, 300), kind: 'error' })
+      }
       return
     }
     // Already open: bring that window forward instead of asking the plugin (which might open a second one).

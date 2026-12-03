@@ -31,7 +31,8 @@ const toasts: string[] = []
 vi.spyOn(hudHost, 'toast').mockImplementation((_name, params) => void toasts.push(String(params.message)))
 const { validateManifest } = await import('../src/main/plugins/manifest')
 const { monogramBitmap, monogramColour, monogramLetter } = await import('../src/main/plugins/monogram')
-const { AppExtras, NO_WINDOWS, PluginApps, aumidFor, appSpec, commandLine, windowsOf, driftOf, encodeIco, fileNameFor, fitBounds, pluginAppArg, profileArg, sourceAppArg, withoutDrift } = apps
+const { AppExtras, NO_WINDOWS, PluginApps, aumidFor, appSpec, commandLine, windowsOf, driftOf, encodeIco, fileNameFor, fitBounds, jumpTasksFor, pluginActionArg, pluginAppArg, profileArg, sourceAppArg, withoutDrift } = apps
+type JumpTask = import('../src/main/plugins/apps').JumpTask
 
 const START = join('F:', 'Users', 'u', 'Start Menu', 'Programs')
 const DESKTOP = join('F:', 'Users', 'u', 'Desktop')
@@ -295,6 +296,61 @@ describe('app permissions', () => {
     store.remove('notes')
     extras.sync()
     expect(registered.size).toBe(0)
+  })
+
+  it('puts its actions on its taskbar button’s jump list, rewriting it only when they change', () => {
+    const f = fakes()
+    const store = f.make()
+    const lists: [string, JumpTask[] | null][] = []
+    let actions = ['New note', 'Search']
+    const extras = new AppExtras(
+      store,
+      {
+        registerShortcut: () => true,
+        unregisterShortcut: () => undefined,
+        addTray: () => ({ destroy: () => undefined }),
+        setJumpList: (aumid, tasks) => void lists.push([aumid, tasks]),
+        launcher: () => ({ target: 'C:\\Program Files\\Llama Run\\Llama Run.exe', args: [] }),
+        log: () => undefined
+      },
+      () => undefined,
+      (id) => (id === 'notes' ? actions : [])
+    )
+    store.install(spec(), [])
+    extras.sync()
+    expect(lists).toHaveLength(1)
+    const [aumid, tasks] = lists[0]
+    expect(aumid).toBe('com.krishbaidya.llamarun.app.notes')
+    expect(tasks!.map((t) => [t.title, t.args])).toEqual([
+      ['New note', '--plugin-app=notes "--plugin-action=New note"'],
+      ['Search', '--plugin-app=notes --plugin-action=Search']
+    ])
+    expect(tasks![0]).toMatchObject({ type: 'task', program: 'C:\\Program Files\\Llama Run\\Llama Run.exe', iconPath: store.get('notes')!.icon, iconIndex: 0 })
+
+    extras.sync()
+    expect(lists).toHaveLength(1) // nothing changed
+    actions = ['Search']
+    extras.sync()
+    expect(lists[1][1]!.map((t) => t.title)).toEqual(['Search'])
+    actions = []
+    extras.sync()
+    expect(lists[2]).toEqual([aumid, null])
+    actions = ['Search']
+    extras.sync()
+    store.remove('notes')
+    extras.sync()
+    expect(lists.at(-1)).toEqual([aumid, null])
+  })
+
+  it('reads the action of a jump-list task, and lists at most ten', () => {
+    expect(pluginActionArg(['x.exe', '--plugin-app=notes', '--plugin-action=New note'])).toBe('New note')
+    expect(pluginActionArg(['x.exe', '"--plugin-action=New note"'])).toBe('New note')
+    expect(pluginActionArg(['x.exe', '--plugin-app=notes'])).toBeNull()
+    expect(pluginActionArg(['x.exe', '--plugin-action='])).toBeNull()
+    expect(pluginActionArg(['x.exe', `--plugin-action=${'a'.repeat(101)}`])).toBeNull()
+    expect(pluginActionArg(['x.exe', '--plugin-action=a\nb'])).toBeNull()
+    const many = Array.from({ length: 14 }, (_, i) => `A${i}`)
+    expect(jumpTasksFor({ id: 'n', name: 'N', icon: 'i.ico' }, [...many, 'has "quotes"'], { target: 't', args: [] })).toHaveLength(10)
   })
 
   it('logs a shortcut another app already took instead of failing', () => {
@@ -669,6 +725,39 @@ describe('through the plugin host', () => {
     expect(opened()).toBe(2)
     windows.appOpen = false
     await pluginHost.remove('focus_app')
+  }, 60_000)
+
+  it('runs the action of a jump-list task, starting the plugin if needed, and not one it no longer has', async () => {
+    const code = [
+      'import llamarun',
+      'from llamarun import app',
+      'class P(llamarun.Plugin):',
+      '    def new_note(self):',
+      '        with open(app.get_data_dir() / "ran", "a") as f:',
+      '            f.write("n")',
+      '    def on_app_open(self):',
+      '        with open(app.get_data_dir() / "ran", "a") as f:',
+      '            f.write("o")',
+      ''
+    ].join('\n')
+    plugin('task_app', { name: 'Tasks' }, { code, actions: { 'New note': 'new_note' } })
+    await pluginHost.reload()
+    await pluginHost.installApp('task_app')
+    const ran = () => {
+      try {
+        return readFileSync(join(pluginDataDir(), 'task_app', 'ran'), 'utf8')
+      } catch {
+        return ''
+      }
+    }
+    await pluginHost.openApp('task_app', { action: 'New note' })
+    await pluginHost.openApp('task_app', { action: 'New note' })
+    expect(ran()).toBe('nn')
+    toasts.length = 0
+    await pluginHost.openApp('task_app', { action: 'Gone' })
+    expect(ran()).toBe('nn')
+    expect(toasts).toContain('Tasks has no “Gone” any more')
+    await pluginHost.remove('task_app')
   }, 60_000)
 
   it('asks about extra app permissions once, at install, and installs nothing when cancelled', async () => {

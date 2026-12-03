@@ -15,9 +15,15 @@ import { monogramBitmap, monogramColour, monogramLetter } from './monogram'
 import { APP_PERMISSION_IDS, type PluginAppManifest } from './manifest'
 
 export const APP_ARG = '--plugin-app'
+/** With --plugin-app: run this action of the app (a task on its taskbar button's jump list) instead of opening it. */
+export const ACTION_ARG = '--plugin-action'
+/** At most this many of a plugin's actions go on its jump list. */
+export const MAX_JUMP_TASKS = 10
 /** Shortcuts made from a separate profile (LLAMARUN_USER_DATA) open that profile, not the user's own. */
 export const PROFILE_ARG = '--llamarun-user-data'
-const AUMID_PREFIX = 'com.krishbaidya.llamarun.app.'
+/** Llama Run's own AppUserModelID (its taskbar button). */
+export const LLAMARUN_AUMID = 'com.krishbaidya.llamarun'
+const AUMID_PREFIX = `${LLAMARUN_AUMID}.app.`
 /** Plugin ids are folder names made of these (see install.ts idFor). */
 const PLUGIN_ID = /^[A-Za-z0-9_.-]{1,100}$/
 
@@ -38,6 +44,41 @@ export function pluginAppArg(argv: readonly string[]): string | null {
     if (PLUGIN_ID.test(id) && id !== '.' && id !== '..') return id
   }
   return null
+}
+
+/** The action in `--plugin-action=<action>` (a jump-list task), or null. Its name is checked against the plugin's actions later. */
+export function pluginActionArg(argv: readonly string[]): string | null {
+  const arg = argv.find((a) => a.startsWith(`${ACTION_ARG}=`) || a.startsWith(`"${ACTION_ARG}=`))
+  const action = arg?.replace(/^"(.*)"$/, '$1').slice(ACTION_ARG.length + 1)
+  // eslint-disable-next-line no-control-regex
+  return action && action.length <= 100 && !/[\u0000-\u001f"]/.test(action) ? action : null
+}
+
+/** A task on an app's jump list (Electron's JumpListItem of type "task"). */
+export interface JumpTask {
+  type: 'task'
+  title: string
+  description: string
+  program: string
+  args: string
+  iconPath: string
+  iconIndex: number
+}
+
+/** The jump-list tasks for an installed app: one per action, each running it through --plugin-action. */
+export function jumpTasksFor(record: { id: string; name: string; icon: string }, actions: readonly string[], launcher: { target: string; args: string[] }): JumpTask[] {
+  return actions
+    .filter((a) => a && a.length <= 100 && !a.includes('"'))
+    .slice(0, MAX_JUMP_TASKS)
+    .map((action) => ({
+      type: 'task',
+      title: action,
+      description: `${record.name}: ${action}`,
+      program: launcher.target,
+      args: [...launcher.args, `${APP_ARG}=${record.id}`, `${ACTION_ARG}=${action}`].map(quote).join(' '),
+      iconPath: record.icon,
+      iconIndex: 0
+    }))
 }
 
 /** The profile folder in `--llamarun-user-data=<path>`, or null. */
@@ -643,6 +684,10 @@ export interface ExtrasDeps {
   registerShortcut(accelerator: string, onPress: () => void): boolean
   unregisterShortcut(accelerator: string): void
   addTray(icon: string, name: string, open: () => void, hide: () => void): { destroy(): void }
+  /** Sets the jump list of the taskbar button with this AppUserModelID (null clears it). */
+  setJumpList?(aumid: string, tasks: JumpTask[] | null): void
+  /** What a jump-list task runs, before its arguments. */
+  launcher?(): { target: string; args: string[] }
   log(message: string): void
 }
 
@@ -650,15 +695,20 @@ export interface ExtrasDeps {
 export class AppExtras {
   private shortcuts = new Map<string, string>()
   private trays = new Map<string, { icon: string; name: string; handle: { destroy(): void } }>()
+  /** The jump list last set for each app, so it is only rewritten when it changes. */
+  private jumpLists = new Map<string, string>()
 
   constructor(
     private readonly apps: PluginApps,
     private readonly deps: ExtrasDeps,
-    private readonly open: (id: string) => void
+    private readonly open: (id: string) => void,
+    /** A plugin's actions (its jump-list tasks). */
+    private readonly actionsOf: (id: string) => string[] = () => []
   ) {}
 
   sync(): void {
     const wanted = new Map(this.apps.list().map((a) => [a.id, a]))
+    this.syncJumpLists(wanted)
     for (const [id, accelerator] of this.shortcuts) {
       const a = wanted.get(id)
       if (!a || !a.granted.includes('shortcut') || a.shortcut !== accelerator) {
@@ -687,6 +737,23 @@ export class AppExtras {
         }
         this.trays.set(a.id, { icon: a.icon, name: a.name, handle: this.deps.addTray(a.icon, a.name, () => this.open(a.id), hide) })
       }
+    }
+  }
+
+  private syncJumpLists(wanted: Map<string, InstalledApp>): void {
+    const { setJumpList, launcher } = this.deps
+    if (!setJumpList || !launcher) return
+    for (const id of [...this.jumpLists.keys()]) {
+      if (wanted.has(id)) continue
+      setJumpList(aumidFor(id), null)
+      this.jumpLists.delete(id)
+    }
+    for (const a of wanted.values()) {
+      const tasks = jumpTasksFor(a, this.actionsOf(a.id), launcher())
+      const key = JSON.stringify(tasks)
+      if (this.jumpLists.get(a.id) === key) continue
+      setJumpList(aumidFor(a.id), tasks.length ? tasks : null)
+      this.jumpLists.set(a.id, key)
     }
   }
 
@@ -719,5 +786,21 @@ export const realExtrasDeps = (log: (message: string) => void): ExtrasDeps => ({
     tray.on('right-click', () => tray.popUpContextMenu(menu))
     return { destroy: () => tray.destroy() }
   },
+  setJumpList: (aumid, tasks) => {
+    if (process.platform !== 'win32') return
+    // Electron writes the jump list of the process's AppUserModelID: lend it this app's for the call. All of this is
+    // synchronous, so no window is created under the borrowed id.
+    const own = LLAMARUN_AUMID
+    try {
+      app.setAppUserModelId(aumid)
+      const result = app.setJumpList(tasks ? [{ type: 'tasks', items: tasks }] : null)
+      if (result !== 'ok') log(`jump list for ${aumid}: ${result}`)
+    } catch (err) {
+      log(`jump list for ${aumid}: ${(err as Error).message}`)
+    } finally {
+      app.setAppUserModelId(own)
+    }
+  },
+  launcher: () => realDeps.launcher(),
   log
 })
