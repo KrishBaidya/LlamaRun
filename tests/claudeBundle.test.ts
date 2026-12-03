@@ -11,6 +11,7 @@ process.env.HOME = home
 const { inspectBundle, installBundle, listBundles, removeBundle, setBundleEnabled } = await import('../src/main/plugins/claudeBundle')
 const { loadHooks } = await import('../src/main/assistant/hooks')
 const { skillStore, skillsDir } = await import('../src/main/skills/store')
+const { settings } = await import('../src/main/settings')
 
 /** A plugin folder with one of everything. */
 const plugin = mkdtempSync(join(tmpdir(), 'llamarun-plugin-'))
@@ -78,6 +79,21 @@ describe('Claude Code plugin bundles', () => {
     expect([skillOn('review-pr'), skillOn('lint'), skillOn('reviewer')]).toEqual([true, true, true])
     expect(loadHooks().PostToolUse).toHaveLength(1)
     expect(toggled.at(-1)).toEqual([info.mcpServers[0], true])
+    await removeBundle('Code Kit', deps)
+  }, 20_000)
+
+  // Turning a plugin back on turned on every skill of it, ones the user had turned off themselves too.
+  it('leaves what the user had turned off on its own off when the plugin comes back on', async () => {
+    const { token } = await inspectBundle(plugin)
+    const deps = { addMcpServer: async () => {}, removeMcpServer: async () => {}, setMcpServerEnabled: async () => {} }
+    const info = await installBundle(token, deps)
+    const lintId = info.skills.find((id) => id.includes('lint'))!
+    settings.set({ skillsDisabled: { ...settings.get('skillsDisabled'), [lintId]: true } })
+    await setBundleEnabled('Code Kit', false, deps)
+    await setBundleEnabled('Code Kit', true, deps)
+    expect(settings.get('skillsDisabled')[lintId]).toBe(true)
+    expect(info.skills.filter((id) => id !== lintId).every((id) => !settings.get('skillsDisabled')[id])).toBe(true)
+    expect(listBundles()[0].offBefore).toBeUndefined()
     await removeBundle('Code Kit', deps)
   }, 20_000)
 

@@ -258,9 +258,16 @@ export async function setBundleEnabled(name: string, enabled: boolean, deps: Bun
   const info = list.find((b) => b.name === name)
   if (!info) throw new Error(`No Claude Code plugin called ${name}`)
   const disabled = { ...settings.get('skillsDisabled') }
+  // What the user had turned off on its own stays off when the plugin comes back on.
+  if (!enabled && info.enabled !== false) {
+    const offServers = new Set(loadMcpConfig().filter((s) => s.disabled).map((s) => s.name))
+    info.offBefore = { skills: info.skills.filter((id) => disabled[id]), mcpServers: info.mcpServers.filter((n) => offServers.has(n)) }
+  }
+  const keepOff = enabled ? info.offBefore : undefined
   for (const id of info.skills) {
-    if (enabled) delete disabled[id]
-    else disabled[id] = true
+    if (enabled) {
+      if (!keepOff?.skills.includes(id)) delete disabled[id]
+    } else disabled[id] = true
   }
   settings.set({ skillsDisabled: disabled })
   skillStore.changed()
@@ -270,8 +277,12 @@ export async function setBundleEnabled(name: string, enabled: boolean, deps: Bun
     for (const [event, groups] of Object.entries(describeHooks(hooksFile, info.root)) as [HookEvent, NonNullable<HookConfig[HookEvent]>][]) hooks[event] = [...(hooks[event] ?? []), ...groups]
   }
   saveHooks(hooks)
-  for (const server of info.mcpServers) await deps.setMcpServerEnabled?.(server, enabled).catch(() => {})
+  for (const server of info.mcpServers) {
+    if (enabled && keepOff?.mcpServers.includes(server)) continue
+    await deps.setMcpServerEnabled?.(server, enabled).catch(() => {})
+  }
   info.enabled = enabled
+  if (enabled) delete info.offBefore
   writeJson(indexPath(), list)
 }
 

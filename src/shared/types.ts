@@ -374,6 +374,8 @@ export interface BundleInfo {
   mcpServers: string[]
   /** False when turned off: its skills, hooks and MCP servers are off too. Absent means on. */
   enabled?: boolean
+  /** While turned off: its skills and MCP servers the user had already turned off, which turning it on leaves off. */
+  offBefore?: { skills: string[]; mcpServers: string[] }
 }
 
 export type HookEvent = 'SessionStart' | 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Stop'
