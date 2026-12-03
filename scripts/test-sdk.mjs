@@ -24,14 +24,18 @@ if (!existsSync(join(deps, 'pytest'))) {
   const status = run(['-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--target', deps, 'pytest'])
   if (status !== 0) process.exit(status)
 }
-// The SDK's tests, and those of the plugins bundled with the app (plugins/<id>/tests).
+// The SDK's tests, and those of the plugins bundled with the app (plugins/<id>/tests). A plugin with a
+// requirements.txt needs its own packages (Edith's speech models): its tests run where those are
+// installed, with --with-plugin-packages, rather than downloading them on every CI run.
+const withPackages = process.argv.includes('--with-plugin-packages')
 const pluginTests = existsSync(join(root, 'plugins'))
   ? readdirSync(join(root, 'plugins'), { withFileTypes: true })
       .filter((d) => d.isDirectory() && existsSync(join(root, 'plugins', d.name, 'tests')))
+      .filter((d) => withPackages || !existsSync(join(root, 'plugins', d.name, 'requirements.txt')))
       .map((d) => join(root, 'plugins', d.name, 'tests'))
   : []
 process.exit(
-  run(['-m', 'pytest', join(root, 'sdk', 'python', 'tests'), ...pluginTests, '-q', '-p', 'no:cacheprovider', '--import-mode=importlib', ...process.argv.slice(2)], {
+  run(['-m', 'pytest', join(root, 'sdk', 'python', 'tests'), ...pluginTests, '-q', '-p', 'no:cacheprovider', '--import-mode=importlib', ...process.argv.slice(2).filter((a) => a !== '--with-plugin-packages')], {
     PYTHONPATH: deps,
     PYTHONDONTWRITEBYTECODE: '1'
   })
