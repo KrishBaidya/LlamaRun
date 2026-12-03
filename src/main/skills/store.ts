@@ -48,6 +48,11 @@ export interface SkillMeta {
   requirementsError?: string
   /** "model": Llama Run's model wrote it, so it may improve it (skill_edit). */
   createdBy?: 'model'
+  /**
+   * Its scripts arrived from the user's other computer and the user hasn't opened the skill here
+   * since: nothing runs them until they do (Open folder in Settings › Skills).
+   */
+  syncedUnopened?: boolean
 }
 
 function listFiles(root: string): string[] {
@@ -168,6 +173,7 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
           modelInvocable: data['disable-model-invocation'] !== 'true',
           enabled: !disabled[id],
           trusted: !!trusted[id],
+          ...(meta.syncedUnopened ? { unopenedFromSync: true } : {}),
           folder,
           location,
           ...(plugin ? { plugin } : {}),
@@ -275,6 +281,10 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
     if (extname(full).toLowerCase() !== '.py' || !existsSync(full)) {
       throw new Error(`${script} is not a Python script in ${skill.name}. Scripts: ${skill.scripts.join(', ') || 'none'}`)
     }
+    // Synced from another computer: the user looks at it here before anything runs it, trusted or not.
+    if (skill.unopenedFromSync) {
+      throw new Error(`${skill.name} came from the user's other computer, and its scripts don't run here until they open it in Settings › Skills (Open folder). Tell them that.`)
+    }
     if (!skill.trusted) {
       const answer = await askApproval(chatId, {
         title: `Run a script from the ${skill.name} skill?`,
@@ -352,6 +362,16 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
     if (enabled) delete disabled[id]
     else disabled[id] = true
     settings.set({ skillsDisabled: disabled })
+    this.changed()
+  }
+
+  /** The user opened the skill here: scripts that came from another computer may now run (asking first, as always). */
+  markOpened(id: string): void {
+    const skill = this.list().find((s) => s.id === id)
+    if (!skill?.unopenedFromSync) return
+    const path = join(skill.folder, SKILL_META)
+    const { syncedUnopened: _s, ...meta } = readJson<SkillMeta>(path, {})
+    writeFileSync(path, JSON.stringify(meta, null, 2))
     this.changed()
   }
 

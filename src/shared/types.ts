@@ -491,7 +491,7 @@ export interface UpdateStatus {
 }
 
 /** What syncs with the account. */
-export type SyncKind = 'settings' | 'chats' | 'mcp' | 'skills'
+export type SyncKind = 'settings' | 'chats' | 'mcp' | 'skills' | 'plugins'
 
 /** Where sync stands on this computer (Settings > General). Signed in means synced. */
 export interface SyncStatus {
@@ -725,6 +725,8 @@ export interface SkillInfo {
   enabled: boolean
   /** Its scripts run without asking first. */
   trusted: boolean
+  /** Synced from the user's other computer and not opened here yet: its scripts don't run until it is. */
+  unopenedFromSync?: boolean
   folder: string
   location: SkillLocation
   /** The plugin it comes with (location "plugin"); it goes when the plugin is turned off or removed. */

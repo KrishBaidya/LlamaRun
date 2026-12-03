@@ -274,6 +274,7 @@ export function registerIpc(): void {
   handle('skills:openFolder', (_e, id) => {
     const folder = id ? skillStore.list().find((s) => s.id === id)?.folder : skillsDir()
     if (!folder) return
+    if (id) skillStore.markOpened(id)
     mkdirSync(folder, { recursive: true })
     void shell.openPath(folder)
   })

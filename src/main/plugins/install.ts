@@ -8,6 +8,7 @@ import { settings } from '../settings'
 import { readManifest } from './manifest'
 import { describePermissions } from './permissions'
 import { backupVersion } from './versions'
+import { forgetStorePlugin, markFromStore } from './storeOrigin'
 
 const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules'])
 
@@ -175,6 +176,8 @@ export async function installPlugin(source: string, kind: PluginInspection['kind
   inspected.delete(`${kind}:${source}`)
 
   let id: string
+  /** The store version, when these are the bytes the marketplace listed. */
+  let fromStore: string | null = null
   if (kind === 'link') {
     const manifest = readManifest(source)
     id = inspection.id
@@ -214,6 +217,7 @@ export async function installPlugin(source: string, kind: PluginInspection['kind
         rmSync(staged, { recursive: true, force: true })
       }
       approved = approved.filter((p) => manifest.permissions.includes(p))
+      if (checked) fromStore = manifest.version
       checked?.onInstalled?.()
     } finally {
       if (tmp) rmSync(tmp, { recursive: true, force: true })
@@ -221,6 +225,8 @@ export async function installPlugin(source: string, kind: PluginInspection['kind
     }
   }
   settings.set({ pluginGrants: { ...settings.get('pluginGrants'), [id]: approved } })
+  if (fromStore) markFromStore(id, fromStore)
+  else forgetStorePlugin(id)
   return id
 }
 

@@ -44,6 +44,7 @@ import { closePanel, closePluginPanels, openPanel, reloadPluginPanels, renderPan
 import { pluginSettings } from './ui/settingsForms'
 import { attachmentFiles, renderedHtml, SurfaceRegistry } from './surfaces'
 import { usageStore } from '../usage'
+import { forgetStorePlugin } from './storeOrigin'
 
 export interface BeforeGenerationResult {
   input_text: string
@@ -728,6 +729,7 @@ class PluginHost extends EventEmitter<{
     delete enabled[id]
     delete grants[id]
     settings.set({ pluginsEnabled: enabled, pluginGrants: grants })
+    forgetStorePlugin(id)
     this.records.delete(id)
     return this.reload()
   }

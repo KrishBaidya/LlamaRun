@@ -1,22 +1,27 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
-import type { Chat, ChatAttachment, ChatMessage, Settings } from '@shared/types'
+import type { Chat, ChatAttachment, ChatMessage, McpServerConfig, Settings } from '@shared/types'
 import { chatService } from '../chats/service'
 import { chatStore } from '../chats/store'
 import { isCloudModel } from '../llm/models'
 import { isServerConfig, loadMcpConfig, saveMcpConfig } from '../mcp/config'
 import { mcp } from '../mcp/manager'
 import { forgetSignIn } from '../mcp/oauth'
-import { mcpConfigPath } from '../paths'
+import { mcpConfigPath, userDataPath } from '../paths'
 import { settings } from '../settings'
-import { SKILL_META, skillsDir, skillStore } from '../skills/store'
+import { isNewer } from '@shared/semver'
+import { listBundles } from '../plugins/claudeBundle'
+import { storePlugins } from '../plugins/storeOrigin'
+import { readJson, writeJson } from '../jsonFile'
+import { SKILL_META, skillsDir, skillStore, type SkillMeta } from '../skills/store'
 import { idOf } from './records'
 import { redactServer, withLocalSecrets } from './secrets'
 import type { LocalRecord, SyncAdapter } from './engine'
 
 /**
- * What syncs, kind by kind. Left out on purpose: anything about this computer (window size,
+ * What syncs, kind by kind. Local MCP servers, plugins that aren't from the store and skills a Claude Code
+ * plugin installed stay on this computer. Left out on purpose: anything about this computer (window size,
  * start with Windows, the shortcut) and anything that lets something run without asking
  * (command rules, trusted skills and apps, plugin permissions, computer use). Those stay
  * per computer, so a change on one never grants anything on another. Keys and tokens in MCP
@@ -74,22 +79,37 @@ const mtime = (path: string): number => {
   }
 }
 
+/**
+ * A server reached at a URL. Only these sync (their keys and tokens stay behind, so each computer
+ * signs in once). A local server runs a command on this computer, so it never leaves it, and one
+ * that arrives (an old record from before this rule) is never applied: a pulled record must not
+ * be able to start a program here.
+ */
+export const isRemoteServer = (s: McpServerConfig): boolean =>
+  s.mcpType === 'SSE' && typeof s.data.URL === 'string' && s.data.URL.trim() !== '' && !s.data.Command
+
 export const mcpAdapter: SyncAdapter = {
   kind: 'mcp',
   list: () => {
     const updatedAt = Math.floor(mtime(mcpConfigPath()))
-    return loadMcpConfig().map((s) => ({ id: idOf('mcp', s.name), updatedAt, payload: redactServer(s) }))
+    return loadMcpConfig()
+      .filter(isRemoteServer)
+      .map((s) => ({ id: idOf('mcp', s.name), updatedAt, payload: redactServer(s) }))
   },
+  // A local server's old record is ignored; it isn't listed here, so the next push deletes it from the account.
   apply: (id, payload) => {
-    if (!isServerConfig(payload) || idOf('mcp', payload.name) !== id) return
+    if (!isServerConfig(payload) || !isRemoteServer(payload) || idOf('mcp', payload.name) !== id) return
     const servers = loadMcpConfig()
     const local = servers.find((s) => s.name === payload.name)
+    // A local server of the same name here stays as it is.
+    if (local && !isRemoteServer(local)) return
     saveMcpConfig([...servers.filter((s) => s.name !== payload.name), withLocalSecrets(payload, local)])
   },
   remove: (id) => {
     const servers = loadMcpConfig()
     const gone = servers.find((s) => idOf('mcp', s.name) === id)
-    if (!gone) return
+    // Deleting an old local record from the account never deletes this computer's local server.
+    if (!gone || !isRemoteServer(gone)) return
     saveMcpConfig(servers.filter((s) => s !== gone))
     forgetSignIn(gone.name)
   },
@@ -109,8 +129,17 @@ interface SkillPayload {
   files: Record<string, string>
 }
 
-/** Skills the user keeps in Llama Run's own folders (not Claude Code's, not plugins'). */
-const ownSkills = () => skillStore.list().filter((s) => s.location === 'shared' || s.location === 'app')
+/**
+ * Skills the user wrote, edited or installed in Llama Run's own folders: not Claude Code's, not
+ * plugins', and not the ones a Claude Code plugin put there (they come back when that plugin is
+ * installed on the other computer, so they don't sync as copies).
+ */
+const ownSkills = () => {
+  const fromBundles = new Set(listBundles().flatMap((b) => b.skills))
+  return skillStore.list().filter((s) => (s.location === 'shared' || s.location === 'app') && !fromBundles.has(s.id))
+}
+
+const isScript = (rel: string): boolean => /\.py$/i.test(rel)
 
 const skillCache = new Map<string, { stamp: string; payload: SkillPayload }>()
 
@@ -152,6 +181,8 @@ export const skillsAdapter: SyncAdapter = {
   apply: (id, payload) => {
     const p = payload as SkillPayload
     if (!p || typeof p.name !== 'string' || !SKILL_NAME.test(p.name) || idOf('skill', p.name) !== id || !p.files || typeof p.files !== 'object' || !('SKILL.md' in p.files)) return
+    // A skill a Claude Code plugin installed here stays that plugin's.
+    if (listBundles().some((b) => b.skills.includes(p.name))) return
     const folder = ownSkills().find((s) => s.id === p.name)?.folder ?? join(skillsDir(), p.name)
     const root = resolve(folder)
     const inside = (rel: string): string | null => {
@@ -170,11 +201,19 @@ export const skillsAdapter: SyncAdapter = {
       }
     }
     sweep(root)
+    let newScripts = false
     for (const [rel, data] of Object.entries(p.files)) {
       const full = inside(rel)
       if (!full || typeof data !== 'string') continue
+      const bytes = Buffer.from(data, 'base64')
+      if (isScript(rel) && !(existsSync(full) && readFileSync(full).equals(bytes))) newScripts = true
       mkdirSync(dirname(full), { recursive: true })
-      writeFileSync(full, Buffer.from(data, 'base64'))
+      writeFileSync(full, bytes)
+    }
+    // Scripts that are new here wait until the user opens the skill on this computer (skillStore.runScript).
+    if (newScripts) {
+      const meta = join(root, SKILL_META)
+      writeFileSync(meta, JSON.stringify({ ...readJson<SkillMeta>(meta, {}), syncedUnopened: true } satisfies SkillMeta, null, 2))
     }
   },
   remove: (id) => {
@@ -182,6 +221,81 @@ export const skillsAdapter: SyncAdapter = {
     if (skill && existsSync(skill.folder)) skillStore.remove(skill.id)
   },
   changed: () => skillStore.changed()
+}
+
+// ---- Plugins --------------------------------------------------------------------------
+
+/**
+ * Only plugins from the marketplace sync, and only as their id and store version: the other computer
+ * downloads that version from the store, checked and signed (as Llama Run's own updates are), and
+ * installs it with nothing granted, so its permissions are asked for there. Plugins Llama Run built,
+ * linked dev plugins, bundled plugins and Llama Run's changes to a plugin stay here, and plugin data
+ * never syncs.
+ */
+interface PluginPayload {
+  id: string
+  version: string
+}
+
+const PLUGIN_ID = /^[a-z0-9][a-z0-9_-]{1,63}$/
+
+/**
+ * Plugins on the account that aren't installed here on purpose (one of the same id built here, or a
+ * download that couldn't install): kept so this computer doesn't take their absence for a removal.
+ */
+const notHereFile = (): string => userDataPath('sync-plugins-not-here.json')
+const notHere = (): string[] => readJson<string[]>(notHereFile(), []).filter((x) => typeof x === 'string')
+const setNotHere = (id: string, missing: boolean): void => {
+  const rest = notHere().filter((x) => x !== id)
+  writeJson(notHereFile(), missing ? [...rest, id] : rest)
+}
+
+export async function syncedPlugins(): Promise<PluginPayload[]> {
+  const { pluginHost } = await import('../plugins/host')
+  const store = storePlugins()
+  return pluginHost.list.filter((p) => !p.linked && PLUGIN_ID.test(p.id) && store[p.id]).map((p) => ({ id: p.id, version: store[p.id] }))
+}
+
+export const pluginsAdapter: SyncAdapter = {
+  kind: 'plugins',
+  list: async () => (await syncedPlugins()).map((payload) => ({ id: idOf('plugin', payload.id), updatedAt: 0, payload })),
+  exists: (id) => notHere().includes(id),
+  apply: async (id, payload) => {
+    const p = payload as PluginPayload
+    if (!p || typeof p.id !== 'string' || !PLUGIN_ID.test(p.id) || typeof p.version !== 'string' || idOf('plugin', p.id) !== id) return
+    const { pluginHost } = await import('../plugins/host')
+    const installed = pluginHost.list.find((x) => x.id === p.id)
+    const store = storePlugins()
+    try {
+      if (installed) {
+        // A plugin of the same id that isn't the store's (built here, linked, bundled) stays as it is.
+        if (installed.linked || !store[p.id]) return setNotHere(id, true)
+        if (isNewer(p.version, store[p.id])) await (await import('../plugins/updater')).updatePlugin(installed, p.version, true)
+        return setNotHere(id, false)
+      }
+      const { downloadPlugin } = await import('../plugins/marketplace')
+      const { discardReview, installPlugin } = await import('../plugins/install')
+      const inspection = await downloadPlugin(p.id, p.version, true)
+      try {
+        if (inspection.id !== p.id || inspection.version !== p.version) throw new Error(`the download is ${inspection.id} ${inspection.version}`)
+        await installPlugin(inspection.source, 'zip', [])
+      } finally {
+        discardReview(inspection.source, 'zip')
+      }
+      await pluginHost.reload()
+      setNotHere(id, false)
+    } catch (err) {
+      setNotHere(id, true)
+      pluginHost.log('warning', `couldn't install ${p.id} ${p.version} from your other computer: ${(err as Error).message}`)
+    }
+  },
+  remove: async (id) => {
+    setNotHere(id, false)
+    const plugin = (await syncedPlugins()).find((p) => idOf('plugin', p.id) === id)
+    if (!plugin) return
+    const { pluginHost } = await import('../plugins/host')
+    await pluginHost.remove(plugin.id) // its data (PluginData) stays
+  }
 }
 
 // ---- Chats ----------------------------------------------------------------------------
@@ -292,4 +406,4 @@ export const chatsAdapter: SyncAdapter = {
   busy: () => chatService.busy()
 }
 
-export const adapters = (): SyncAdapter[] => [settingsAdapter, mcpAdapter, skillsAdapter, chatsAdapter]
+export const adapters = (): SyncAdapter[] => [settingsAdapter, mcpAdapter, skillsAdapter, pluginsAdapter, chatsAdapter]

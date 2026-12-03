@@ -74,7 +74,7 @@ interface PullPage {
   more: boolean
 }
 
-export const ORDER: SyncKind[] = ['settings', 'mcp', 'skills', 'chats']
+export const ORDER: SyncKind[] = ['settings', 'mcp', 'skills', 'plugins', 'chats']
 /**
  * Matches the server's limits (lib/sync.ts), in UTF-8 bytes of the record as it goes in the request
  * body (escaped into a JSON string), so a batch the engine builds is one the server takes.
@@ -205,7 +205,13 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
           this.request('change')
           continue
         }
-        await this.syncKind(adapter)
+        try {
+          await this.syncKind(adapter)
+        } catch (err) {
+          // A kind this server doesn't sync yet (the app is newer than the server): the others still do.
+          if (err instanceof ServerError && err.status === 404 && err.code === 'NOT_FOUND') continue
+          throw err
+        }
       }
       this.state.lastSyncedAt = Date.now()
       this.error = undefined
