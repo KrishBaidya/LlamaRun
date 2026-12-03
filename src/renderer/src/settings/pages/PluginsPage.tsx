@@ -20,6 +20,7 @@ import { toast } from 'sonner'
 import { ClaudePlugins } from '../ClaudePlugins'
 import type { MarketplacePlugin, PluginInfo, PluginInspection, PluginRuntimeStatus } from '@shared/types'
 import { isNewer } from '@shared/semver'
+import { AppIcon } from '@/components/AppTiles'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -293,6 +294,8 @@ function InstalledPlugins({ market }: { market: MarketplacePlugin[] | null }) {
 
       <AutoUpdate />
 
+      {!query && <InstalledApps plugins={plugins ?? []} onRemove={(id) => void run(() => api.plugins.removeApp(id), 'App removed')} disabled={working} />}
+
       {status?.state === 'unavailable' && (
         <Card className="border-destructive/40 px-5 py-4 text-sm">
           <div className="font-medium text-destructive">Python runtime unavailable</div>
@@ -489,5 +492,31 @@ export function PluginsPage() {
       </Tabs>
       <ClaudePlugins />
     </Page>
+  )
+}
+
+/** Plugins installed as apps (Start menu and desktop shortcuts): open one, or remove its shortcuts. */
+function InstalledApps({ plugins, onRemove, disabled }: { plugins: PluginInfo[]; onRemove: (id: string) => void; disabled: boolean }) {
+  const apps = plugins.filter((p) => p.app?.installed)
+  if (!apps.length) return null
+  return (
+    <Card className="gap-0 px-2 py-2">
+      <div className="px-3 pt-1 pb-1.5 text-xs font-semibold text-muted-foreground">Apps</div>
+      {apps.map((p) => {
+        const name = p.app?.name ?? p.name
+        return (
+          <div key={p.id} className="flex items-center gap-3 rounded-lg px-3 py-1.5">
+            <AppIcon plugin={p} className="size-7" />
+            <span className="min-w-0 flex-1 truncate text-sm">{name}</span>
+            <Button size="sm" variant="outline" onClick={() => void api.plugins.openApp(p.id)}>
+              Open
+            </Button>
+            <Button size="sm" variant="ghost" disabled={disabled} title="Delete its Start menu and desktop shortcuts (the plugin stays)" onClick={() => onRemove(p.id)}>
+              Remove app
+            </Button>
+          </div>
+        )
+      })}
+    </Card>
   )
 }
