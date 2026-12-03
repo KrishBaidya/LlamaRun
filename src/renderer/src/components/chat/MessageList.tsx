@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FoldVertical, ListTodo, Loader2, MessageCircleQuestion, Mic, Pencil, Play, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
+import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FoldVertical, GitCompare, ListTodo, Loader2, MessageCircleQuestion, Mic, Pencil, Play, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
 import type { ApprovalAnswer, ApprovalRequest, ChatCompaction, ChatMessage, ToolPart } from '@shared/types'
 import { Markdown } from '@/components/LazyMarkdown'
 import { Button } from '@/components/ui/button'
@@ -675,10 +675,33 @@ function PlanCard({ request }: { request: ApprovalRequest }) {
   )
 }
 
+/** A change the model proposes (a plugin it improved): the diff to review, then apply it or not. */
+function ChangeCard({ request }: { request: ApprovalRequest }) {
+  return (
+    <div className="glass-card flex flex-col gap-3 overflow-hidden rounded-2xl pb-3.5 text-sm">
+      <div className="flex items-center gap-2 bg-(--accent-soft) px-4 py-2.5 font-semibold text-primary">
+        <GitCompare className="size-4" /> {request.title}
+      </div>
+      <div className="mx-4 max-h-[55vh] overflow-y-auto" data-selectable>
+        <Markdown text={request.detail} />
+      </div>
+      <div className="flex flex-wrap gap-1.5 px-4">
+        <Button size="sm" onClick={() => void api.chats.answerApproval(request.id, 'once')}>
+          Apply
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => void api.chats.answerApproval(request.id, 'deny')}>
+          Don’t apply
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function ApprovalCard({ request }: { request: ApprovalRequest }) {
   const answer = (a: ApprovalAnswer): void => void api.chats.answerApproval(request.id, a)
   if (request.kind === 'question') return <QuestionCard request={request} />
   if (request.kind === 'plan') return <PlanCard request={request} />
+  if (request.kind === 'change') return <ChangeCard request={request} />
   return (
     <div className="glass-card flex flex-col gap-3 overflow-hidden rounded-2xl pb-3.5 text-sm shadow-[inset_0_1px_0_var(--glass-hl),0_12px_30px_-20px_var(--glass-drop)]">
       <div className="flex items-center gap-2 bg-(--accent-soft) px-4 py-2.5 font-semibold text-primary">

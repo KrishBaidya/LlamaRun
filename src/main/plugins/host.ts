@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events'
+import { recentFailures, recordHealth } from './health'
+import { isEvolved } from './versions'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { app, globalShortcut, Notification, shell } from 'electron'
@@ -338,7 +340,10 @@ class PluginHost extends EventEmitter<{
         debug: !app.isPackaged,
         handlers: this.hostApi(record, grants),
         onNotification: (method, params) => this.onNotification(record, method, params),
-        log: (level, message) => this.log(level, message, manifest.name)
+        log: (level, message) => {
+          this.log(level, message, manifest.name)
+          if (level === 'error') recordHealth(record.id, manifest.version, 'error', message)
+        }
       })
       record.process = proc
       proc.on('exit', (code) => this.onCrash(record, code))
@@ -347,6 +352,7 @@ class PluginHost extends EventEmitter<{
         record.load = info
         record.error = info.error ?? undefined
         record.state = info.loaded ? 'running' : 'error'
+        if (!info.loaded) recordHealth(record.id, manifest.version, 'load', info.error ?? 'did not load')
         // For the logs only: users don't need to know which Python plugins run on.
         if (info.pythonVersion && info.pythonVersion !== this.runtime.pythonVersion) this.log('info', `plugins run on Python ${info.pythonVersion}`)
         this.setStatus({ pythonVersion: info.pythonVersion })
@@ -354,6 +360,7 @@ class PluginHost extends EventEmitter<{
         record.error = (err as Error).message
         record.state = 'error'
         record.process = null
+        recordHealth(record.id, manifest.version, 'load', record.error)
       }
     }
     record.starting = run().finally(() => {
@@ -572,6 +579,7 @@ class PluginHost extends EventEmitter<{
     const now = Date.now()
     record.crashes = record.crashes.filter((t) => now - t < 60_000).concat(now)
     this.log('error', `plugin process exited unexpectedly (code ${code})`, record.manifest?.name ?? record.id)
+    if (record.manifest) recordHealth(record.id, record.manifest.version, 'crash', `process exited unexpectedly (code ${code})`)
     if (record.crashes.length > MAX_RESTARTS) {
       record.state = 'error'
       record.error = 'Keeps crashing. Reload the plugin to try again.'
@@ -628,6 +636,27 @@ class PluginHost extends EventEmitter<{
       await Promise.allSettled(this.order.map((i) => this.startPlugin(this.records.get(i)!)))
     }
     return this.list
+  }
+
+  /**
+   * Replaces a plugin's files while it's stopped (an update, a rollback, an improvement),
+   * then starts it again. Returns how it came back.
+   */
+  async swap(id: string, replace: () => void | Promise<void>): Promise<PluginInfo | undefined> {
+    await this.start()
+    const record = this.records.get(id)
+    if (record) await this.stopPlugin(record)
+    try {
+      await replace()
+    } finally {
+      this.discover()
+      const fresh = this.records.get(id)
+      if (fresh) {
+        fresh.crashes = []
+        await this.startPlugin(fresh)
+      }
+    }
+    return this.list.find((p) => p.id === id)
   }
 
   /** Picks up a plugin folder that appeared after startup (a bundled plugin that finished setting up). */
@@ -752,7 +781,13 @@ class PluginHost extends EventEmitter<{
   async callModelTool(name: string, args: Record<string, unknown>): Promise<McpToolResult> {
     const record = this.toolProviders().find((r) => r.load!.tools.some((t) => t.name === name))
     if (!record) throw new Error(`Tool not found: ${name}`)
-    const result = await record.process!.request<McpToolResult>('tools.call', { name, arguments: args }, TOOL_TIMEOUT_MS)
+    let result: McpToolResult
+    try {
+      result = await record.process!.request<McpToolResult>('tools.call', { name, arguments: args }, TOOL_TIMEOUT_MS)
+    } catch (err) {
+      recordHealth(record.id, record.manifest!.version, 'tool', `${name}: ${(err as Error).message}`)
+      throw err
+    }
     return { content: Array.isArray(result?.content) ? result.content : [], isError: Boolean(result?.isError) }
   }
 
@@ -830,6 +865,7 @@ class PluginHost extends EventEmitter<{
   private async hookFailed(record: PluginRecord, hook: string, err: unknown): Promise<void> {
     const message = (err as Error).message
     this.log('error', `${hook}: ${message}`, record.manifest?.name)
+    if (record.manifest) recordHealth(record.id, record.manifest.version, 'hook', `${hook}: ${message}`)
     if (/timed out/.test(message) && record.process) {
       // A plugin that doesn't even answer ping is stuck: restart it.
       try {
@@ -1347,7 +1383,9 @@ class PluginHost extends EventEmitter<{
       panels: Object.keys(m?.panels ?? {}),
       hasSettings: pluginSettings.has(r.id),
       linked: r.linked,
-      blocked: [...r.blocked]
+      blocked: [...r.blocked],
+      ...(m && recentFailures(r.id, m.version) ? { failures: recentFailures(r.id, m.version) } : {}),
+      ...(m && isEvolved(r.id, m.version) ? { evolved: true } : {})
     }
   }
 

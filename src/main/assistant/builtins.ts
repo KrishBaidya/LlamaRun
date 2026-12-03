@@ -338,6 +338,27 @@ const CHAT_TOOLS: McpToolInfo[] = [
   )
 ]
 
+/** Plugins that improve themselves: read one, then propose a new version for the user to review. */
+const PLUGIN_TOOLS: McpToolInfo[] = [
+  tool(
+    'plugin_source',
+    "Read an installed plugin: its files, the permissions it has, and its recent failures (crashes, failed loads, hooks and tools that threw). Read it before changing it with plugin_evolve.",
+    { plugin: { type: 'string', description: 'The plugin id or name.' } },
+    ['plugin']
+  ),
+  tool(
+    'plugin_evolve',
+    "Propose a new version of an installed plugin, to fix what its failures show or add what the user asked for. Give the complete new contents of each file you change. Llama Run stages it, bumps the patch version, checks it parses (none of it runs before approval), then shows the user the diff to apply or reject. The version it replaces is kept, and put back automatically if the new one doesn't load. New permissions stay off until the user turns them on.",
+    {
+      plugin: { type: 'string', description: 'The plugin id or name.' },
+      goal: { type: 'string', description: 'What the change fixes or adds, in one sentence. Shown to the user above the diff.' },
+      files: { type: 'object', additionalProperties: { type: 'string' }, description: 'Relative path inside the plugin -> the complete new file contents.' },
+      remove: { type: 'array', items: { type: 'string' }, description: 'Relative paths to delete.' }
+    },
+    ['plugin', 'goal', 'files']
+  )
+]
+
 const INSTALL_TOOLS: McpToolInfo[] = [
   tool('skills_refresh', 'Rescan the Skills folder after installing or changing a skill, and list what is installed.', {}, [])
 ]
@@ -363,11 +384,12 @@ export function builtinTools(options: BuiltinOptions = {}): McpToolInfo[] {
     ...(options.shell && auth.profile().signedIn ? SEARCH_TOOLS : []),
     ...(options.shell && !options.routine ? ROUTINE_TOOLS : []),
     ...(options.routine ? NOTIFY_TOOLS : []),
-    ...(skillsOn() && options.shell ? INSTALL_TOOLS : [])
+    ...(skillsOn() && options.shell ? INSTALL_TOOLS : []),
+    ...(options.shell && !options.routine ? PLUGIN_TOOLS : [])
   ]
 }
 
-const NAMES = new Set([...NOTIFY_TOOLS, ...SEARCH_TOOLS, ...MEMORY_TOOLS, ...SKILL_TOOLS, ...SKILL_WRITE_TOOLS, ...SHELL_TOOLS, ...FILE_TOOLS, ...CHAT_TOOLS, ...TASK_TOOLS, ...ROUTINE_TOOLS, ...INSTALL_TOOLS].map((t) => t.name))
+const NAMES = new Set([...NOTIFY_TOOLS, ...SEARCH_TOOLS, ...MEMORY_TOOLS, ...SKILL_TOOLS, ...SKILL_WRITE_TOOLS, ...SHELL_TOOLS, ...FILE_TOOLS, ...CHAT_TOOLS, ...TASK_TOOLS, ...ROUTINE_TOOLS, ...INSTALL_TOOLS, ...PLUGIN_TOOLS].map((t) => t.name))
 
 export function isBuiltinTool(name: string): boolean {
   return NAMES.has(name)
@@ -859,6 +881,16 @@ export async function callBuiltinTool(name: string, args: Record<string, unknown
         )
       case 'process_stop':
         return result(processes.stop(context.chatId, str(args, 'id')))
+      case 'plugin_source': {
+        const { pluginSource } = await import('../plugins/evolve')
+        return result(pluginSource(str(args, 'plugin')))
+      }
+      case 'plugin_evolve': {
+        const { evolvePlugin } = await import('../plugins/evolve')
+        const files = args.files && typeof args.files === 'object' && !Array.isArray(args.files) ? (args.files as Record<string, string>) : {}
+        const remove = Array.isArray(args.remove) ? args.remove.map(String) : []
+        return result(await evolvePlugin({ plugin: str(args, 'plugin'), goal: str(args, 'goal'), files, remove }, context.chatId))
+      }
       case 'skills_refresh': {
         skillStore.changed()
         const skills = skillStore.list()

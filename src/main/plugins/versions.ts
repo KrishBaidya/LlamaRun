@@ -1,0 +1,93 @@
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import type { PluginVersionInfo } from '@shared/types'
+import { readJson, writeJson } from '../jsonFile'
+import { pluginsDir, userDataPath } from '../paths'
+import { readManifest } from './manifest'
+
+/**
+ * Earlier versions of each installed plugin, kept in PluginVersions/<id>/<version> whenever
+ * one replaces another (an update, an improvement the model made, a bundled refresh), so
+ * the user can go back with one click and a version that fails to load is undone at once.
+ * Dependencies (.deps) aren't kept; they're installed again on the way back.
+ */
+
+const KEEP = 3
+const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules'])
+const safe = (s: string): string => s.replace(/[^A-Za-z0-9_.+-]/g, '_')
+const rootOf = (id: string): string => userDataPath('PluginVersions', safe(id))
+
+/** Notes on how the installed version came to be (the model improved it, say). */
+interface Origin {
+  version: string
+  evolved?: { at: number; goal: string }
+}
+
+const originPath = (id: string): string => join(rootOf(id), 'installed.json')
+
+/** Copies the installed folder aside before it's replaced; returns the version kept, if any. */
+export function backupVersion(id: string, folder = join(pluginsDir(), id)): string | null {
+  if (!existsSync(folder)) return null
+  let version: string
+  try {
+    version = readManifest(folder).version
+  } catch {
+    return null
+  }
+  const dest = join(rootOf(id), safe(version))
+  rmSync(dest, { recursive: true, force: true })
+  mkdirSync(rootOf(id), { recursive: true })
+  cpSync(folder, dest, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
+  prune(id)
+  return version
+}
+
+/** Kept versions, newest first. */
+export function listVersions(id: string): PluginVersionInfo[] {
+  const root = rootOf(id)
+  if (!existsSync(root)) return []
+  return readdirSync(root)
+    .filter((name) => statSync(join(root, name)).isDirectory() && existsSync(join(root, name, 'plugin.json')))
+    .map((name) => {
+      let version = name
+      try {
+        version = readManifest(join(root, name)).version
+      } catch {
+        // a damaged copy still shows by folder name
+      }
+      return { version, savedAt: Math.floor(statSync(join(root, name)).mtimeMs) }
+    })
+    .sort((a, b) => b.savedAt - a.savedAt)
+}
+
+/** The folder a kept version lives in. */
+export function versionFolder(id: string, version: string): string {
+  const folder = join(rootOf(id), safe(version))
+  if (!existsSync(join(folder, 'plugin.json'))) throw new Error(`No saved copy of ${id} ${version}`)
+  return folder
+}
+
+function prune(id: string): void {
+  for (const old of listVersions(id).slice(KEEP)) rmSync(join(rootOf(id), safe(old.version)), { recursive: true, force: true })
+}
+
+/**
+ * Replaces the plugin's folder with `source`'s files, keeping its installed dependencies
+ * (.deps) so an unchanged requirements.txt needs no reinstall.
+ */
+export function replaceFolder(folder: string, source: string): void {
+  mkdirSync(folder, { recursive: true })
+  for (const entry of readdirSync(folder)) if (entry !== '.deps') rmSync(join(folder, entry), { recursive: true, force: true })
+  cpSync(source, folder, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
+}
+
+export function setOrigin(id: string, origin: Origin): void {
+  mkdirSync(rootOf(id), { recursive: true })
+  writeJson(originPath(id), origin)
+}
+
+/** Whether the installed version is one the model changed here (so updates don't replace it silently). */
+export function isEvolved(id: string, version: string): boolean {
+  const origin = readJson<Origin | null>(originPath(id), null)
+  return !!origin?.evolved && origin.version === version
+}

@@ -5,7 +5,7 @@ import type { PluginPermission } from '@shared/types'
 import { isPermission } from './permissions'
 
 /** SDK version this app provides. Keep in sync with llamarun.__version__. */
-export const SDK_VERSION = '1.6'
+export const SDK_VERSION = '1.7'
 
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/
 const versionRange = /^\s*(>=|>|<=|<|==|=|\^|~)?\s*\d+(\.\d+){0,2}\s*$/
@@ -32,6 +32,16 @@ const schema = z.object({
     .record(z.string().regex(identifier, 'dependency names must be module names'), z.string().regex(versionRange, 'use a version like ">=1.0"'))
     .optional(),
   shared: z.object({ writers: z.array(z.string()).optional() }).optional(),
+  /** What the plugin adds, shown before it installs (SDK 1.7): names per kind. */
+  contributes: z
+    .object({
+      commands: z.array(z.string()).optional(),
+      tools: z.array(z.string()).optional(),
+      mcpServers: z.array(z.string()).optional(),
+      skills: z.array(z.string()).optional(),
+      surfaces: z.array(z.string()).optional()
+    })
+    .optional(),
   ui: z
     .object({
       panels: z
@@ -56,6 +66,8 @@ export interface PluginManifest {
   dependencies: Record<string, string>
   sharedWriters: string[]
   panels: Record<string, string>
+  /** What it says it adds (SDK 1.7): commands, tools, mcpServers, skills, surfaces. */
+  contributes: Record<string, string[]>
 }
 
 class ManifestError extends Error {}
@@ -107,7 +119,8 @@ export function validateManifest(data: unknown): PluginManifest {
     legacy,
     dependencies: m.dependencies ?? {},
     sharedWriters: m.shared?.writers ?? [],
-    panels: m.ui?.panels ?? {}
+    panels: m.ui?.panels ?? {},
+    contributes: Object.fromEntries(Object.entries(m.contributes ?? {}).filter(([, names]) => names?.length).map(([kind, names]) => [kind, names!.slice(0, 50)]))
   }
 }
 
