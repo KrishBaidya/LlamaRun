@@ -174,6 +174,8 @@ if (!app.requestSingleInstanceLock()) {
       await pluginHost.start()
       // Then keep them up to date with the marketplace.
       startPluginUpdates()
+      // And repair the AI-built ones when they fail (and what failed before this version of Llama Run).
+      ;(await import('./plugins/selfRepair')).startSelfRepair()
     })
     later(4000, startRoutines)
     later(4500, startChannels)

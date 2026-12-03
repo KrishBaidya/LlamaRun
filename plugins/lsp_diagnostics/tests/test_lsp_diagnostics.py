@@ -26,3 +26,32 @@ def test_reports_errors_only_and_clears_when_fixed(tmp_path):
 
 def test_unknown_languages_have_no_server():
     assert L.find_server(".txt") is None
+
+
+def test_late_and_empty_answers_are_told_apart(tmp_path):
+    (tmp_path / "package.json").write_text("{}")
+    f = tmp_path / "a.ts"
+    f.write_text("const x = 1\n")
+    server = L.Server([sys.executable, str(HERE / "fake_ls.py")], tmp_path)
+    try:
+        server.check(f, "typescript", wait=5)
+        assert server.last == "ok"
+        f.write_text("// SILENT\n")
+        server.check(f, "typescript", wait=0.5)
+        assert server.last == "timeout"
+        f.write_text("// EMPTY\n")
+        assert server.check(f, "typescript", wait=5) == [] and server.last == "empty"
+    finally:
+        server.close()
+
+
+def test_wait_comes_from_the_declared_setting():
+    from llamarun import settings
+
+    settings._install_declared({"wait_seconds": 8}, {"wait_seconds": 12})
+    try:
+        assert L.wait_seconds() == 12
+        settings._install_declared({"wait_seconds": 8}, {"wait_seconds": 99})
+        assert L.wait_seconds() == 30
+    finally:
+        settings._reset()

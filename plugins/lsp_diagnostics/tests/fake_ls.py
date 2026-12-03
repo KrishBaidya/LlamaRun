@@ -15,6 +15,9 @@ while True:
     elif m.get("method") in ("textDocument/didOpen", "textDocument/didChange"):
         uri = m["params"]["textDocument"]["uri"]
         text = m["params"]["textDocument"].get("text") or m["params"]["contentChanges"][0]["text"]
+        if "SILENT" in text: continue  # a server too slow to answer in time
+        if "EMPTY" in text:
+            send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri}}); continue
         diags = [{"range": {"start": {"line": i, "character": 4}}, "severity": 1, "message": "Cannot find name 'oops'."} for i, l in enumerate(text.splitlines()) if "oops" in l]
         diags.append({"range": {"start": {"line": 0, "character": 0}}, "severity": 2, "message": "just a warning"})
         send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": diags}})

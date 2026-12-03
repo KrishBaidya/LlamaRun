@@ -1,0 +1,15 @@
+{
+  "name": "Jira Plugin",
+  "description": "Manages Jira issues, including searching and creation.",
+  "version": "1.0.0",
+  "author": "Plugin Creator",
+  "sdk_version": "1.3",
+  "entry": {
+    "module": "jira_plugin",
+    "class": "JiraPlugin"
+  },
+  "permissions": [
+    "network",
+    "tools"
+  ]
+}

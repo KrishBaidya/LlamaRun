@@ -29,6 +29,9 @@ vi.mock('../src/main/plugins/marketplace', () => ({
 }))
 vi.mock('../src/main/plugins/install', () => ({ installPlugin: vi.fn(async (source: string) => void state.installed.push(source)) }))
 vi.mock('../src/main/plugins/evolve', () => ({ rollbackPlugin: vi.fn(async (id: string, version: string) => void state.rolledBack.push(`${id}@${version}`)) }))
+vi.mock('../src/main/plugins/manifest', () => ({ readManifest: vi.fn(() => ({ version: '1.0.0', module: 'm', tunables: {} })) }))
+const carried = vi.hoisted(() => ({ ids: [] as string[] }))
+vi.mock('../src/main/plugins/selfRepair', () => ({ carryOver: vi.fn(async (id: string) => void carried.ids.push(id)) }))
 
 const { checkPluginUpdates } = await import('../src/main/plugins/updater')
 
@@ -36,6 +39,7 @@ const plugin = (id: string, extra: Partial<PluginInfo> = {}): Partial<PluginInfo
 const listing = (id: string, version: string, extra: Partial<MarketplacePlugin> = {}, permissions = ['llm']): Partial<MarketplacePlugin> => ({
   id,
   verified: true,
+  publisherKey: 'k'.repeat(43) + '=',
   latest: { version, permissions, url: '', sha256: '', contributes: {} },
   ...extra
 })
@@ -44,23 +48,26 @@ beforeEach(() => {
   state.loads = 'running'
   state.installed = []
   state.rolledBack = []
+  carried.ids = []
 })
 
 describe('plugin updates', () => {
-  it('update verified plugins on their own, and leave the rest to the user', async () => {
-    state.plugins = [plugin('verified'), plugin('unverified'), plugin('more_perms'), plugin('improved', { evolved: true }), plugin('dev', { linked: true }), plugin('current')]
+  it('update verified, signed plugins on their own (ones Llama Run changed too, carrying its changes over), and leave the rest to the user', async () => {
+    state.plugins = [plugin('verified'), plugin('unverified'), plugin('unsigned'), plugin('more_perms'), plugin('improved', { evolved: true }), plugin('dev', { linked: true }), plugin('current')]
     state.market = [
       listing('verified', '1.1.0'),
       listing('unverified', '1.1.0', { verified: false }),
+      listing('unsigned', '1.1.0', { publisherKey: undefined }),
       listing('more_perms', '1.1.0', {}, ['llm', 'network']),
       listing('improved', '1.1.0'),
       listing('dev', '9.0.0'),
       listing('current', '1.0.0')
     ]
     const result = await checkPluginUpdates(true)
-    expect(result.updated.map((u) => u.id)).toEqual(['verified'])
-    expect(result.available.map((u) => u.id)).toEqual(['unverified', 'more_perms', 'improved'])
-    expect(state.installed).toEqual(['verified-1.1.0.zip'])
+    expect(result.updated.map((u) => u.id)).toEqual(['verified', 'improved'])
+    expect(result.available.map((u) => u.id)).toEqual(['unverified', 'unsigned', 'more_perms'])
+    expect(state.installed).toEqual(['verified-1.1.0.zip', 'improved-1.1.0.zip'])
+    expect(carried.ids).toEqual(['verified', 'improved'])
   })
 
   it('only report updates when automatic updates are off', async () => {

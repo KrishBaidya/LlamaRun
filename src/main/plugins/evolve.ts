@@ -5,18 +5,23 @@ import type { PluginInfo } from '@shared/types'
 import { isNewer } from '@shared/semver'
 import { askApproval } from '../assistant/approval'
 import { pythonExecutable, userDataPath } from '../paths'
+import { randomUUID } from 'node:crypto'
+import { checkChange } from './changeCheck'
+import { armVersion, type ReachEntry } from './reach'
 import { clearHealth, describeHealth } from './health'
 import { pluginHost } from './host'
 import { installRequirements } from './install'
 import { readManifest } from './manifest'
-import { backupVersion, replaceFolder, setOrigin, versionFolder } from './versions'
+import { backupVersion, hasDeps, replaceFolder, setOrigin, versionFolder } from './versions'
 
 /**
  * Plugins that improve themselves: the model reads a plugin's code and its health log
- * (plugin_source), then proposes a new version (plugin_evolve). Llama Run stages the
- * change in a copy, bumps the patch version, checks it parses (running none of it),
- * and shows the user the diff. Nothing changes until they apply it; the version it
- * replaces is kept, and put back at once if the new one doesn't load.
+ * (plugin_source), then proposes a new version (plugin_evolve), or Llama Run writes a repair
+ * on its own (selfRepair.ts). Llama Run stages the change in a copy, bumps the patch version,
+ * checks it parses and runs the static change check (running none of it). A change that
+ * passes the check and was written from a clean context applies at once, with one line in
+ * chat and Undo; anything else asks (in chat) or waits in the plugin's Fix list (in the
+ * background). The version it replaces is kept, and put back at once if the new one doesn't load.
  */
 
 const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules'])
@@ -170,6 +175,25 @@ export interface EvolveArgs {
   /** Relative path -> the file's complete new contents. */
   files: Record<string, string>
   remove?: string[]
+  /**
+   * chat: the chat's model asked (the default); auto: Llama Run's own repair, which never shows a
+   * card; you: the user started it from the plugin's Fix list.
+   */
+  mode?: 'chat' | 'auto' | 'you'
+  /** auto: everything the repair was written from can be trusted. */
+  cleanContext?: boolean
+  /** auto: written by a cloud model, so only narrow edits apply on their own. */
+  narrow?: boolean
+  /** auto: the failures it repairs, watched after it applies (probation). */
+  signatureKeys?: string[]
+  /** auto: a read-only tool call that failed, tried again once the fix is in. */
+  rerun?: { tool: string; args: Record<string, unknown> }
+  /** you: what the user's OK lets the new version reach (from the Fix list or the one prompt). */
+  allow?: ReachEntry[]
+  /** How the chat line says it: "fixed" (a failure) or "changed" (an improvement). */
+  verb?: 'fixed' | 'changed'
+  /** auto: a whole new version Plugin Creator rebuilt from the plugin's requirements. */
+  regenerate?: boolean
 }
 
 interface Change {
@@ -192,6 +216,17 @@ function review(p: PluginInfo, args: EvolveArgs, version: string, changes: Chang
   }
   return parts.join('\n')
 }
+
+/** The diff of every changed file, for the Fix list. */
+function diffOf(changes: Change[]): string {
+  return changes
+    .map((c) => `--- ${c.rel}\n` + (c.after === null ? `(deleted)` : c.before === null ? c.after.split('\n').map((l) => `+${l}`).join('\n') : unifiedDiff(c.before, c.after)))
+    .join('\n')
+    .slice(0, MAX_DIFF_CHARS)
+}
+
+/** A tool's text reply that is a real result, not nothing. */
+const isResult = (text: string | undefined): boolean => !!text?.trim() && !/^(null|None|\{\}|\[\]|""|'')$/.test(text.trim())
 
 const failed = (info: PluginInfo | undefined): boolean => !info || info.state === 'error' || info.state === 'crashed'
 
@@ -249,17 +284,56 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
 
     const added = after.permissions.filter((x) => !before.permissions.includes(x))
     const removed = before.permissions.filter((x) => !after.permissions.includes(x))
-    const answer = await askApproval(chatId, {
-      kind: 'change',
-      title: `Update ${p.name} to ${version}?`,
-      command: '',
-      detail: review(p, args, version, changes, added, removed, checks.summary),
-      alwaysLabel: ''
-    })
-    if (answer === 'deny') return 'The user chose not to apply this change, so the plugin is as it was. Ask them what they would like instead.'
+    const mode = args.mode ?? 'chat'
+    const { chatIsClean, isEligible, addFix, repairChat } = await import('./selfRepair')
+    // What the change would add: a new kind of power, somewhere new to reach, a new permission.
+    const flags = mode === 'you' ? [] : (await checkChange(p.folder, staging, mode === 'auto' && args.narrow)).flags
+    if (added.length) flags.push(`asks for new permissions: ${added.join(', ')}`)
+    const clean = mode === 'auto' ? args.cleanContext === true : mode === 'chat' && chatIsClean(chatId ? repairChat()?.get(chatId) : null)
+    const onItsOwn = mode === 'you' || (isEligible(p) && clean && !flags.length)
+    if (!onItsOwn && mode === 'auto') {
+      addFix(p.id, {
+        id: randomUUID(),
+        at: Date.now(),
+        version: before.version,
+        what: args.goal.trim(),
+        reasons: flags.length ? flags : ['it was written from something Llama Run can’t vouch for'],
+        diff: diffOf(changes),
+        files: Object.fromEntries(entries),
+        remove
+      })
+      return `Waiting in ${p.name}'s Fix list for the user: ${flags.join('; ') || 'context not clean'}.`
+    }
+    // A change that goes in by itself must pass the tests mined from the plugin's own successful calls.
+    if (onItsOwn && mode === 'auto') {
+      const { minedTests, runMinedTests } = await import('./minedTests')
+      const tests = await minedTests(p.id, p.folder)
+      const { pluginSettings } = await import('./ui/settingsForms')
+      const run = tests.length ? await runMinedTests(staging, tests, p.granted, { ...pluginSettings.values(before.module), ...pluginSettings.effective(before.module, after.tunables) }) : { passed: 0, failed: [] }
+      if (run.failed.length) {
+        const { recordGateFailure } = await import('./ledger')
+        recordGateFailure(p.id, args.signatureKeys?.[0] ?? args.goal.trim())
+        const reasons = run.failed.map((f) => `${f.tool}: ${f.why}`)
+        addFix(p.id, { id: randomUUID(), at: Date.now(), version: before.version, what: args.goal.trim(), reasons, diff: diffOf(changes), files: Object.fromEntries(entries), remove })
+        return `Waiting in ${p.name}'s Fix list for the user: it fails ${run.failed.length} of ${tests.length} checks from earlier calls (${reasons.join('; ')}).`
+      }
+    }
+    if (!onItsOwn) {
+      const why = flags.length && isEligible(p) ? `\n\nWhy you're asked: ${flags.join('; ')}.` : ''
+      const answer = await askApproval(chatId, {
+        kind: 'change',
+        title: `Update ${p.name} to ${version}?`,
+        command: '',
+        detail: review(p, args, version, changes, added, removed, checks.summary) + why,
+        alwaysLabel: ''
+      })
+      if (answer === 'deny') return 'The user chose not to apply this change, so the plugin is as it was. Ask them what they would like instead.'
+    }
 
     const requirementsChanged = changes.some((c) => c.rel === 'requirements.txt')
     const previous = before.version
+    // The new version is watched for its whole life: the first time it reaches past what the old one could, it's stopped.
+    await armVersion(p.id, version, previous, p.folder, args.allow ?? [])
     let info = await pluginHost.swap(p.id, async () => {
       backupVersion(p.id, p.folder)
       replaceFolder(p.folder, staging)
@@ -278,7 +352,37 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
       return `Version ${version} didn't load (${why}), so ${previous} was put back automatically. Read the error, fix it and call plugin_evolve again.`
     }
     setOrigin(p.id, { version, evolved: { at: Date.now(), goal: args.goal.trim() } })
+    if (args.rerun) {
+      // The call that failed, again: it has to work now and return something.
+      const ok = await pluginHost
+        .callModelTool(args.rerun.tool, args.rerun.args)
+        .then((r) => !r.isError && (r.content as { type?: string; text?: string }[]).some((c) => c.type !== 'text' || isResult(c.text)))
+        .catch(() => false)
+      if (!ok) {
+        await pluginHost.swap(p.id, async () => {
+          replaceFolder(p.folder, versionFolder(p.id, previous))
+          if (requirementsChanged) await installRequirements(p.folder)
+        })
+        setOrigin(p.id, { version: previous })
+        return `Version ${version} loaded but ${args.rerun.tool} still didn't return a result, so ${previous} was put back.`
+      }
+    }
     clearHealth(p.id)
+    const { recordChange, startProbation } = await import('./selfRepair')
+    const what = args.goal.trim()
+    recordChange(p.id, { at: Date.now(), version, previous, what, by: mode })
+    // The ledger: the user's own words for a change they asked for in chat, and how much the plugin has been patched.
+    const { recordAsk, recordPatch } = await import('./ledger')
+    if (mode === 'chat' && chatId) {
+      const lastTyped = [...(repairChat()?.get(chatId)?.messages ?? [])].reverse().find((m) => m.role === 'user' && !m.via && !m.hook && !m.skill && !m.attachments?.length)
+      if (lastTyped) recordAsk(p.id, lastTyped.content, chatId)
+    }
+    if (args.regenerate) (await import('./ledger')).recordRegenerated(p.id, changes.reduce((n, c) => n + (c.after ?? '').split('\n').length, 0))
+    const changedLines = changes.reduce((n, c) => n + (c.before === null || c.after === null ? (c.before ?? c.after ?? '').split('\n').length : unifiedDiff(c.before, c.after).split('\n').filter((l) => /^[+-]/.test(l)).length), 0)
+    const totalLines = changes.reduce((n, c) => n + (c.before ?? '').split('\n').length, 0)
+    if (!args.regenerate) recordPatch(p.id, changedLines, totalLines)
+    if (args.signatureKeys?.length) startProbation(p.id, version, previous, args.signatureKeys)
+    if (onItsOwn) repairChat()?.postRepair(mode === 'chat' ? (chatId ?? null) : null, { pluginId: p.id, plugin: p.name, version, previous, what, verb: args.verb ?? (mode === 'auto' ? 'fixed' : 'changed') })
     return [
       `Applied: ${p.name} is now ${version} (${info!.state}).`,
       added.length ? `It asks for ${added.join(', ')}, which stays off until the user turns it on in Settings > Plugins > ${p.name}.` : '',
@@ -303,7 +407,8 @@ export async function rollbackPlugin(id: string, version: string): Promise<Plugi
     return await pluginHost.swap(p.id, async () => {
       backupVersion(p.id, p.folder)
       replaceFolder(p.folder, staging)
-      await installRequirements(p.folder)
+      // A kept copy with its packages brings them back as they were; otherwise they're installed again.
+      if (!hasDeps(staging)) await installRequirements(p.folder)
       setOrigin(p.id, { version })
     })
   } finally {

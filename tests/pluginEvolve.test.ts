@@ -32,7 +32,8 @@ vi.mock('../src/main/assistant/approval', () => ({
 const { bumpPatch, evolvePlugin, unifiedDiff } = await import('../src/main/plugins/evolve')
 const { backupVersion, listVersions, replaceFolder } = await import('../src/main/plugins/versions')
 const { describeHealth, recentFailures, recordHealth } = await import('../src/main/plugins/health')
-const { verifyPublisher } = await import('../src/main/plugins/marketplace')
+const { signedStatement, verifyPublisher } = await import('../src/main/plugins/marketplace')
+type PublisherCheck = import('../src/main/plugins/marketplace').PublisherCheck
 const { validateManifest } = await import('../src/main/plugins/manifest')
 const { pluginsDir } = await import('../src/main/paths')
 
@@ -170,28 +171,46 @@ describe('publisher signatures', () => {
   const pair = () => {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519')
     const raw = publicKey.export({ format: 'der', type: 'spki' }).subarray(12)
-    return { key: raw.toString('base64'), sign: (bytes: Buffer) => sign(null, bytes, privateKey).toString('base64') }
+    return {
+      key: raw.toString('base64'),
+      /** Signs what the marketplace's publishers sign: id, version, minimum version and the zip's SHA-256. */
+      sign: (id: string, version: string, sha: string, min?: string) => sign(null, Buffer.from(signedStatement(id, version, min, sha)), privateKey).toString('base64')
+    }
   }
-  const zip = Buffer.from('PK plugin bytes')
+  const sha = 'a'.repeat(64)
+  const check = (id: string, version: string, key: string | undefined, signature: string | undefined, extra: Partial<PublisherCheck> = {}) =>
+    verifyPublisher({ id, version, listedKey: key, signature, sha256: sha, ...extra })
 
   it('accept a version signed with the publisher’s key and remember the key', () => {
     const p = pair()
-    expect(() => verifyPublisher('signed_one', '1.0.0', p.key, p.sign(zip), zip)).not.toThrow()
+    expect(check('signed_one', '1.0.0', p.key, p.sign('signed_one', '1.0.0', sha))).toEqual({ signed: true })
     // Remembered: a listing that later drops the key still needs the signature.
-    expect(() => verifyPublisher('signed_one', '1.0.1', undefined, undefined, zip)).toThrow(/isn't signed/)
+    expect(() => check('signed_one', '1.0.1', undefined, undefined)).toThrow(/isn't signed/)
   })
 
-  it('refuse a different key, a bad signature, or tampered bytes', () => {
+  it('refuse a different key, a bad signature, or a signature for another id, version or download', () => {
     const p = pair()
     const other = pair()
-    verifyPublisher('signed_two', '1.0.0', p.key, p.sign(zip), zip)
-    expect(() => verifyPublisher('signed_two', '1.1.0', other.key, other.sign(zip), zip)).toThrow(/publisher key changed/)
-    expect(() => verifyPublisher('signed_two', '1.1.0', p.key, other.sign(zip), zip)).toThrow(/doesn't match its publisher's key/)
-    expect(() => verifyPublisher('signed_two', '1.1.0', p.key, p.sign(zip), Buffer.from('PK other bytes'))).toThrow(/doesn't match/)
+    check('signed_two', '1.0.0', p.key, p.sign('signed_two', '1.0.0', sha))
+    expect(() => check('signed_two', '1.1.0', other.key, other.sign('signed_two', '1.1.0', sha))).toThrow(/publisher key changed/)
+    expect(() => check('signed_two', '1.1.0', p.key, other.sign('signed_two', '1.1.0', sha))).toThrow(/doesn't match its publisher's key/)
+    expect(() => check('signed_two', '1.1.0', p.key, p.sign('signed_other', '1.1.0', sha))).toThrow(/doesn't match/)
+    expect(() => check('signed_two', '1.1.0', p.key, p.sign('signed_two', '1.0.9', sha))).toThrow(/doesn't match/)
+    expect(() => check('signed_two', '1.1.0', p.key, p.sign('signed_two', '1.1.0', 'b'.repeat(64)))).toThrow(/doesn't match/)
   })
 
-  it('let unsigned plugins through when no key was ever listed', () => {
-    expect(() => verifyPublisher('unsigned', '1.0.0', undefined, undefined, zip)).not.toThrow()
+  it('never install below a signed minimum version again (no rollback to an old signed build)', () => {
+    const p = pair()
+    check('floored', '2.0.0', p.key, p.sign('floored', '2.0.0', sha, '1.5.0'), { minVersion: '1.5.0' })
+    expect(() => check('floored', '1.4.0', p.key, p.sign('floored', '1.4.0', sha))).toThrow(/older than 1.5.0/)
+    expect(check('floored', '1.5.0', p.key, p.sign('floored', '1.5.0', sha))).toEqual({ signed: true })
+    // The minimum is part of what's signed: a listing can't raise or drop it.
+    expect(() => check('floored', '2.1.0', p.key, p.sign('floored', '2.1.0', sha, '2.0.0'), { minVersion: '1.0.0' })).toThrow(/doesn't match/)
+  })
+
+  it('let unsigned plugins through a reviewed install, but never update one by itself', () => {
+    expect(check('unsigned', '1.0.0', undefined, undefined)).toEqual({ signed: false })
+    expect(() => check('unsigned', '1.0.1', undefined, undefined, { required: true })).toThrow(/can't update by itself/)
   })
 })
 

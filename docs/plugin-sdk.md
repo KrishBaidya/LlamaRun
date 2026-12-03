@@ -2,7 +2,7 @@
 
 LlamaRun plugins are Python packages that hook into chats, talk to your models in chats, and use MCP tools, storage and notifications. They can also build UI that the app draws with its own components: a settings page, status cards, dialogs, toasts and windows. Plugins run on the **bundled CPython 3.13**, so users don't need Python installed. Each plugin runs **in its own process with only the permissions the user allowed**.
 
-- SDK version: **1.7** (`llamarun.__version__`). 1.7 adds [`contributes`, updates and plugins that improve themselves](#updates-versions-and-improvements-sdk-17). 1.6 added [the chat window and Settings](#the-chat-window-and-settings-sdk-16): code blocks a plugin draws, buttons, tool cards, status items, Settings pages and attach-menu entries. 1.5 added tool-call, session start and stop hooks, `llamarun.usage` and plugin skills. 1.3 added [tools for your models](#tools-for-your-models-needs-tools) and [installing MCP servers and plugins](#installing-mcp-servers-and-plugins-needs-install). 1.2 added [`llamarun.chats`](#llamarunchats-needs-chats) and [global shortcuts](#llamarunapp).
+- SDK version: **1.8** (`llamarun.__version__`). 1.8 adds [declared settings (`tunables`)](#declared-settings-sdk-18) and `app.report_failure`. 1.7 added [`contributes`, updates and plugins that improve themselves](#updates-versions-and-improvements-sdk-17). 1.6 added [the chat window and Settings](#the-chat-window-and-settings-sdk-16): code blocks a plugin draws, buttons, tool cards, status items, Settings pages and attach-menu entries. 1.5 added tool-call, session start and stop hooks, `llamarun.usage` and plugin skills. 1.3 added [tools for your models](#tools-for-your-models-needs-tools) and [installing MCP servers and plugins](#installing-mcp-servers-and-plugins-needs-install). 1.2 added [`llamarun.chats`](#llamarunchats-needs-chats) and [global shortcuts](#llamarunapp).
 - Examples:
   - [`examples/plugins/prompt_logger`](../examples/plugins/prompt_logger) uses the chat hooks and a settings page.
   - [`examples/plugins/ui_showcase`](../examples/plugins/ui_showcase) uses every kind of UI and exposes a service to other plugins.
@@ -75,6 +75,7 @@ To try it, go to **Settings → Plugins → Install from Disk** and pick the fol
 | `shared` | no | `{"writers": ["module", …]}` or `["*"]`: which dependents may write to this plugin's [shared state](#shared-state). |
 | `ui.panels` | no | TSX panels: `{"History": "ui/History.tsx"}`. See [TSX panels](#tsx-panels). |
 | `contributes` | no | What the plugin adds, by kind: `{"tools": ["screenshot"], "commands": ["capture"]}`. Kinds are `commands`, `tools`, `mcpServers`, `skills` and `surfaces`. Shown on the install card before anything installs (SDK 1.7). |
+| `tunables` | no | Settings declared up front, typed and bounded. See [Declared settings](#declared-settings-sdk-18) (SDK 1.8). |
 
 Validation errors are reported per field and shown on the plugin's card.
 
@@ -425,16 +426,28 @@ Callbacks run on the plugin's thread pool, like panel events, and an exception s
 
 Installed plugins are checked against the marketplace a minute after launch and then daily. A plugin the marketplace marks **verified** updates itself when its new version asks for no permission the user hasn't already given; anything else (an unverified plugin, new permissions, a version the model changed here) shows **Update available** in Settings › Plugins and goes through the usual permission review. Users can turn automatic updates off on the same page.
 
-Every download is checked against the SHA-256 the marketplace lists. When the listing has a `publisherKey` (a base64 Ed25519 public key) each version must carry a `signature` of the .zip made with it; the key is remembered at first install, so later versions signed with a different key, or not signed at all, are refused. To sign a release:
+Every download is checked against the SHA-256 the marketplace lists, and the checked bytes are what installs. Automatic updates also need a signature: the listing's `publisherKey` (a base64 Ed25519 public key) and, on each version, a `signature` of this statement (earlier builds signed the .zip itself; those signatures no longer verify):
+
+```
+llamarun-plugin-v1
+id=<plugin id>
+version=<version>
+min=<minVersion, or empty>
+sha256=<hex SHA-256 of the .zip>
+```
+
+The key is remembered at first install, so later versions signed with a different key, or not signed at all, are refused. `minVersion` (optional, signed) is the lowest version that may ever be installed after this one: once a version with `minVersion` installs, older builds are refused even if they're signed, so a flawed old release can't be served again. A plugin without a key can still be installed by hand after the permission review, but never updates by itself. To sign a release:
 
 ```python
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-import base64, pathlib
+import base64, hashlib, pathlib
 key = Ed25519PrivateKey.from_private_bytes(pathlib.Path("publisher.key").read_bytes())
-print(base64.b64encode(key.sign(pathlib.Path("my_plugin.zip").read_bytes())).decode())
+zip_sha = hashlib.sha256(pathlib.Path("my_plugin.zip").read_bytes()).hexdigest()
+statement = f"llamarun-plugin-v1\nid=my_plugin\nversion=1.2.0\nmin=1.1.0\nsha256={zip_sha}"
+print(base64.b64encode(key.sign(statement.encode())).decode())
 ```
 
-Plugins that ship inside Llama Run are refreshed when an app update brings a newer version.
+Plugins that ship inside Llama Run are refreshed when an app update brings a newer version, including ones Llama Run changed. After any update, what Llama Run had changed is either carried over (a change you asked for in your own words is grown again on the new version) or listed under **Changes** as not carried over; a setting whose new default is your value shows **Built in since x.y**.
 
 ### Earlier versions
 
@@ -449,6 +462,28 @@ The host records each plugin's failures in `PluginHealth/<id>.json`: crashes, fa
 Llama Run's model has two tools for installed plugins: `plugin_source` reads a plugin's files, its permissions and its health log, and `plugin_evolve` proposes a new version: the complete new contents of the files it changes. The app stages the change in a copy, bumps the patch version (unless the model chose a higher one), checks every Python file parses (nothing the model wrote runs before the user approves it), then shows the user the diff. Once applied, it runs in the plugin's sandbox with the plugin's permissions. Nothing changes until they apply it. New permissions stay off until the user turns them on; `entry.module` can't change, since it names the plugin's data folder.
 
 So that a plugin can be improved well: keep its code readable in a few files, expose what people may want to change as settings, and log failures with enough detail to act on. Plugins linked for development are never changed this way; their source folder is the only copy.
+
+### Declared settings (SDK 1.8)
+
+Settings a plugin declares in `plugin.json` are typed and bounded, appear on its page without any code, and can be read from the start with `llamarun.settings.get(name)` (react to changes with `@llamarun.settings.on_change`, as with `ui.settings()`):
+
+```json
+"tunables": {
+  "wait_seconds": {
+    "type": "number", "default": 8, "min": 2, "max": 30, "step": 4,
+    "label": "Seconds to wait for the language server",
+    "autonomous": true, "raise_on": ["LspTimeout", "LspEmptyResult"]
+  }
+}
+```
+
+`type` is `integer`, `number` or `boolean`; numbers need `min` and `max`, and saved values are kept within them. With `"autonomous": true` (and a `step` and `raise_on`), Llama Run may move the setting a step toward `max` by itself when failures of those types keep happening (three in a day), even in plugins it never changes the code of. The user sees one line in chat with Undo, and the move is listed under **Changes**. Report those failures with `app.report_failure`:
+
+```python
+llamarun.app.report_failure("LspTimeout", "pyright sent nothing within 8 s")
+```
+
+`kind` is a short name (letters, digits and `_`); it's what `raise_on` matches. Like an exception, it goes into the health log, but no traceback is needed.
 
 ## Working with other plugins
 
@@ -505,6 +540,7 @@ app.get_version() -> str
 app.get_data_dir() -> Path                         # PluginData/<module>, survives updates
 app.notify(title: str, message: str) -> None       # OS notification
 app.log(level: "debug"|"info"|"warning"|"error", message: str) -> None
+app.report_failure(kind: str, detail: str = "") -> None   # SDK 1.8: a failure without an exception
 app.open_url(url: str) -> None                     # http(s)/mailto in the browser
 app.open_path(path) -> None                        # with the default app; data folder only without "filesystem"
 app.add_shortcut(accelerator: str, callback, *, id: str = "") -> None   # SDK 1.2

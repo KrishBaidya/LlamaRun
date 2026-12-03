@@ -1,0 +1,15 @@
+{
+  "name": "Word Document (.docx) Creator",
+  "description": "Creates formatted Microsoft Word (.docx) files from Markdown text, including headings, lists, and tables.",
+  "version": "1.0.0",
+  "author": "Plugin Creator",
+  "sdk_version": "1.3",
+  "entry": {
+    "module": "word_document_docx_creator",
+    "class": "DocxCreatorPlugin"
+  },
+  "permissions": [
+    "filesystem",
+    "tools"
+  ]
+}

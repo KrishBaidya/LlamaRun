@@ -7,13 +7,35 @@ import { readManifest } from './manifest'
 
 /**
  * Earlier versions of each installed plugin, kept in PluginVersions/<id>/<version> whenever
- * one replaces another (an update, an improvement the model made, a bundled refresh), so
- * the user can go back with one click and a version that fails to load is undone at once.
- * Dependencies (.deps) aren't kept; they're installed again on the way back.
+ * one replaces another (an update, an improvement the model made, a library upgrade, a bundled
+ * refresh), so the user can go back with one click and a version that fails to load is undone
+ * at once. Installed packages (.deps) are kept with it when they're under DEPS_LIMIT, so going
+ * back also undoes a library upgrade; bigger ones are installed again on the way back.
  */
 
 const KEEP = 3
 const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules'])
+const DEPS_SKIP = new Set(['__pycache__'])
+const DEPS_LIMIT = 300 * 1024 * 1024
+
+function sizeOf(dir: string, limit: number): number {
+  let total = 0
+  const visit = (d: string): void => {
+    for (const entry of readdirSync(d, { withFileTypes: true })) {
+      if (total > limit) return
+      const full = join(d, entry.name)
+      if (entry.isDirectory()) visit(full)
+      else total += statSync(full).size
+    }
+  }
+  visit(dir)
+  return total
+}
+
+/** Whether a kept version carries its own installed packages (so going back needs no reinstall). */
+export function hasDeps(folder: string): boolean {
+  return existsSync(join(folder, '.deps'))
+}
 const safe = (s: string): string => s.replace(/[^A-Za-z0-9_.+-]/g, '_')
 const rootOf = (id: string): string => userDataPath('PluginVersions', safe(id))
 
@@ -38,6 +60,8 @@ export function backupVersion(id: string, folder = join(pluginsDir(), id)): stri
   rmSync(dest, { recursive: true, force: true })
   mkdirSync(rootOf(id), { recursive: true })
   cpSync(folder, dest, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
+  const deps = join(folder, '.deps')
+  if (existsSync(deps) && sizeOf(deps, DEPS_LIMIT) <= DEPS_LIMIT) cpSync(deps, join(dest, '.deps'), { recursive: true, filter: (src) => !DEPS_SKIP.has(basename(src)) })
   prune(id)
   return version
 }
@@ -72,13 +96,16 @@ function prune(id: string): void {
 }
 
 /**
- * Replaces the plugin's folder with `source`'s files, keeping its installed dependencies
- * (.deps) so an unchanged requirements.txt needs no reinstall.
+ * Replaces the plugin's folder with `source`'s files. Its installed dependencies (.deps) stay,
+ * so an unchanged requirements.txt needs no reinstall, unless `source` is a kept version that
+ * has its own .deps: then those come back too.
  */
 export function replaceFolder(folder: string, source: string): void {
   mkdirSync(folder, { recursive: true })
-  for (const entry of readdirSync(folder)) if (entry !== '.deps') rmSync(join(folder, entry), { recursive: true, force: true })
+  const withDeps = hasDeps(source)
+  for (const entry of readdirSync(folder)) if (entry !== '.deps' || withDeps) rmSync(join(folder, entry), { recursive: true, force: true })
   cpSync(source, folder, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
+  if (withDeps) cpSync(join(source, '.deps'), join(folder, '.deps'), { recursive: true })
 }
 
 export function setOrigin(id: string, origin: Origin): void {

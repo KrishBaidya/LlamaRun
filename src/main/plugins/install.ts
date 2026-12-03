@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { PluginInspection, PluginPermission } from '@shared/types'
 import { pluginsDir, pythonExecutable } from '../paths'
 import { settings } from '../settings'
@@ -74,13 +74,35 @@ function idFor(kind: PluginInspection['kind'], source: string, root: string, tmp
 
 /** Sources the user picked and reviewed; only these can be installed. */
 const inspected = new Map<string, PluginInspection>()
+/** Downloads whose bytes were checked (checksum and signature): these bytes install, not the file on disk. */
+const verified = new Map<string, Uint8Array>()
+
+/** A private copy of checked bytes to extract (its folder is new, so nothing else wrote to it). */
+function privateZip(bytes: Uint8Array): string {
+  const file = join(mkdtempSync(join(tmpdir(), 'llamarun-verified-')), 'plugin.zip')
+  writeFileSync(file, bytes)
+  return file
+}
+
+/** Extracts a .zip, from its checked bytes when it was downloaded, and cleans the private copy up. */
+async function extractChecked(source: string): Promise<{ tmp: string; root: string }> {
+  const bytes = verified.get(source)
+  if (!bytes) return extract(source)
+  const copy = privateZip(bytes)
+  try {
+    return await extract(copy)
+  } finally {
+    rmSync(dirname(copy), { recursive: true, force: true })
+  }
+}
 
 /** Reads a plugin folder or .zip without installing it, for the permission prompt. */
-export async function inspectPlugin(source: string, kind: PluginInspection['kind']): Promise<PluginInspection> {
+export async function inspectPlugin(source: string, kind: PluginInspection['kind'], checked?: { bytes: Uint8Array; signed: boolean }): Promise<PluginInspection> {
   let tmp: string | undefined
   let root = source
+  if (checked && kind === 'zip') verified.set(source, checked.bytes)
   try {
-    if (kind === 'zip') ({ tmp, root } = await extract(source))
+    if (kind === 'zip') ({ tmp, root } = await extractChecked(source))
     const manifest = readManifest(root)
     const id = idFor(kind, source, root, tmp)
     const grants = settings.get('pluginGrants')[id]
@@ -105,7 +127,8 @@ export async function inspectPlugin(source: string, kind: PluginInspection['kind
       permissions: describePermissions(manifest.permissions),
       existing,
       hasRequirements: existsSync(join(root, 'requirements.txt')),
-      ...(Object.keys(manifest.contributes).length ? { contributes: manifest.contributes } : {})
+      ...(Object.keys(manifest.contributes).length ? { contributes: manifest.contributes } : {}),
+      ...(checked ? { signed: checked.signed } : {})
     }
     inspected.set(`${kind}:${source}`, inspection)
     return inspection
@@ -134,9 +157,10 @@ export async function installPlugin(source: string, kind: PluginInspection['kind
     let tmp: string | undefined
     let root = source
     try {
-      if (kind === 'zip') ({ tmp, root } = await extract(source))
+      if (kind === 'zip') ({ tmp, root } = await extractChecked(source))
+      verified.delete(source)
       const manifest = readManifest(root)
-      id = idFor(kind, source, root, tmp)
+      id = kind === 'zip' && root === tmp ? inspection.id : idFor(kind, source, root, tmp)
       const dest = join(pluginsDir(), id)
       // The version being replaced stays available to go back to.
       backupVersion(id, dest)

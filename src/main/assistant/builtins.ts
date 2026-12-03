@@ -348,10 +348,10 @@ const PLUGIN_TOOLS: McpToolInfo[] = [
   ),
   tool(
     'plugin_evolve',
-    "Propose a new version of an installed plugin, to fix what its failures show or add what the user asked for. Give the complete new contents of each file you change. Llama Run stages it, bumps the patch version, checks it parses (none of it runs before approval), then shows the user the diff to apply or reject. The version it replaces is kept, and put back automatically if the new one doesn't load. New permissions stay off until the user turns them on.",
+    "Propose a new version of an installed plugin, to fix what its failures show or add what the user asked for. Give the complete new contents of each file you change. Llama Run stages it, bumps the patch version, checks it parses and checks what it could reach (none of it runs first). For a plugin Plugin Creator made, a change that adds no new kind of power or place to reach applies at once, with a line in chat the user can undo; otherwise the user sees the diff to apply or reject. The version it replaces is kept, and put back automatically if the new one doesn't load. New permissions stay off until the user turns them on.",
     {
       plugin: { type: 'string', description: 'The plugin id or name.' },
-      goal: { type: 'string', description: 'What the change fixes or adds, in one sentence. Shown to the user above the diff.' },
+      goal: { type: 'string', description: 'What the change does, in a few plain words starting lowercase ("bigger digits"). Shown to the user in chat and with the diff.' },
       files: { type: 'object', additionalProperties: { type: 'string' }, description: 'Relative path inside the plugin -> the complete new file contents.' },
       remove: { type: 'array', items: { type: 'string' }, description: 'Relative paths to delete.' }
     },

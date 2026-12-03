@@ -6,6 +6,7 @@ import { settings } from '../settings'
 import { rollbackPlugin } from './evolve'
 import { pluginHost } from './host'
 import { installPlugin } from './install'
+import { readManifest } from './manifest'
 import { downloadPlugin, listMarketplace } from './marketplace'
 
 /**
@@ -21,9 +22,15 @@ const PERIOD_MS = 24 * 60 * 60_000
 
 const failed = (info: PluginInfo | undefined): boolean => !info || info.state === 'error' || info.state === 'crashed'
 
-/** Downloads (checked against the listed SHA-256 and the publisher's signature), installs with the same grants, and rolls back if it doesn't load. */
-export async function updatePlugin(plugin: PluginInfo, version: string): Promise<PluginInfo | undefined> {
-  const inspection = await downloadPlugin(plugin.id, version)
+/**
+ * Downloads (checked against the listed SHA-256 and the publisher's signature), installs with the
+ * same grants, and rolls back if it doesn't load. `automatic` (Llama Run updating by itself) needs a
+ * signed download. Afterwards, what Llama Run had changed in the old version is carried over or
+ * shown as not carried over (selfRepair.carryOver).
+ */
+export async function updatePlugin(plugin: PluginInfo, version: string, automatic = false): Promise<PluginInfo | undefined> {
+  const inspection = await downloadPlugin(plugin.id, version, automatic)
+  const before = readManifest(plugin.folder)
   if (inspection.id !== plugin.id) throw new Error(`The download installs as "${inspection.id}", not "${plugin.id}".`)
   const asksMore = inspection.permissions.map((p) => p.id).filter((p) => !plugin.granted.includes(p))
   if (asksMore.length) throw new Error(`${plugin.name} ${version} asks for ${asksMore.join(', ')}: update it from Settings › Plugins to review that.`)
@@ -34,6 +41,7 @@ export async function updatePlugin(plugin: PluginInfo, version: string): Promise
     await rollbackPlugin(plugin.id, plugin.version)
     throw new Error(`${plugin.name} ${version} didn't load (${info?.error ?? info?.state}), so ${plugin.version} was put back.`)
   }
+  await (await import('./selfRepair')).carryOver(plugin.id, before, readManifest(plugin.folder))
   return info
 }
 
@@ -47,12 +55,13 @@ export async function checkPluginUpdates(auto = settings.get('pluginAutoUpdate')
     if (!listed || !isNewer(listed.latest.version, plugin.version)) continue
     const entry = { id: plugin.id, name: plugin.name, version: listed.latest.version }
     const asksMore = listed.latest.permissions.some((p) => !plugin.granted.includes(p as never))
-    if (!auto || !listed.verified || plugin.evolved || plugin.state === 'needs-consent' || asksMore) {
+    // A version Llama Run changed updates too: its changes are carried over or listed as not carried over.
+    if (!auto || !listed.verified || !listed.publisherKey || plugin.state === 'needs-consent' || asksMore) {
       result.available.push(entry)
       continue
     }
     try {
-      await updatePlugin(plugin, listed.latest.version)
+      await updatePlugin(plugin, listed.latest.version, true)
       result.updated.push(entry)
       pluginHost.log('info', `updated to ${entry.version}`, plugin.name)
     } catch (err) {

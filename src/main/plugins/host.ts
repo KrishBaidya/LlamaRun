@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events'
-import { recentFailures, recordHealth } from './health'
+import { attachArgs, recentFailures, recordHealth, reduceMessage, signatureFromText } from './health'
 import { isEvolved } from './versions'
+import { recordReach, writeWatchFile, type ReachEntry } from './reach'
+import { recordCall } from './minedTests'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { app, globalShortcut, Notification, shell } from 'electron'
@@ -338,6 +340,7 @@ class PluginHost extends EventEmitter<{
         dataDir: join(pluginDataDir(), manifest.module),
         grants,
         debug: !app.isPackaged,
+        watch: writeWatchFile(record.id, manifest.version),
         handlers: this.hostApi(record, grants),
         onNotification: (method, params) => this.onNotification(record, method, params),
         log: (level, message) => {
@@ -734,19 +737,51 @@ class PluginHost extends EventEmitter<{
   settingsView(id: string) {
     const record = this.records.get(id)
     if (!record?.manifest) throw new Error(`Unknown plugin: ${id}`)
-    return pluginSettings.view(id, record.manifest.module)
+    return pluginSettings.view(id, record.manifest.module, record.manifest.tunables)
   }
 
   async saveSettings(id: string, values: Record<string, unknown>) {
     const record = this.records.get(id)
     if (!record?.manifest) throw new Error(`Unknown plugin: ${id}`)
-    const changed = pluginSettings.save(id, record.manifest.module, values)
+    const changed = pluginSettings.save(id, record.manifest.module, values, record.manifest.tunables)
     if (Object.keys(changed).length && record.process?.running) {
       await record.process.request('settings.changed', { values: changed }, 30_000).catch((err) => {
         this.log('warning', `settings.changed: ${(err as Error).message}`, record.manifest!.name)
       })
     }
-    return pluginSettings.view(id, record.manifest.module)
+    return pluginSettings.view(id, record.manifest.module, record.manifest.tunables)
+  }
+
+  /** Drops saved values so those declared settings follow their (new) defaults; tells the running plugin. */
+  async unsetSettings(id: string, keys: string[]): Promise<void> {
+    const record = this.records.get(id)
+    if (!record?.manifest || !keys.length) return
+    pluginSettings.unset(id, record.manifest.module, keys)
+    const values = pluginSettings.effective(record.manifest.module, record.manifest.tunables)
+    const changed = Object.fromEntries(keys.filter((k) => k in values).map((k) => [k, values[k]]))
+    if (Object.keys(changed).length && record.process?.running)
+      await record.process.request('settings.changed', { values: changed }, 30_000).catch(() => undefined)
+  }
+
+  /** Calls a service another plugin exposes (@llamarun.expose), from the app itself. */
+  async callPluginService(module: string, method: string, kwargs: Record<string, unknown>, timeoutMs = 120_000): Promise<unknown> {
+    const record = [...this.records.values()].find((r) => r.manifest?.module === module)
+    if (!record?.process?.running) throw new Error(`The "${module}" plugin isn't running`)
+    if (!record.load?.services.includes(method)) throw new Error(`${record.manifest!.name} doesn't offer "${method}"`)
+    return record.process.request('services.call', { method, args: [], kwargs, caller: 'app' }, timeoutMs)
+  }
+
+  /** Whether a plugin (by module) is running and offers a service. */
+  offersService(module: string, method: string): boolean {
+    const record = [...this.records.values()].find((r) => r.manifest?.module === module)
+    return !!record?.process?.running && !!record.load?.services.includes(method)
+  }
+
+  /** A declared setting's current value (its default when it was never changed). */
+  tunableValue(id: string, key: string): number | boolean | undefined {
+    const record = this.records.get(id)
+    if (!record?.manifest?.tunables[key]) return undefined
+    return pluginSettings.effective(record.manifest.module, record.manifest.tunables)[key] as number | boolean
   }
 
   /** Lets plugins subscribed to app.<topic> know something happened in the app. */
@@ -785,10 +820,16 @@ class PluginHost extends EventEmitter<{
     try {
       result = await record.process!.request<McpToolResult>('tools.call', { name, arguments: args }, TOOL_TIMEOUT_MS)
     } catch (err) {
-      recordHealth(record.id, record.manifest!.version, 'tool', `${name}: ${(err as Error).message}`)
+      recordHealth(record.id, record.manifest!.version, 'tool', `${name}: ${(err as Error).message}`, Date.now(), { part: `tool ${name}` })
+      attachArgs(record.id, record.manifest!.version, `tool ${name}`, args)
       throw err
     }
-    return { content: Array.isArray(result?.content) ? result.content : [], isError: Boolean(result?.isError) }
+    // The plugin reported the failure (app.failure) before it answered: keep the call, to try it again after a fix.
+    const content = Array.isArray(result?.content) ? result.content : []
+    if (result?.isError) attachArgs(record.id, record.manifest!.version, `tool ${name}`, args)
+    // A successful call is a sample the plugin's mined tests are made from (with what it reached).
+    else recordCall(record.id, name, args, content, Array.isArray((result as { _effects?: unknown })._effects) ? ((result as unknown as { _effects: [string, string][] })._effects) : [])
+    return { content, isError: Boolean(result?.isError) }
   }
 
   private toolProviders(): PluginRecord[] {
@@ -823,6 +864,8 @@ class PluginHost extends EventEmitter<{
     if (target) await this.stopPlugin(target)
     const installedId = await installPlugin(plan.inspection.source, 'folder', plan.approved)
     this.log('info', `installed plugin ${installedId} for ${manifest.name} with permissions: ${plan.approved.join(', ') || 'none'}`)
+    // Plugin Creator may say what the plugin was built from: the first line of its requirements ledger.
+    if (typeof p.prompt === 'string' && p.prompt.trim()) void import('./ledger').then((l) => l.recordPrompt(installedId, String(p.prompt)))
     this.discover()
     const record = this.records.get(installedId)
     if (!record) throw new Error('The plugin was installed but could not be found')
@@ -1281,6 +1324,8 @@ class PluginHost extends EventEmitter<{
         this.emitChanged()
         return values
       },
+      // SDK 1.8: declared settings' values at load.
+      'settings.values': () => pluginSettings.effective(manifest.module, manifest.tunables),
       'settings.set': (p) => {
         pluginSettings.setFromPlugin(record.id, manifest.module, (p.values as Record<string, unknown>) ?? {})
         return null
@@ -1297,9 +1342,55 @@ class PluginHost extends EventEmitter<{
     const name = record.manifest?.name ?? record.id
     const viewId = String(params.id ?? '')
     switch (method) {
-      case 'app.log':
-        this.log(String(params.level), String(params.message), name)
+      case 'app.log': {
+        const level = String(params.level)
+        const message = String(params.message)
+        this.log(level, message, name)
+        // Errors a plugin logs, and warnings that carry a traceback, are failures too.
+        if (record.manifest && (level === 'error' || (level === 'warning' && message.includes('Traceback (most recent call last)'))))
+          recordHealth(record.id, record.manifest.version, 'error', message, Date.now(), { signature: signatureFromText(message, record.folder) })
         return
+      }
+      case 'app.failure': {
+        // Something the plugin ran threw: plugin_host.py sends what failed and its signature.
+        const message = String(params.message ?? '')
+        const part = String(params.part ?? '').replace(/[^A-Za-z0-9_ ]+/g, '_').slice(0, 80)
+        this.log('error', message, name)
+        if (!record.manifest) return
+        const kind = part.startsWith('tool ') ? 'tool' : /^on_|^hook /.test(part) ? 'hook' : part === 'import' || part === '__init__' ? 'load' : 'error'
+        const sig = params.signature as { type?: unknown; frames?: unknown; message?: unknown; package?: unknown } | undefined
+        const signature =
+          sig && typeof sig.type === 'string' && Array.isArray(sig.frames)
+            ? {
+                type: reduceMessage(sig.type),
+                message: reduceMessage(String(sig.message ?? '')),
+                ...(typeof sig.package === 'string' && sig.package ? { package: reduceMessage(sig.package) } : {}),
+                frames: (sig.frames as { file?: unknown; line?: unknown; function?: unknown }[]).slice(-8).map((f) => ({
+                  file: String(f.file ?? '').replace(/[^A-Za-z0-9_./-]/g, '_'),
+                  line: Number(f.line) || 0,
+                  function: reduceMessage(String(f.function ?? ''))
+                }))
+              }
+            : signatureFromText(message, record.folder)
+        recordHealth(record.id, record.manifest.version, kind, message, Date.now(), { part, signature })
+        return
+      }
+      case 'sandbox.reach': {
+        // Where the plugin went (kept whether or not it had the permission): its baseline.
+        const kind = String(params.kind ?? '') as ReachEntry['kind']
+        const target = String(params.target ?? '').slice(0, 500)
+        if (kind && target) recordReach(record.id, { kind, target })
+        return
+      }
+      case 'sandbox.reachBlocked': {
+        // An armed version reached somewhere new: the old version comes back and the user is asked.
+        const reason = String(params.reason ?? '')
+        this.log('warning', `stopped: it tried to ${reason}`, name)
+        const kind = String(params.kind ?? '') as ReachEntry['kind']
+        const target = String(params.target ?? '').slice(0, 500)
+        if (record.manifest && kind) void import('./selfRepair').then((r) => r.reachBlocked(record.id, record.manifest!.version, { kind, target }))
+        return
+      }
       case 'sandbox.blocked': {
         const permission = String(params.permission) as PluginPermission
         this.log('warning', `sandbox blocked ${params.detail} (needs "${permission}")`, name)
@@ -1381,7 +1472,7 @@ class PluginHost extends EventEmitter<{
       subscriptions: r.process?.info?.subscriptions ?? r.load?.subscriptions ?? [],
       hooks: r.load?.hooks ?? [],
       panels: Object.keys(m?.panels ?? {}),
-      hasSettings: pluginSettings.has(r.id),
+      hasSettings: pluginSettings.has(r.id, r.manifest?.tunables),
       linked: r.linked,
       blocked: [...r.blocked],
       ...(m && recentFailures(r.id, m.version) ? { failures: recentFailures(r.id, m.version) } : {}),

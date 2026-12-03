@@ -379,6 +379,44 @@ export function formatDuration(ms: number): string {
   return `${m} min ${Math.round(s - m * 60)} s`
 }
 
+/** "Llama Run fixed Screen Vision: reads the new reply format · Undo": one line, no card. */
+function RepairLine({ message }: { message: ChatMessage }) {
+  const repair = message.repair!
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const undo = async (): Promise<void> => {
+    setBusy(true)
+    setError('')
+    try {
+      await api.plugins.undoChange(repair.pluginId, repair.version)
+    } catch (err) {
+      setError(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+      <Wand2 className="size-3.5 shrink-0" />
+      <span className={cn(repair.undone && repair.verb !== 'put back' && 'line-through')}>
+        Llama Run {repair.verb} <span className="text-foreground">{repair.plugin}</span>: {repair.what}
+      </span>
+      {repair.verb !== 'put back' &&
+        (repair.undone ? (
+          <span>· Undone</span>
+        ) : (
+          <>
+            <span>·</span>
+            <button type="button" className="underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50" disabled={busy} onClick={() => void undo()}>
+              {busy ? <Loader2 className="inline size-3 animate-spin" /> : 'Undo'}
+            </button>
+          </>
+        ))}
+      {error && <span className="text-destructive">{error}</span>}
+    </div>
+  )
+}
+
 const AssistantMessage = memo(function AssistantMessage({
   chatId,
   message,
@@ -844,7 +882,7 @@ export function MessageList({
             {m.role === 'user' ? (
               <UserMessage message={m} chatId={chatId} busy={busy} changesAfter={changesAfter[i]} planStart={planStarts[i]} />
             ) : (
-              <AssistantMessage chatId={chatId} message={m} isLast={i === messages.length - 1} busy={busy} onRetry={onRetry} onContinue={onContinue} planInPanel={planInPanel} />
+              m.repair ? <RepairLine message={m} /> : <AssistantMessage chatId={chatId} message={m} isLast={i === messages.length - 1} busy={busy} onRetry={onRetry} onContinue={onContinue} planInPanel={planInPanel} />
             )}
             {compaction?.throughMessageId === m.id && <CompactionDivider compaction={compaction} />}
           </Fragment>

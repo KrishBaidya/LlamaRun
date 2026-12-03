@@ -290,6 +290,8 @@ export interface ChatMessage {
   attachments?: ChatAttachment[]
   /** Assistant messages a plugin posted itself, not written by a model. */
   from?: { plugin: string }
+  /** "Llama Run fixed <plugin>: <what> · Undo": a line about a change Llama Run made to a plugin. */
+  repair?: { pluginId: string; plugin: string; version: string; previous: string; what: string; verb: 'fixed' | 'changed' | 'put back'; undone?: boolean }
   /** User messages that ran a skill as a /command: the model gets its instructions instead of the typed text. */
   skill?: { name: string; instructions: string }
   /** User messages a hook sent (a Stop hook's feedback), not typed. */
@@ -416,7 +418,10 @@ export interface MarketplaceVersion {
   permissions: string[]
   /** What it adds: commands, tools, MCP servers, skills, surfaces. */
   contributes: Record<string, string[]>
+  /** Ed25519 signature by the publisher of the signed statement (id, version, minVersion, sha256). */
   signature?: string
+  /** The lowest version that may be installed after this one (signed; protects against rollbacks). */
+  minVersion?: string
   releasedAt?: string
   notes?: string
 }
@@ -927,12 +932,81 @@ export interface PluginHealthEvent {
   at: number
   kind: 'crash' | 'load' | 'hook' | 'tool' | 'error'
   message: string
+  /** What failed (e.g. "tool capture_screen", "on_load"), when the plugin said. */
+  part?: string
+  signature?: FailureSignature
+  /** The failing tool call's arguments (for trying it again; never shown to the model). */
+  args?: Record<string, unknown>
+}
+
+/**
+ * A failure without the data it failed on: the exception type, the frames in the plugin's
+ * own files, and the message cut to letters, digits and _ (at most 40).
+ */
+export interface FailureSignature {
+  type: string
+  frames: { file: string; line: number; function: string }[]
+  message: string
+  /** The installed package (top-level module in .deps) the failure went through last, if any. */
+  package?: string
 }
 
 /** A plugin's recent failures, for the version that's installed. */
 export interface PluginHealth {
   version: string
   events: PluginHealthEvent[]
+  /** Failures per part for this version (all of them, not only the kept events). */
+  counts?: Record<string, number>
+}
+
+/** A change Llama Run made to a plugin, for its Changes list. */
+export interface PluginChange {
+  at: number
+  version: string
+  previous: string
+  /** What it does, in a few words ("reads Ollama's new reply format"). */
+  what: string
+  /** Made on its own (a repair), or because you asked in chat. */
+  by: 'auto' | 'chat' | 'you'
+  /** Undone, put back because the same failure came back or it reached somewhere new, or not carried over by an update. */
+  undone?: 'you' | 'recurred' | 'reach' | 'update'
+  /** A declared setting Llama Run moved (no new version): Undo sets it back. */
+  setting?: { key: string; from: number | boolean; to: number | boolean }
+  /** Only a note ("Built in since 1.1"): nothing to undo. */
+  note?: boolean
+}
+
+/** A newer release of a library a plugin uses that would fix a failure, but is too new to install by itself. */
+export interface PluginUpgradeOffer {
+  package: string
+  from: string
+  to: string
+  /** When the release was published on PyPI. */
+  releasedAt: number
+}
+
+/** A change that waits for you on the plugin page (Fix). */
+export interface PluginFix {
+  id: string
+  at: number
+  /** The version it was written against. */
+  version: string
+  what: string
+  /** Why it waits, in plain words. */
+  reasons: string[]
+  diff: string
+}
+
+/** Self-repair state for one plugin (the plugin page's Changes and Fix lists, and its switch). */
+export interface PluginRepairState {
+  /** "Let Llama Run improve this plugin". */
+  enabled: boolean
+  /** It can be changed by Llama Run at all (AI-built, not bundled, not linked). */
+  eligible: boolean
+  changes: PluginChange[]
+  fixes: PluginFix[]
+  /** "A fix for <plugin> is N days old · Update now". */
+  upgrades: PluginUpgradeOffer[]
 }
 
 /** An earlier version of a plugin kept for going back to. */
@@ -957,6 +1031,8 @@ export interface PluginInspection {
   hasRequirements: boolean
   /** What it adds (SDK 1.7 "contributes"): commands, tools, MCP servers, skills, panels. */
   contributes?: Record<string, string[]>
+  /** From the marketplace: signed by its publisher. */
+  signed?: boolean
 }
 
 /** One node of a plugin UI tree (see llamarun.ui). Callback props are `{ $cb: id }`. */

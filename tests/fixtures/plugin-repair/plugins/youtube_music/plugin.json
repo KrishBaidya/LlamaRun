@@ -1,0 +1,17 @@
+{
+  "name": "YouTube Music",
+  "description": "Search and play songs, artists, and playlists in the standalone YouTube Music App.",
+  "version": "1.0.1",
+  "author": "Plugin Creator",
+  "sdk_version": "1.3",
+  "entry": {
+    "module": "youtube_music",
+    "class": "YouTubeMusicPlugin"
+  },
+  "permissions": [
+    "subprocess",
+    "filesystem",
+    "tools",
+    "network"
+  ]
+}

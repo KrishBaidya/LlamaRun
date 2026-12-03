@@ -86,6 +86,16 @@ export interface SendOptions {
 const typedBy = (m: ChatMessage): boolean => !m.via || m.via.remote === true
 const capitalize = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1)
 
+// Self-repair's one-line notes ("Llama Run fixed …") and the chats it checks go through here.
+void import('../plugins/selfRepair').then(({ registerRepairChat }) =>
+  registerRepairChat({
+    get: (id) => chatService.get(id),
+    runningChatId: () => chatService.runningChatId(),
+    postRepair: (chatId, repair) => void chatService.postRepair(chatId, repair),
+    markRepairUndone: (pluginId, version) => chatService.markRepairUndone(pluginId, version)
+  })
+)
+
 // The user's hooks.json runs on the plugin host's hook events, ahead of plugins' hooks.
 pluginHost.addBuiltinHooks(createCommandHooks(commandEnv))
 
@@ -450,6 +460,11 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     this.emit('event', { type: 'update', chatId, message: { ...message } })
   }
 
+  /** A chat whose reply is being written now, if any (the most recent one started). */
+  runningChatId(): string | null {
+    return [...this.running.keys()].pop() ?? null
+  }
+
   isRunning(id: string): boolean {
     return this.running.has(id)
   }
@@ -583,6 +598,33 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     chatStore.save(chat)
     this.emit('event', { type: 'message', chatId: chat.id, message: { ...message } })
     return { chatId: chat.id, messageId: message.id }
+  }
+
+  /**
+   * One line about a change Llama Run made to a plugin ("Llama Run fixed Screen Vision: … · Undo"),
+   * in the given chat or the most recent one.
+   */
+  postRepair(chatId: string | null, repair: NonNullable<ChatMessage['repair']>): { chatId: string; messageId: string } {
+    const chat = (chatId ? chatStore.get(chatId) : null) ?? (this.list()[0] ? chatStore.get(this.list()[0].id) : null) ?? this.create()
+    const content = `Llama Run ${repair.verb} ${repair.plugin}: ${repair.what}`
+    const message: ChatMessage = { id: randomUUID(), role: 'assistant', content, status: 'done', repair, createdAt: Date.now() }
+    if (!chat.messages.length) chat.title = titleFrom(content)
+    chat.messages.push(message)
+    chatStore.save(chat)
+    this.emit('event', { type: 'message', chatId: chat.id, message: { ...message } })
+    return { chatId: chat.id, messageId: message.id }
+  }
+
+  /** Marks a repair line as undone (its Undo was used, here or on the plugin page). */
+  markRepairUndone(pluginId: string, version: string): void {
+    for (const summary of this.list().slice(0, 30)) {
+      const chat = chatStore.get(summary.id)
+      const message = chat?.messages.find((m) => m.repair?.pluginId === pluginId && m.repair.version === version && !m.repair.undone)
+      if (!chat || !message?.repair) continue
+      message.repair = { ...message.repair, undone: true }
+      chatStore.save(chat)
+      this.emit('event', { type: 'message', chatId: chat.id, message: { ...message } })
+    }
   }
 
   /** A typed "/command args" a plugin registered: the plugin answers instead of a model. */
@@ -744,6 +786,8 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     chat.messages.push(user)
     chatStore.save(chat)
     this.emit('event', { type: 'chat', chat })
+    // The user's own words about a plugin ("this clock is too small") go into its ledger.
+    if (!options.via && !options.hook && !options.skill && !attachments.length) void import('../plugins/selfRepair').then((r) => r.noteUserWords(chat, user))
     return { chatId: chat.id, done: this.run(chat, user, undefined, options.remote ? { ...options.turn, remote: true } : options.turn, !options.via || options.remote === true) }
   }
 
@@ -754,6 +798,9 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     if (idx < 0) return
     const user = chat.messages[idx]
     this.dropPause(chat)
+    // A regenerated reply that used a plugin is a sign the plugin didn't do what was wanted.
+    const regenerated = chat.messages.slice(idx + 1)
+    if (regenerated.length) void import('../plugins/selfRepair').then((r) => r.noteReplySignal(chat, 'retry', regenerated))
     chat.messages = chat.messages.slice(0, idx + 1)
     user.prompt = undefined
     chatStore.save(chat)
@@ -849,6 +896,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     if (this.running.has(chatId)) throw new Error('Wait for the reply to finish, or stop it, before editing')
     if (!text.trim()) throw new Error('The message is empty')
     const { messages, dropped } = editMessage(chat.messages, messageId, text.trim())
+    if (dropped.length) void import('../plugins/selfRepair').then((r) => r.noteReplySignal(chat, 'edit', dropped))
     if (undoFiles) for (const m of dropped) if (m.changedFiles?.length && !m.undoneFiles) this.undoFiles(chatId, m.id)
     this.dropPause(chat)
     this.forgetCompactionPast(chat, messages)

@@ -48,7 +48,7 @@ import { updates } from './updates'
 import { downloadPlugin, listMarketplace } from './plugins/marketplace'
 import { sync, syncLocalChats } from './sync'
 import { checkPluginUpdates } from './plugins/updater'
-import { rollbackPlugin } from './plugins/evolve'
+import { findPlugin, rollbackPlugin } from './plugins/evolve'
 import { listVersions } from './plugins/versions'
 import { healthOf } from './plugins/health'
 import { openSettings } from './windows/settings'
@@ -286,6 +286,36 @@ export function registerIpc(): void {
     return pluginHost.list
   })
   handle('plugins:health', (_e, id) => healthOf(String(id)))
+  handle('plugins:repairs', async (_e, id) => (await import('./plugins/selfRepair')).repairState(findPlugin(String(id))))
+  handle('plugins:setRepairEnabled', async (_e, id, enabled) => {
+    const repair = await import('./plugins/selfRepair')
+    repair.setRepairEnabled(String(id), Boolean(enabled))
+    return repair.repairState(findPlugin(String(id)))
+  })
+  handle('plugins:applyFix', async (_e, id, fixId) => {
+    const repair = await import('./plugins/selfRepair')
+    const fix = repair.takeFix(String(id), String(fixId))
+    if (!fix) throw new Error('That fix is gone')
+    const { evolvePlugin } = await import('./plugins/evolve')
+    const result = await evolvePlugin({ plugin: String(id), goal: fix.what, files: fix.files, remove: fix.remove, mode: 'you', allow: fix.allow })
+    if (!result.startsWith('Applied')) throw new Error(result.split('. Read')[0])
+    return repair.repairState(findPlugin(String(id)))
+  })
+  handle('plugins:dismissFix', async (_e, id, fixId) => {
+    const repair = await import('./plugins/selfRepair')
+    repair.takeFix(String(id), String(fixId))
+    return repair.repairState(findPlugin(String(id)))
+  })
+  handle('plugins:upgradeNow', async (_e, id, pkg) => {
+    const repair = await import('./plugins/selfRepair')
+    const outcome = await repair.upgradeNow(String(id), String(pkg))
+    if (outcome.status !== 'applied') throw new Error(outcome.detail)
+    return repair.repairState(findPlugin(String(id)))
+  })
+  handle('plugins:undoChange', async (_e, id, version) => {
+    await (await import('./plugins/selfRepair')).undoChange(String(id), String(version))
+    return pluginHost.list
+  })
   handle('marketplace:list', (_e, query) => listMarketplace(typeof query === 'string' ? query : ''))
   handle('marketplace:download', (_e, id, version) => downloadPlugin(String(id), typeof version === 'string' ? version : 'latest'))
   handle('updates:status', () => updates.status)
