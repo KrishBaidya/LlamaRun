@@ -427,6 +427,29 @@ describe('removing an app', () => {
   })
 })
 
+describe('the uninstaller’s list', () => {
+  it('lists every shortcut Llama Run wrote, in UTF-16LE lines, and drops removed apps', () => {
+    const f = fakes()
+    const made = f.make()
+    made.install(spec(), [])
+    made.install(spec({ id: 'café', name: 'Café' }), [])
+    const list = () => f.disk.get(join(DATA, 'shortcuts.txt'))!.toString('utf16le').split('\r\n').filter(Boolean)
+    expect(list()).toEqual([join(START, 'Notes.lnk'), join(DESKTOP, 'Notes.lnk'), join(START, 'Café.lnk'), join(DESKTOP, 'Café.lnk')])
+    made.remove('notes')
+    expect(list()).toEqual([join(START, 'Café.lnk'), join(DESKTOP, 'Café.lnk')])
+  })
+
+  it('is read by the uninstaller, which skips updates and deletes only .lnk files in the Start menu or on the desktop', () => {
+    const nsh = readFileSync(join(__dirname, '..', 'resources', 'installer.nsh'), 'utf8')
+    expect(nsh).toContain('!macro customUnInstall')
+    expect(nsh).toMatch(/\$\{ifNot\} \$\{isUpdated\}/)
+    expect(nsh).toContain('PluginApps\\shortcuts.txt')
+    expect(nsh).toContain('FileReadUTF16LE')
+    expect(nsh).toContain('"$SMPROGRAMS"')
+    expect(nsh).toContain('"$DESKTOP"')
+  })
+})
+
 describe('icons', () => {
   it('packs PNGs into an .ico', () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47])

@@ -348,6 +348,9 @@ export interface AppDeps {
   now(): number
 }
 
+/** The shortcuts Llama Run wrote, for its uninstaller (resources/installer.nsh). */
+export const SHORTCUT_LIST = 'shortcuts.txt'
+
 export class PluginApps extends EventEmitter<{ changed: [string] }> {
   private apps: Record<string, InstalledApp> | null = null
 
@@ -369,6 +372,9 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
 
   private save(id: string): void {
     this.deps.files.write(join(this.deps.dataDir(), 'apps.json'), JSON.stringify(this.store, null, 2))
+    // The uninstaller can't read JSON: it deletes the shortcuts listed here (UTF-16LE, one per line; resources/installer.nsh).
+    const lines = this.list().flatMap((a) => a.shortcuts)
+    this.deps.files.write(join(this.deps.dataDir(), SHORTCUT_LIST), Buffer.from(lines.map((l) => `${l}\r\n`).join(''), 'utf16le'))
     this.emit('changed', id)
   }
 
