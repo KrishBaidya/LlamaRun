@@ -364,7 +364,7 @@ export function HomePage() {
         <CardHeader className="pb-2">
           <CardTitle>Long conversations</CardTitle>
           <CardDescription>
-            Like Claude, Llama Run summarises older messages when a chat nears its model's context window, so long chats keep
+            Like Claude, Llama Run summarises older messages when a chat nears its model's context window (or 120K tokens, whichever comes first), so long chats keep
             working. Each model has its own window; set per-model overrides on the Models page. Type <code>/compact</code> in a
             chat to do it now.
           </CardDescription>

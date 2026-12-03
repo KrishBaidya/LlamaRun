@@ -1,6 +1,6 @@
 import type { Chat, ChatMessage, TaskSuggestions } from '@shared/types'
-import { generate, modelCatalog } from '../llm'
-import { isCloudModel } from '../llm/models'
+import { generate } from '../llm'
+import { sideModel } from './sideModel'
 import { memoryStore } from '../memory/store'
 import { skillStore } from '../skills/store'
 import { replyForModel } from './parts'
@@ -56,14 +56,6 @@ export function parseSuggestions(reply: string): TaskSuggestions | null {
   return { ...(skill ? { skill } : {}), ...(memories.length ? { memories } : {}) }
 }
 
-/** A cheap cloud model for the review when the chat runs in the cloud; the chat's own model otherwise. */
-async function reviewModel(chatModel: string): Promise<string> {
-  if (!isCloudModel(chatModel)) return chatModel
-  const catalog = await modelCatalog().catch(() => null)
-  const fast = catalog?.groups.flatMap((g) => g.models).find((m) => m.cloud && m.capabilities?.includes('fast'))
-  return fast?.id ?? chatModel
-}
-
 /** Runs the review; null when there is nothing to propose. */
 export async function reviewTask(chat: Chat, assistant: ChatMessage, chatModel: string): Promise<TaskSuggestions | null> {
   const skills = skillStore.list().map((s) => `- ${s.name}: ${s.description.slice(0, 120)}`)
@@ -73,7 +65,7 @@ export async function reviewTask(chat: Chat, assistant: ChatMessage, chatModel: 
     `\nExisting skills:\n${skills.join('\n') || '(none)'}`,
     `\nAlready remembered:\n${memories.join('\n') || '(nothing)'}`
   ].join('\n')
-  const reply = await generate(prompt, { model: await reviewModel(chatModel), system: REVIEW_SYSTEM })
+  const reply = await generate(prompt, { model: await sideModel(chatModel), system: REVIEW_SYSTEM })
   const suggestions = parseSuggestions(reply)
   if (!suggestions?.memories) return suggestions
   // The reviewer sometimes repeats what's already kept.

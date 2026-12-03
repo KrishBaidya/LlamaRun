@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { request, serverUrl } from '../server/client'
-import { keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
+import { clearOldResults, keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
 import { JsonObjectStreamParser } from './streamParser'
 import { SupersededResults, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
@@ -149,7 +149,11 @@ export function toolCallOf(part: CloudStreamPart): CloudToolCall | null {
 
 /** The request body for one round: structured turns for current servers, the JSON-encoded pairs in `prompt` for older ones. */
 export function cloudBody(turns: Turn[], system: string | undefined, structured: boolean): Record<string, unknown> {
-  if (structured) return { messages: turns, ...(system ? { system } : {}) }
+  if (structured) {
+    // `cleared` is ours (see clearOldResults), not part of the wire format.
+    const messages = turns.map((t) => (t.role === 'tool' && t.cleared ? (({ cleared: _, ...rest }) => rest)(t) : t))
+    return { messages, ...(system ? { system } : {}) }
+  }
   const pairs = legacyPairs(turns, system)
   const body: Record<string, unknown> = { prompt: pairs.length === 1 ? String(pairs[0].Value) : JSON.stringify(pairs) }
   // Older servers read images for the newest message only.
@@ -193,6 +197,7 @@ export async function generateCloud(
       turns.push(turn)
     })
     keepNewestImages(turns)
+    clearOldResults(turns)
   }
 
   let output = ''
@@ -206,6 +211,7 @@ export async function generateCloud(
       // A level only: off/on are Ollama's, and the server takes levels.
       if (opts.thinking && opts.thinking !== 'off' && opts.thinking !== 'on') body.thinking = opts.thinking
       if (opts.source) body.source = opts.source
+      if (opts.cacheKey) body.cacheKey = opts.cacheKey
       // Read each round: the tools can change mid-reply (leaving plan mode). Without a way to pause,
       // the last round goes without tools so the model has to answer.
       const tools = bridge ? toolSpecs(bridge.tools) : undefined

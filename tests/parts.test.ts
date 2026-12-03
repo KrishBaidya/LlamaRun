@@ -76,7 +76,8 @@ describe('what later turns see of earlier tool calls', () => {
     expect([...limits.keys()]).toEqual(['a', 'b', 'c'])
     expect(limits.get('a')).toBeLessThan(limits.get('b')!)
     expect(replyForModel(recent1, limits.get('b')!)).toBe('Typing.\n[earlier tool call computer_type {"app":"Notepad"}: Typed]')
-    expect(replyForModel(older, limits.get('a')!)).toContain('x'.repeat(1000))
+    expect(replyForModel(older, limits.get('a')!)).toContain('x'.repeat(200))
+    expect(replyForModel(older, limits.get('a')!)).not.toContain('x'.repeat(201))
     expect(replyForModel(older, false)).toBe('Here is your portfolio.')
   })
 
