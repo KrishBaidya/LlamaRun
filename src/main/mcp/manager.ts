@@ -160,11 +160,32 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
       this.connections.set(config.name, {
         config,
         tools: [],
-        status: { name: config.name, state: 'connecting', toolCount: 0 }
+        status: { name: config.name, state: config.disabled ? 'disabled' : 'connecting', toolCount: 0 }
       })
     }
     this.emitChanged()
-    await Promise.all(servers.map((s) => this.connect(s, gen, s.name === signIn)))
+    await Promise.all(servers.filter((s) => !s.disabled).map((s) => this.connect(s, gen, s.name === signIn)))
+  }
+
+  /** Turns one server on or off; the others keep running. */
+  async setEnabled(name: string, enabled: boolean): Promise<void> {
+    const servers = loadMcpConfig()
+    const config = servers.find((s) => s.name === name)
+    if (!config) throw new Error(`No MCP server called ${name}`)
+    if (enabled) delete config.disabled
+    else config.disabled = true
+    saveMcpConfig(servers)
+    if (!this.started) return void this.emitChanged()
+    const old = this.connections.get(name)
+    await old?.client?.close().catch(() => undefined)
+    this.connections.set(name, { config, tools: [], status: { name, state: enabled ? 'connecting' : 'disabled', toolCount: 0 } })
+    this.emitChanged()
+    if (enabled) await this.connect(config, this.generation)
+  }
+
+  /** Reconnects with the saved config if the servers were started (sync changed mcp.json). */
+  async reload(): Promise<void> {
+    if (this.started) await this.start()
   }
 
   async stop(): Promise<void> {

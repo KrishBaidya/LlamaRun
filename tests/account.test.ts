@@ -1,10 +1,11 @@
-import { rmSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { userData } from './helpers'
 
 
 const { auth, parseAccount } = await import('../src/main/auth')
-const { generateCloud, GENERATE_URL, LEGACY_GENERATE_URL, cloudUsage } = await import('../src/main/llm/cloud')
+const { generateCloud, cloudUsage } = await import('../src/main/llm/cloud')
 const { BASE_SERVER_URL } = await import('../src/shared/constants')
 
 const json = (status: number, body: unknown): Response =>
@@ -47,7 +48,7 @@ describe('parseAccount', () => {
 describe('auth.refreshProfile', () => {
   beforeEach(async () => {
     vi.stubGlobal('fetch', vi.fn(async () => json(200, ME)))
-    await auth.setToken('tok')
+    await auth.setTokens({ token: 'tok' })
   })
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -58,23 +59,14 @@ describe('auth.refreshProfile', () => {
     const fetchMock = vi.fn(async () => json(200, ME))
     vi.stubGlobal('fetch', fetchMock)
     const profile = await auth.refreshProfile()
-    expect(fetchMock).toHaveBeenCalledWith(`${BASE_SERVER_URL}/api/v1/me`, { headers: { Authorization: 'Bearer tok' } })
+    expect(fetchMock).toHaveBeenCalledWith(`${BASE_SERVER_URL}/api/v1/me`, expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer tok' }) }))
     expect(profile).toMatchObject({ signedIn: true, name: 'Ada', plan: { tier: 'free' }, usage: { used: 180, limit: 200 } })
   })
 
-  it('falls back to the legacy profile endpoint on 404', async () => {
-    const fetchMock = vi.fn(async (url: string) =>
-      url.endsWith('/api/v1/me') ? json(404, {}) : json(200, { profile: { displayName: 'Old', email: 'o@x' } })
-    )
-    vi.stubGlobal('fetch', fetchMock)
-    const profile = await auth.refreshProfile()
-    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
-      `${BASE_SERVER_URL}/api/v1/me`,
-      `${BASE_SERVER_URL}/api/auth/get-profile`
-    ])
-    expect(profile).toMatchObject({ signedIn: true, name: 'Old', email: 'o@x' })
-    expect(profile.plan).toBeUndefined()
-    expect(profile.usage).toBeUndefined()
+  it('keeps tokens in memory, never in plain text on disk, when the OS can’t encrypt them', () => {
+    const stored = JSON.parse(readFileSync(join(userData, 'auth.json'), 'utf8'))
+    expect(stored.token).toBe('')
+    expect(auth.token).toBe('tok')
   })
 
   it('signs out on 401', async () => {
@@ -106,7 +98,7 @@ describe('auth.refreshProfile', () => {
       url === 'https://x/p.png' ? new Response(png, { headers: { 'Content-Type': 'image/png' } }) : json(200, ME)
     )
     vi.stubGlobal('fetch', fetchMock)
-    await auth.setToken('tok')
+    await auth.setTokens({ token: 'tok' })
     expect(auth.profile().photoURL).toBe('data:image/png;base64,iVBORw==')
     await auth.refreshProfile()
     expect(fetchMock.mock.calls.filter((c) => c[0] === 'https://x/p.png')).toHaveLength(1)
@@ -151,7 +143,7 @@ describe('cloud generate errors', () => {
     await expect(run()).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' })
   })
 
-  it('does not fall back when the new route sends its own JSON 404', async () => {
+  it('reports a 404 from the server as it is, without retrying elsewhere', async () => {
     const fetchMock = vi.fn(async () => json(404, { error: 'Unknown model' }))
     vi.stubGlobal('fetch', fetchMock)
     await expect(run()).rejects.toMatchObject({ code: 'UNKNOWN', message: 'LlamaRun server returned HTTP 404: Unknown model' })
@@ -164,19 +156,84 @@ describe('cloud generate errors', () => {
     vi.stubGlobal('fetch', vi.fn(async () => json(401, {})))
     await expect(run()).rejects.toMatchObject({ code: 'NOT_AUTHENTICATED' })
   })
+})
 
-  it('falls back to the legacy generate route on 404, then reports usage', async () => {
+describe('desktop sign-in', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    auth.signOut()
+  })
+
+  /** The state the app put in the sign-in page's address. */
+  async function startSignIn(): Promise<string> {
+    const { shell } = await import('electron')
+    vi.mocked(shell.openExternal).mockClear()
+    auth.openLogin()
+    const url = new URL(String(vi.mocked(shell.openExternal).mock.calls[0][0]))
+    expect(url.pathname).toBe('/login')
+    return url.searchParams.get('state')!
+  }
+
+  it('takes the deep link only with the state it sent, then trades the code for tokens', async () => {
+    const state = await startSignIn()
+    expect(state).toMatch(/^[A-Za-z0-9_-]{32}$/)
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/api/v1/auth/exchange')) {
+        expect(JSON.parse(String(init.body))).toEqual({ code: 'c1', state })
+        return json(200, { token: 'access-1', refreshToken: 'refresh-1', expiresIn: 3600 })
+      }
+      return json(200, ME)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await auth.handleProtocolUrl('llama-run://auth?code=c1&state=not-the-one-it-sent')
+    expect(auth.token).toBe('')
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    await auth.handleProtocolUrl(`llama-run://auth?code=c1&state=${state}`)
+    expect(auth.token).toBe('access-1')
+    expect(auth.profile()).toMatchObject({ signedIn: true, name: 'Ada' })
+  })
+
+  it('ignores a sign-in link when no sign-in was started here, so another app’s link can’t sign it in', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json(200, ME)))
+    await auth.handleProtocolUrl('llama-run://auth?token=someone-elses-token')
+    expect(auth.token).toBe('')
+  })
+
+  it('still accepts a token link from an older server, but only for a sign-in started here', async () => {
+    await startSignIn()
+    vi.stubGlobal('fetch', vi.fn(async () => json(200, ME)))
+    await auth.handleProtocolUrl('llama-run://auth?token=legacy-token')
+    expect(auth.token).toBe('legacy-token')
+  })
+
+  it('refreshes the access token once after a 401 and retries the request', async () => {
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      const bearer = (init.headers as Record<string, string>)?.Authorization
+      if (url.endsWith('/api/v1/auth/refresh')) return json(200, { token: 'new', refreshToken: 'r2', expiresIn: 3600 })
+      return bearer === 'Bearer new' ? json(200, ME) : json(401, { code: 'UNAUTHORIZED' })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await auth.setTokens({ token: 'old', refreshToken: 'r1', expiresIn: 3600 })
+    expect(auth.token).toBe('new')
+    expect(auth.profile()).toMatchObject({ signedIn: true, name: 'Ada' })
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/v1/auth/refresh'))).toHaveLength(1)
+  })
+
+  it('refreshes ahead of time when the access token is about to expire', async () => {
     const fetchMock = vi.fn(async (url: string) =>
-      url === GENERATE_URL
-        ? json(404, {})
-        : new Response(JSON.stringify({ text: { type: 'text-delta', text: 'ok' } }) + JSON.stringify({ done: 'True' }))
+      url.endsWith('/api/v1/auth/refresh') ? json(200, { token: 'fresh', refreshToken: 'r2', expiresIn: 3600 }) : json(200, ME)
     )
     vi.stubGlobal('fetch', fetchMock)
-    const usage = vi.fn()
-    cloudUsage.on('changed', usage)
-    expect(await run()).toBe('ok')
-    cloudUsage.off('changed', usage)
-    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([GENERATE_URL, LEGACY_GENERATE_URL])
-    expect(usage).toHaveBeenCalledTimes(1)
+    await auth.setTokens({ token: 'stale', refreshToken: 'r1', expiresIn: 30 })
+    expect(await auth.validToken()).toBe('fresh')
+  })
+
+  it('signs out when the server refuses the refresh token', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json(401, { code: 'UNAUTHORIZED' })))
+    await auth.setTokens({ token: 'old', refreshToken: 'revoked', expiresIn: 3600 })
+    expect(auth.token).toBe('')
+    expect(auth.profile().signedIn).toBe(false)
   })
 })

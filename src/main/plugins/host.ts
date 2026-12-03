@@ -347,6 +347,8 @@ class PluginHost extends EventEmitter<{
         record.load = info
         record.error = info.error ?? undefined
         record.state = info.loaded ? 'running' : 'error'
+        // For the logs only: users don't need to know which Python plugins run on.
+        if (info.pythonVersion && info.pythonVersion !== this.runtime.pythonVersion) this.log('info', `plugins run on Python ${info.pythonVersion}`)
         this.setStatus({ pythonVersion: info.pythonVersion })
       } catch (err) {
         record.error = (err as Error).message
@@ -1040,7 +1042,8 @@ class PluginHost extends EventEmitter<{
       // Headless and event-free: calling this from a hook never re-enters plugin hooks.
       'llm.generate': (p) => {
         need('llm')
-        return generate(String(p.prompt ?? ''), { model: String(p.model || settings.get('selectedModel')) })
+        // Counted against the account as this plugin's, in /usage.
+        return generate(String(p.prompt ?? ''), { model: String(p.model || settings.get('selectedModel')), source: `plugin:${record.id}`.slice(0, 80) })
       },
       // A chat turn, exactly as if the user typed it: history, MCP tools (with the "mcp"
       // permission), plugin hooks and the tool-call limit. It appears in the chat window.

@@ -349,6 +349,8 @@ export interface BundleInfo {
   installedAt: number
   skills: string[]
   mcpServers: string[]
+  /** False when turned off: its skills, hooks and MCP servers are off too. Absent means on. */
+  enabled?: boolean
 }
 
 export type HookEvent = 'SessionStart' | 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Stop'
@@ -391,12 +393,76 @@ export interface Chat {
   plan?: boolean
   /** The folder this chat works in (see Project). */
   project?: string
+  /** Synced to the account even though only local models answered (the user chose to). Chats a cloud model answered always sync. */
+  synced?: boolean
 }
 
 /** Chosen in the chat box before a chat exists; goes with its first message. */
 export interface ChatSetup {
   plan?: boolean
   project?: string
+}
+
+/** One version of a marketplace plugin (GET /api/v1/plugins/{id}). */
+export interface MarketplaceVersion {
+  version: string
+  url: string
+  /** Hex SHA-256 of the .zip; a download that doesn't match is refused. */
+  sha256: string
+  size?: number
+  sdkVersion?: string
+  permissions: string[]
+  /** What it adds: commands, tools, MCP servers, skills, surfaces. */
+  contributes: Record<string, string[]>
+  signature?: string
+  releasedAt?: string
+  notes?: string
+}
+
+/** A plugin in the marketplace, with its latest version (GET /api/v1/plugins). */
+export interface MarketplacePlugin {
+  id: string
+  name: string
+  description: string
+  publisher: string
+  /** Reviewed by LlamaRun: verified plugins may update themselves. */
+  verified: boolean
+  icon?: string
+  homepage?: string
+  tags: string[]
+  installs: number
+  latest: MarketplaceVersion
+}
+
+/** Where updating the app stands (Settings > General, the tray menu). */
+export interface UpdateStatus {
+  /** unsupported: a development build, which never updates itself. */
+  state: 'unsupported' | 'idle' | 'checking' | 'downloading' | 'ready' | 'error'
+  /** The running version. */
+  version: string
+  /** The newer version being downloaded or ready to install. */
+  available?: string
+  /** Download progress, 0 to 100. */
+  progress?: number
+  checkedAt?: number
+  error?: string
+}
+
+/** What syncs with the account. */
+export type SyncKind = 'settings' | 'chats' | 'mcp' | 'skills'
+
+/** Where sync stands on this computer (Settings > General). Signed in means synced. */
+export interface SyncStatus {
+  /** off: signed out. */
+  state: 'off' | 'idle' | 'syncing' | 'error'
+  lastSyncedAt?: number
+  error?: string
+  /** Chats or skills too big to sync. */
+  skipped?: number
+  /** Chats changed on two computers at once since launch; both versions were kept. */
+  conflicts?: number
+  /** Chats only local models answered, kept on this computer until the user syncs them. */
+  localChats?: number
 }
 
 /** A chat whose messages match a search, with the best matching bit. */
@@ -657,6 +723,8 @@ export type McpType = 'STDIO' | 'SSE'
 export interface McpServerConfig {
   name: string
   mcpType: McpType
+  /** Turned off: kept in mcp.json, but not started, and its tools aren't offered. */
+  disabled?: boolean
   data: {
     Command?: string | null
     Arguments?: string[]
@@ -667,8 +735,8 @@ export interface McpServerConfig {
 
 export interface McpServerStatus {
   name: string
-  /** signin: it needs the user to sign in (error says what to do). */
-  state: 'connecting' | 'connected' | 'error' | 'disconnected' | 'signin'
+  /** signin: it needs the user to sign in (error says what to do). disabled: the user turned it off. */
+  state: 'connecting' | 'connected' | 'error' | 'disconnected' | 'signin' | 'disabled'
   error?: string
   toolCount: number
 }

@@ -14,6 +14,9 @@ import type {
   ContextUsage,
   ChatEvent,
   ChatSearchHit,
+  MarketplacePlugin,
+  UpdateStatus,
+  SyncStatus,
   ChatSummary,
   McpDirectoryPage,
   McpDirectoryQuery,
@@ -140,6 +143,8 @@ export interface InvokeChannels {
   'bundles:cancel': (token: string) => void
   'bundles:list': () => BundleInfo[]
   'bundles:remove': (name: string) => BundleInfo[]
+  /** Turns a Claude Code plugin off or on, with its skills, hooks and MCP servers. */
+  'bundles:setEnabled': (name: string, enabled: boolean) => BundleInfo[]
   'hooks:get': () => HookConfig
   /** Saves the hooks (Claude Code's format); throws saying what's wrong. */
   'hooks:save': (config: HookConfig) => HookConfig
@@ -180,6 +185,18 @@ export interface InvokeChannels {
   'modelMenu:close': () => void
   'modelMenu:resize': (height: number) => void
   'overlay:setChat': (chatId: string | null) => void
+  /** The plugin marketplace: what it has (optionally matching a search), and a version downloaded, checked and read for the permission review. */
+  'marketplace:list': (query?: string) => MarketplacePlugin[]
+  'marketplace:download': (id: string, version?: string) => PluginInspection
+  /** App updates: where they stand, look now, and restart into a downloaded version. */
+  'updates:status': () => UpdateStatus
+  'updates:check': () => UpdateStatus
+  'updates:install': () => void
+  /** Sync with the account (always on when signed in): where it stands, sync now, and sync the chats only local models answered (all of them, or one). */
+  'sync:status': () => SyncStatus
+  'sync:now': () => SyncStatus
+  'sync:localChats': () => SyncStatus
+  'sync:chat': (chatId: string) => SyncStatus
   /** The tray flyout: hide it, and follow its content's height. */
   'tray:hide': () => void
   'tray:resize': (height: number) => void
@@ -202,6 +219,8 @@ export interface InvokeChannels {
   'mcp:tools': () => McpToolInfo[]
   'mcp:saveServer': (server: McpServerConfig) => void
   'mcp:remove': (name: string) => void
+  /** Turns one server off (kept, not started, its tools not offered) or back on. */
+  'mcp:setEnabled': (name: string, enabled: boolean) => void
   'mcp:signIn': (name: string) => void
   'mcp:signOut': (name: string) => void
   'mcp:directory': (query: McpDirectoryQuery) => McpDirectoryPage
@@ -217,7 +236,7 @@ export interface InvokeChannels {
   'mcpApps:registerTools': (chatId: string, viewId: string, server: string, tools: unknown) => void
   'mcpApps:unregisterTools': (viewId: string) => void
   'mcpApps:appToolResult': (requestId: string, result: unknown) => void
-  'mcp:readmeUrl': (id: string) => string
+  'mcp:readme': (id: string) => string | null
   'mcp:configFromDirectory': (server: McpDirectoryServer) => McpServerConfig
 
   'plugins:list': () => PluginInfo[]
@@ -271,6 +290,8 @@ export interface EventChannels {
   'overlay:modelMenu': OverlayModelMenuPayload
   /** The tray flyout opened: refresh its status and recent chats. */
   'tray:shown': void
+  'updates:changed': UpdateStatus
+  'sync:changed': SyncStatus
   'modelMenu:show': { value: string }
   'auth:changed': UserProfile
   'settings:changed': Settings
@@ -367,6 +388,7 @@ export const INVOKE_CHANNELS = [
   'bundles:cancel',
   'bundles:list',
   'bundles:remove',
+  'bundles:setEnabled',
   'hooks:get',
   'hooks:save',
   'hooks:claudeCode',
@@ -397,6 +419,15 @@ export const INVOKE_CHANNELS = [
   'overlay:setChat',
   'tray:hide',
   'tray:resize',
+  'marketplace:list',
+  'marketplace:download',
+  'updates:status',
+  'updates:check',
+  'updates:install',
+  'sync:status',
+  'sync:now',
+  'sync:localChats',
+  'sync:chat',
   'onboarding:finish',
   'auth:signIn',
   'auth:signOut',
@@ -409,6 +440,7 @@ export const INVOKE_CHANNELS = [
   'mcp:tools',
   'mcp:saveServer',
   'mcp:remove',
+  'mcp:setEnabled',
   'mcp:signIn',
   'mcp:signOut',
   'mcp:directory',
@@ -424,7 +456,7 @@ export const INVOKE_CHANNELS = [
   'mcpApps:registerTools',
   'mcpApps:unregisterTools',
   'mcpApps:appToolResult',
-  'mcp:readmeUrl',
+  'mcp:readme',
   'mcp:configFromDirectory',
   'plugins:list',
   'plugins:runtime',
@@ -464,6 +496,8 @@ export const EVENT_CHANNELS = [
   'overlay:shown',
   'overlay:modelMenu',
   'tray:shown',
+  'updates:changed',
+  'sync:changed',
   'modelMenu:show',
   'auth:changed',
   'settings:changed',

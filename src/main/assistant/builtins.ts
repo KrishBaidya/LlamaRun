@@ -646,7 +646,7 @@ async function imageTool(args: Record<string, unknown>, context: ToolContext): P
   const outArg = typeof args.out === 'string' && args.out.trim() ? args.out.trim() : `image-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.png`
   const out = resolve(baseOf(context), extname(outArg) ? outArg : `${outArg}.png`)
   await approveFile(out, true, context.chatId, false, context.project)
-  const made = await generateImage(prompt, inputs, auth.token)
+  const made = await generateImage(prompt, inputs, await auth.validToken())
   const image = nativeImage.createFromBuffer(made.bytes)
   if (image.isEmpty()) throw new Error('The image that came back could not be read')
   mkdirSync(dirname(out), { recursive: true })
@@ -836,7 +836,7 @@ export async function callBuiltinTool(name: string, args: Record<string, unknown
       case 'image_generate':
         return await imageTool(args, context)
       case 'web_search':
-        return result(await webSearch(str(args, 'query'), auth.token))
+        return result(await webSearch(str(args, 'query'), await auth.validToken()))
       case 'web_fetch':
         return result(await webFetch(str(args, 'url')))
       case 'read_file':

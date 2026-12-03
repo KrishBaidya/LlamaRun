@@ -17,14 +17,14 @@ import { modelCatalog } from './llm'
 import { isCloudModel } from './llm/models'
 import { listOllamaModels } from './llm/ollama'
 import { configFromDirectoryEntry, isServerConfig } from './mcp/config'
-import { clearDirectoryCache, getDirectoryServer, listDirectory, readmeUrl } from './mcp/directory'
+import { clearDirectoryCache, directoryReadme, getDirectoryServer, listDirectory } from './mcp/directory'
 import { mcp } from './mcp/manager'
 import { appContext } from './mcp/appContext'
 import { appTools } from './mcp/appTools'
 import { memoryStore } from './memory/store'
 import { routineStore } from './routines/store'
 import { exportChat } from './chats/exportFile'
-import { cancelBundle, inspectBundle, installBundle, listBundles, removeBundle } from './plugins/claudeBundle'
+import { cancelBundle, inspectBundle, installBundle, listBundles, removeBundle, setBundleEnabled } from './plugins/claudeBundle'
 import { channelHub } from './channels'
 import { claudeCodeHooks, loadHooks, saveHooks } from './assistant/hooks'
 import { pluginDataDir, pluginsDir } from './paths'
@@ -44,6 +44,9 @@ import { appearance } from './windows/load'
 import { closeModelMenu, openModelMenu, resizeModelMenu } from './windows/modelMenu'
 import { getOverlay, hideOverlay, holdOverlayOpen, resizeOverlay, setOverlayChat, showOverlay } from './windows/overlay'
 import { hideTrayFlyout, resizeTrayFlyout } from './windows/trayFlyout'
+import { updates } from './updates'
+import { downloadPlugin, listMarketplace } from './plugins/marketplace'
+import { sync, syncLocalChats } from './sync'
 import { openSettings } from './windows/settings'
 
 export function broadcast<E extends EventChannel>(channel: E, payload: EventChannels[E]): void {
@@ -198,12 +201,13 @@ export function registerIpc(): void {
   handle('channels:block', (_e, id, peer) => channelHub.block(channelId(id), String(peer ?? '')))
   handle('channels:unpair', (_e, id, peer) => channelHub.unpair(channelId(id), String(peer)))
   handle('channels:setDeliver', (_e, on) => channelHub.setDeliver(on === true))
-  const bundleDeps = { addMcpServer: (s: McpServerConfig) => mcp.saveServer(s), removeMcpServer: (n: string) => mcp.remove(n) }
+  const bundleDeps = { addMcpServer: (s: McpServerConfig) => mcp.saveServer(s), removeMcpServer: (n: string) => mcp.remove(n), setMcpServerEnabled: (n: string, on: boolean) => mcp.setEnabled(n, on) }
   handle('bundles:inspect', (_e, input) => inspectBundle(String(input ?? '').trim()))
   handle('bundles:install', async (_e, token) => (await installBundle(String(token), bundleDeps), listBundles()))
   handle('bundles:cancel', (_e, token) => cancelBundle(String(token)))
   handle('bundles:list', () => listBundles())
   handle('bundles:remove', async (_e, name) => (await removeBundle(String(name), bundleDeps), listBundles()))
+  handle('bundles:setEnabled', async (_e, name, enabled) => (await setBundleEnabled(String(name), enabled === true, bundleDeps), listBundles()))
   handle('hooks:get', () => loadHooks())
   handle('hooks:save', (_e, config) => saveHooks(config))
   handle('hooks:claudeCode', () => claudeCodeHooks())
@@ -271,6 +275,21 @@ export function registerIpc(): void {
 
   handle('overlay:hide', () => hideOverlay())
   handle('tray:hide', () => hideTrayFlyout())
+  handle('marketplace:list', (_e, query) => listMarketplace(typeof query === 'string' ? query : ''))
+  handle('marketplace:download', (_e, id, version) => downloadPlugin(String(id), typeof version === 'string' ? version : 'latest'))
+  handle('updates:status', () => updates.status)
+  handle('updates:check', () => updates.check())
+  handle('updates:install', () => updates.install())
+  handle('sync:status', () => sync.status())
+  handle('sync:now', () => sync.syncNow())
+  handle('sync:localChats', async () => {
+    await syncLocalChats()
+    return sync.status()
+  })
+  handle('sync:chat', (_e, chatId) => {
+    chatService.setSynced(String(chatId))
+    return sync.syncNow()
+  })
   handle('tray:resize', (_e, height) => resizeTrayFlyout(Number(height)))
   handle('overlay:holdOpen', (e) => holdOverlayOpen(e.sender))
   handle('overlay:resize', (_e, height) => resizeOverlay(Number(height)))
@@ -316,6 +335,7 @@ export function registerIpc(): void {
     analytics.track(existed ? 'mcp_server_updated' : 'mcp_server_added', { transport: String(server.mcpType) })
   })
   handle('mcp:remove', (_e, name) => (analytics.track('mcp_server_removed'), mcp.remove(name)))
+  handle('mcp:setEnabled', (_e, name, enabled) => mcp.setEnabled(String(name), enabled === true))
   handle('mcp:signIn', (_e, name) => mcp.signIn(String(name)))
   handle('mcp:signOut', (_e, name) => mcp.signOut(String(name)))
   handle('mcp:directory', (_e, query) => listDirectory(query))
@@ -338,7 +358,7 @@ export function registerIpc(): void {
   handle('mcpApps:registerTools', (e, chatId, viewId, server, tools) => appTools.register(e.sender, String(chatId), String(viewId), String(server), tools))
   handle('mcpApps:unregisterTools', (_e, viewId) => appTools.unregister(String(viewId)))
   handle('mcpApps:appToolResult', (_e, requestId, result) => appTools.answer(String(requestId), result))
-  handle('mcp:readmeUrl', (_e, id) => readmeUrl(id))
+  handle('mcp:readme', (_e, id) => directoryReadme(String(id)))
   handle('mcp:configFromDirectory', (_e, server) => configFromDirectoryEntry(server.name, server.serverConfig))
 
   handle('plugins:list', async () => {
@@ -448,5 +468,7 @@ export function registerIpc(): void {
   chatService.on('changed', (list) => broadcast('chats:changed', list))
   if (process.platform === 'win32') {
     systemPreferences.on('accent-color-changed', () => broadcast('settings:changed', settings.all))
+    updates.on('changed', (status) => broadcast('updates:changed', status))
+  sync.on('changed', (status) => broadcast('sync:changed', status))
   }
 }

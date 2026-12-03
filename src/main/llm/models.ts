@@ -1,6 +1,7 @@
 import { app } from 'electron'
 import { z } from 'zod'
 import { BASE_SERVER_URL } from '@shared/constants'
+import { requestJson } from '../server/client'
 import { THINKING_LEVELS } from '@shared/thinking'
 import type { ModelCapability, ModelGroup, ModelInfo, ModelModality, ModelStatus, ModelTier, ThinkingLevel } from '@shared/types'
 import { readJson, writeJson } from '../jsonFile'
@@ -205,22 +206,11 @@ function fallback(): LoadedCatalog {
   return { version: SNAPSHOT.version, groups: visibleGroups(SNAPSHOT), source: 'snapshot' }
 }
 
-function catalogUrl(): string {
-  return `${BASE_SERVER_URL}/api/v1/models${app.isPackaged ? '' : '?includeDev=1'}`
-}
-
 async function fetchCatalog(): Promise<CloudCatalog> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
-  try {
-    const res = await fetch(catalogUrl(), { signal: controller.signal, headers: { Accept: 'application/json' } })
-    if (!res.ok) throw new Error(`Model catalog returned HTTP ${res.status}`)
-    const catalog = parseCatalog(await res.json())
-    if (!catalog) throw new Error('Model catalog response was invalid')
-    return catalog
-  } finally {
-    clearTimeout(timer)
-  }
+  const body = await requestJson<unknown>(`/api/v1/models${app.isPackaged ? '' : '?includeDev=1'}`, { auth: 'none', timeoutMs: FETCH_TIMEOUT_MS })
+  const catalog = parseCatalog(body)
+  if (!catalog) throw new Error('Model catalog response was invalid')
+  return catalog
 }
 
 /**

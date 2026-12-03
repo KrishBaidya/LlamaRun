@@ -9,13 +9,16 @@ import {
   FolderOpen,
   FolderPlus,
   LoaderCircle,
+  Download,
   RefreshCw,
   Search,
-  ShieldAlert
+  ShieldAlert,
+  ShieldCheck
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ClaudePlugins } from '../ClaudePlugins'
-import type { PluginInfo, PluginInspection, PluginRuntimeStatus } from '@shared/types'
+import type { MarketplacePlugin, PluginInfo, PluginInspection, PluginRuntimeStatus } from '@shared/types'
+import { isNewer } from '@shared/semver'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -28,25 +31,6 @@ import { api, useIpcEvent } from '@/hooks/use-llamarun'
 import { errorMessage } from '@/lib/utils'
 import { EmptyState, Page, PageHeader } from '../components'
 import { PermissionConsentDialog, type ConsentRequest } from '../PermissionConsentDialog'
-
-function RuntimeBadge({ status }: { status: PluginRuntimeStatus | null }) {
-  if (!status) return null
-  if (status.state === 'running') {
-    return <Badge variant="success">Python {status.pythonVersion ?? ''}</Badge>
-  }
-  if (status.state === 'starting') {
-    return (
-      <Badge variant="secondary">
-        <LoaderCircle className="animate-spin" /> Starting Python…
-      </Badge>
-    )
-  }
-  return (
-    <Badge variant="destructive" title={status.error}>
-      Python {status.state}
-    </Badge>
-  )
-}
 
 export function StateBadge({ plugin }: { plugin: PluginInfo }) {
   switch (plugin.state) {
@@ -91,6 +75,18 @@ function useInstaller(onInstalled?: (list: PluginInfo[]) => void) {
     }
   }
 
+  /** Downloads a marketplace version (checked against its SHA-256), then the same review as a .zip from disk. */
+  const fromMarketplace = async (id: string, version?: string): Promise<void> => {
+    setBusy(true)
+    try {
+      setInspection(await api.marketplace.download(id, version))
+    } catch (err) {
+      toast.error(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const request: ConsentRequest | null = inspection && {
     title: inspection.existing ? `Update ${inspection.name}?` : inspection.kind === 'link' ? `Link ${inspection.name}?` : `Install ${inspection.name}?`,
     name: inspection.name,
@@ -125,10 +121,28 @@ function useInstaller(onInstalled?: (list: PluginInfo[]) => void) {
   const dialog = (
     <PermissionConsentDialog request={request} busy={busy} onCancel={() => setInspection(null)} onConfirm={(g) => void confirm(g)} />
   )
-  return { pick, dialog, busy }
+  return { pick, fromMarketplace, dialog, busy }
 }
 
-function PluginRow({ plugin, onToggle, onOpen }: { plugin: PluginInfo; onToggle: (enabled: boolean) => void; onOpen: () => void }) {
+/** The marketplace's plugins, shared by both tabs (Browse, and the update badges on Installed). */
+function useMarketplace(): { plugins: MarketplacePlugin[] | null; error: string | null; reload: () => void } {
+  const [plugins, setPlugins] = useState<MarketplacePlugin[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const reload = useCallback(() => {
+    setError(null)
+    void api.marketplace
+      .list()
+      .then(setPlugins)
+      .catch((err) => {
+        setPlugins([])
+        setError(errorMessage(err))
+      })
+  }, [])
+  useEffect(reload, [reload])
+  return { plugins, error, reload }
+}
+
+function PluginRow({ plugin, onToggle, onOpen, update, onUpdate }: { plugin: PluginInfo; onToggle: (enabled: boolean) => void; onOpen: () => void; update?: string; onUpdate?: () => void }) {
   const problem = plugin.state === 'error' || plugin.state === 'crashed'
   return (
     <Card className="flex-row items-center gap-4 px-4 py-3 transition-colors hover:bg-accent/40" onClick={onOpen} role="button">
@@ -144,6 +158,11 @@ function PluginRow({ plugin, onToggle, onOpen }: { plugin: PluginInfo; onToggle:
             </Badge>
           )}
           {plugin.legacy && <Badge variant="outline">Full access</Badge>}
+          {update && (
+            <Badge className="border-transparent bg-(--accent-soft) text-primary">
+              <Download /> Update available · {update}
+            </Badge>
+          )}
           <StateBadge plugin={plugin} />
         </div>
         <div className="truncate text-xs text-muted-foreground">
@@ -158,6 +177,11 @@ function PluginRow({ plugin, onToggle, onOpen }: { plugin: PluginInfo; onToggle:
         )}
       </div>
       <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+        {update && onUpdate && (
+          <Button size="sm" onClick={onUpdate}>
+            Update
+          </Button>
+        )}
         {plugin.state === 'needs-consent' ? (
           <Button size="sm" variant="outline" onClick={onOpen}>
             Review
@@ -171,7 +195,7 @@ function PluginRow({ plugin, onToggle, onOpen }: { plugin: PluginInfo; onToggle:
   )
 }
 
-function InstalledPlugins() {
+function InstalledPlugins({ market }: { market: MarketplacePlugin[] | null }) {
   const navigate = useNavigate()
   const [plugins, setPlugins] = useState<PluginInfo[] | null>(null)
   const [status, setStatus] = useState<PluginRuntimeStatus | null>(null)
@@ -228,7 +252,6 @@ function InstalledPlugins() {
           <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input className="pl-9" placeholder="Search plugins" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
-        <RuntimeBadge status={status} />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button disabled={working}>
@@ -283,6 +306,8 @@ function InstalledPlugins() {
               plugin={p}
               onOpen={() => navigate(`/plugins/${encodeURIComponent(p.id)}`)}
               onToggle={(enabled) => void run(() => api.plugins.setEnabled(p.id, enabled))}
+              update={newerIn(market, p)}
+              onUpdate={() => void installer.fromMarketplace(p.id)}
             />
           ))}
         </div>
@@ -292,7 +317,107 @@ function InstalledPlugins() {
   )
 }
 
+/** The marketplace's version of an installed plugin, when it is newer. */
+function newerIn(market: MarketplacePlugin[] | null, plugin: PluginInfo): string | undefined {
+  const listed = market?.find((m) => m.id === plugin.id)
+  return listed && plugin.version && isNewer(listed.latest.version, plugin.version) ? listed.latest.version : undefined
+}
+
+const CONTRIBUTION_NAMES: Record<string, string> = { commands: 'commands', tools: 'tools', mcpServers: 'MCP servers', skills: 'skills', surfaces: 'panels' }
+
+/** What a plugin adds, in a few words: "2 tools, 1 command". */
+function contributionText(contributes: Record<string, string[]>): string {
+  return Object.entries(contributes)
+    .filter(([, list]) => list.length)
+    .map(([kind, list]) => `${list.length} ${CONTRIBUTION_NAMES[kind] ?? kind}`)
+    .join(', ')
+}
+
+/** Browse: the marketplace's plugins, with Install, Update or Installed. */
+function MarketplaceBrowse({ market, error, reload }: { market: MarketplacePlugin[] | null; error: string | null; reload: () => void }) {
+  const [installed, setInstalled] = useState<PluginInfo[]>([])
+  const [query, setQuery] = useState('')
+  const installer = useInstaller(setInstalled)
+  useEffect(() => void api.plugins.list().then(setInstalled), [])
+  useIpcEvent('plugins:changed', setInstalled)
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return (market ?? []).filter((m) => !q || [m.name, m.description, m.publisher, ...m.tags].some((f) => f.toLowerCase().includes(q)))
+  }, [market, query])
+
+  if (!market) return <Skeleton className="h-28 w-full rounded-xl" />
+  if (error)
+    return (
+      <EmptyState icon={<Blocks />} title="The marketplace couldn’t be reached">
+        <p>{error}</p>
+        <Button variant="outline" size="sm" className="mt-3" onClick={reload}>
+          <RefreshCw /> Try again
+        </Button>
+      </EmptyState>
+    )
+  if (!market.length)
+    return (
+      <EmptyState icon={<Blocks />} title="No plugins in the marketplace yet">
+        Build your own with the llamarun SDK (docs/plugin-sdk.md), or install one from disk on the Installed tab.
+      </EmptyState>
+    )
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="relative">
+        <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input className="pl-9" placeholder="Search the marketplace" value={query} onChange={(e) => setQuery(e.target.value)} />
+      </div>
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        {shown.map((m) => {
+          const mine = installed.find((p) => p.id === m.id)
+          const update = mine?.version && isNewer(m.latest.version, mine.version)
+          const adds = contributionText(m.latest.contributes)
+          return (
+            <Card key={m.id} className="gap-2 px-4 py-3.5">
+              <div className="flex items-center gap-3">
+                <div className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-(--accent-soft) text-primary">
+                  {m.icon ? <img src={m.icon} alt="" className="size-full object-cover" /> : <Blocks className="size-5" />}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <b className="truncate font-semibold">{m.name}</b>
+                    {m.verified && (
+                      <span title="Reviewed by LlamaRun" className="text-primary">
+                        <ShieldCheck className="size-4" />
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate text-xs text-muted-foreground">
+                    {m.publisher || 'Unknown publisher'} · v{m.latest.version}
+                    {m.installs ? ` · ${m.installs.toLocaleString()} installs` : ''}
+                  </div>
+                </div>
+                {mine && !update ? (
+                  <Badge variant="secondary">Installed</Badge>
+                ) : (
+                  <Button size="sm" disabled={installer.busy} onClick={() => void installer.fromMarketplace(m.id)}>
+                    {installer.busy ? <LoaderCircle className="animate-spin" /> : <Download />}
+                    {update ? 'Update' : 'Get'}
+                  </Button>
+                )}
+              </div>
+              {m.description && <p className="line-clamp-2 text-[13px] text-muted-foreground">{m.description}</p>}
+              {(adds || m.latest.permissions.length > 0) && (
+                <p className="text-xs text-muted-foreground">
+                  {[adds && `Adds ${adds}`, m.latest.permissions.length ? `asks for ${m.latest.permissions.length} permission${m.latest.permissions.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')}
+                </p>
+              )}
+            </Card>
+          )
+        })}
+      </div>
+      {installer.dialog}
+    </div>
+  )
+}
+
 export function PluginsPage() {
+  const market = useMarketplace()
   return (
     <Page>
       <PageHeader
@@ -305,12 +430,10 @@ export function PluginsPage() {
           <TabsTrigger value="available">Browse</TabsTrigger>
         </TabsList>
         <TabsContent value="installed" className="pt-2">
-          <InstalledPlugins />
+          <InstalledPlugins market={market.plugins} />
         </TabsContent>
         <TabsContent value="available" className="pt-2">
-          <EmptyState icon={<Blocks />} title="Plugin marketplace coming soon">
-            In the meantime, build your own with the llamarun SDK. See docs/plugin-sdk.md in the repository.
-          </EmptyState>
+          <MarketplaceBrowse market={market.plugins} error={market.error} reload={market.reload} />
         </TabsContent>
       </Tabs>
       <ClaudePlugins />

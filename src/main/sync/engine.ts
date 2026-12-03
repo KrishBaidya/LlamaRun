@@ -1,0 +1,362 @@
+import { EventEmitter } from 'node:events'
+import type { SyncKind, SyncStatus } from '@shared/types'
+import { requestJson, ServerError } from '../server/client'
+import { hashOf, stableJson } from './records'
+
+/**
+ * Keeps this computer's settings, chats, MCP servers and skills in step with the account
+ * on the LlamaRun server (/api/v1/sync), the way a website keeps them: whenever someone is
+ * signed in, without being asked.
+ *
+ * Each round, per kind: pull what changed since the last cursor and merge it, then push
+ * what changed here. "Changed here" is by content hash against what was last synced, so
+ * applying a pulled record never echoes back. When both sides changed a record, chats keep
+ * both versions (this computer's becomes a copy); everything else keeps the newer edit.
+ */
+
+/** What this computer does with one kind of thing. */
+export interface SyncAdapter {
+  kind: SyncKind
+  /** Everything of this kind that syncs, as plain JSON. */
+  list(): LocalRecord[] | Promise<LocalRecord[]>
+  apply(id: string, payload: unknown): void | Promise<void>
+  remove(id: string): void | Promise<void>
+  /** Still here but no longer listed (a chat that stays local): not a deletion to pass on. */
+  exists?(id: string): boolean
+  /** When both computers changed a record: keep this computer's version under a new id. */
+  keepCopy?(local: LocalRecord): void | Promise<void>
+  /** Not now (a reply is running): the kind waits for the next round. */
+  busy?(): boolean
+  /** After a pull changed something (restart MCP servers, say). */
+  changed?(): void | Promise<void>
+}
+
+export interface LocalRecord {
+  id: string
+  /** When it last changed here (ms), 0 when unknown. */
+  updatedAt: number
+  payload: unknown
+  /** Here, but too big to sync: never pushed, never overwritten, and not taken for deleted. */
+  tooLarge?: boolean
+}
+
+interface Known {
+  hash: string
+  updatedAt: number
+}
+
+export interface SyncState {
+  /** The server's sequence number each kind has been pulled up to. */
+  cursors: Partial<Record<SyncKind, number>>
+  /** What each record looked like when it last synced. */
+  known: Partial<Record<SyncKind, Record<string, Known>>>
+  /** When records without a timestamp of their own last changed here (settings). */
+  stamps: Partial<Record<SyncKind, Record<string, number>>>
+  /** The account the state belongs to. */
+  account?: string
+  lastSyncedAt?: number
+}
+
+export interface SyncStorage {
+  load(): Partial<SyncState>
+  save(state: SyncState): void
+}
+
+interface PullPage {
+  records: { id: string; updatedAt: number; deleted: boolean; data?: string }[]
+  cursor: number
+  more: boolean
+}
+
+export const ORDER: SyncKind[] = ['settings', 'mcp', 'skills', 'chats']
+/** Matches the server's limits (lib/sync.ts). */
+const MAX_RECORD_CHARS = 3_000_000
+const MAX_PUSH_CHARS = 3_300_000
+const MAX_PUSH_RECORDS = 50
+const CHANGE_DELAY_MS = 4_000
+const MIN_GAP_MS = 15_000
+const FOCUS_STALE_MS = 60_000
+const PERIOD_MS = 5 * 60_000
+
+export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
+  private state: SyncState
+  private running: Promise<void> | null = null
+  private again = false
+  private applyingDepth = 0
+  private error: string | undefined
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private interval: ReturnType<typeof setInterval> | undefined
+  private skipped = new Set<string>()
+  private conflicts = 0
+  private adapters: Map<SyncKind, SyncAdapter>
+
+  constructor(
+    adapters: SyncAdapter[],
+    private storage: SyncStorage,
+    private account: () => string | null,
+    /** Extra facts for the status (chats on local models that aren't synced). */
+    private extra: () => Partial<SyncStatus> = () => ({})
+  ) {
+    super()
+    this.adapters = new Map(adapters.map((a) => [a.kind, a]))
+    this.state = { cursors: {}, known: {}, stamps: {}, ...storage.load() }
+  }
+
+  /** True while pulled records are being written, so store listeners don't count them as edits here. */
+  get applying(): boolean {
+    return this.applyingDepth > 0
+  }
+
+  status(): SyncStatus {
+    const state: SyncStatus['state'] = !this.account() ? 'off' : this.running ? 'syncing' : this.error ? 'error' : 'idle'
+    return {
+      state,
+      ...(this.state.lastSyncedAt ? { lastSyncedAt: this.state.lastSyncedAt } : {}),
+      ...(this.error ? { error: this.error } : {}),
+      ...(this.skipped.size ? { skipped: this.skipped.size } : {}),
+      ...(this.conflicts ? { conflicts: this.conflicts } : {}),
+      ...this.extra()
+    }
+  }
+
+  /** Records that a record without a timestamp of its own (settings) changed here. */
+  stamp(kind: SyncKind, id: string, at = Date.now()): void {
+    ;(this.state.stamps[kind] ??= {})[id] = at
+    this.persist()
+  }
+
+  /** Starts syncing every few minutes (and soon after launch). */
+  start(): void {
+    if (this.interval) return
+    this.interval = setInterval(() => this.request('timer'), PERIOD_MS)
+    this.interval.unref?.()
+    this.request('timer', 10_000)
+  }
+
+  stop(): void {
+    clearInterval(this.interval)
+    clearTimeout(this.timer)
+    this.interval = undefined
+    this.timer = undefined
+  }
+
+  /** Asks for a round soon: after a change here (debounced), on focus (if it's been a while), or on the timer. */
+  request(reason: 'change' | 'focus' | 'timer', delay = reason === 'change' ? CHANGE_DELAY_MS : 0): void {
+    if (!this.account() || this.applying) return
+    const since = Date.now() - (this.state.lastSyncedAt ?? 0)
+    if (reason === 'focus' && since < FOCUS_STALE_MS) return
+    const wait = Math.max(delay, reason === 'change' ? MIN_GAP_MS - since : 0)
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => void this.syncNow(), Math.max(0, wait))
+    this.timer.unref?.()
+  }
+
+  /** One round now (or joins the one running). */
+  syncNow(): Promise<SyncStatus> {
+    if (!this.account()) return Promise.resolve(this.status())
+    if (this.running) {
+      this.again = true
+      return this.running.then(() => this.status())
+    }
+    this.running = (async () => {
+      for (let round = 0; round < 3; round++) {
+        this.again = false
+        await this.round()
+        if (!this.again) break
+      }
+    })().finally(() => {
+      this.running = null
+      this.emitChanged()
+    })
+    this.emitChanged()
+    return this.running.then(() => this.status())
+  }
+
+  /** Tells listeners the status changed (a chat became syncable, say). */
+  emitChanged(): void {
+    this.emit('changed', this.status())
+  }
+
+  private async round(): Promise<void> {
+    const account = this.account()
+    if (!account) return
+    if (this.state.account !== account) {
+      // Another account's records don't belong in this one: start over for this account.
+      this.state = { cursors: {}, known: {}, stamps: {}, account }
+    }
+    try {
+      for (const kind of ORDER) {
+        const adapter = this.adapters.get(kind)
+        if (!adapter) continue
+        if (adapter.busy?.()) {
+          this.request('change')
+          continue
+        }
+        await this.syncKind(adapter)
+      }
+      this.state.lastSyncedAt = Date.now()
+      this.error = undefined
+    } catch (err) {
+      this.error = err instanceof ServerError && err.code === 'UNAUTHORIZED' ? 'Signed out: sign in to keep syncing.' : ((err as Error)?.message ?? String(err))
+    } finally {
+      this.persist()
+    }
+  }
+
+  private async syncKind(adapter: SyncAdapter): Promise<void> {
+    const kind = adapter.kind
+    const known = (this.state.known[kind] ??= {})
+    const stamps = (this.state.stamps[kind] ??= {})
+    const listLocal = async (): Promise<Map<string, LocalRecord>> =>
+      new Map((await adapter.list()).map((r) => [r.id, { ...r, updatedAt: Math.max(r.updatedAt, stamps[r.id] ?? 0) }]))
+    let locals = await listLocal()
+
+    // Pull. From cursor 0 the pull sees everything the server has, so what it lacks can be uploaded.
+    const full = !this.state.cursors[kind]
+    const seen = new Set<string>()
+    let after = this.state.cursors[kind] ?? 0
+    let pulled = false
+    for (;;) {
+      const page = await requestJson<PullPage>(`/api/v1/sync/${kind}?after=${after}`, { auth: 'required', timeoutMs: 60_000 })
+      for (const record of page.records) {
+        seen.add(record.id)
+        if (await this.merge(adapter, record, locals, known, stamps)) pulled = true
+      }
+      after = page.cursor
+      this.state.cursors[kind] = after
+      this.persist()
+      if (!page.more || !page.records.length) break
+    }
+    if (pulled) {
+      await this.whileApplying(() => adapter.changed?.())
+      locals = await listLocal()
+    }
+
+    // Push what changed here, and what the server lacks after a full pull.
+    const pushes: { record: { id: string; updatedAt: number; deleted?: boolean; data?: string }; hash: string | null }[] = []
+    for (const local of locals.values()) {
+      if (local.tooLarge) {
+        this.skipped.add(`${kind}:${local.id}`)
+        continue
+      }
+      const hash = hashOf(local.payload)
+      const k = known[local.id]
+      if (k?.hash === hash && !(full && !seen.has(local.id))) continue
+      const data = stableJson(local.payload)
+      if (data.length > MAX_RECORD_CHARS) {
+        this.skipped.add(`${kind}:${local.id}`)
+        continue
+      }
+      this.skipped.delete(`${kind}:${local.id}`)
+      pushes.push({ record: { id: local.id, updatedAt: Math.max(local.updatedAt || Date.now(), (k?.updatedAt ?? 0) + 1), data }, hash })
+    }
+    for (const [id, k] of Object.entries(known)) {
+      if (locals.has(id) || adapter.exists?.(id)) continue
+      if (full && !seen.has(id)) delete known[id]
+      else pushes.push({ record: { id, updatedAt: Math.max(Date.now(), k.updatedAt + 1), deleted: true }, hash: null })
+    }
+    for (const batch of batches(pushes)) {
+      const res = await requestJson<{ cursor: number; results: { id: string; status: 'applied' | 'stale' }[] }>(`/api/v1/sync/${kind}`, {
+        method: 'POST',
+        body: { records: batch.map((p) => p.record) },
+        auth: 'required',
+        timeoutMs: 120_000
+      })
+      let applied = 0
+      res.results.forEach((result, i) => {
+        const push = batch[i]
+        if (!push || push.record.id !== result.id) return
+        if (result.status !== 'applied') {
+          // The server has a newer version; the next round pulls it.
+          this.again = true
+          return
+        }
+        applied++
+        if (push.hash) known[result.id] = { hash: push.hash, updatedAt: push.record.updatedAt }
+        else delete known[result.id]
+      })
+      // Nobody else wrote in between: skip pulling our own records back.
+      if (res.cursor === (this.state.cursors[kind] ?? 0) + applied) this.state.cursors[kind] = res.cursor
+      this.persist()
+    }
+  }
+
+  /** Merges one pulled record; true when it changed something here. */
+  private async merge(adapter: SyncAdapter, record: PullPage['records'][number], locals: Map<string, LocalRecord>, known: Record<string, Known>, stamps: Record<string, number>): Promise<boolean> {
+    const k = known[record.id]
+    if (k && record.updatedAt <= k.updatedAt) return false
+    const local = locals.get(record.id)
+    if (local?.tooLarge) return false
+    const localHash = local ? hashOf(local.payload) : undefined
+    const changedHere = !!local && localHash !== k?.hash
+
+    if (record.deleted) {
+      if (!local) delete known[record.id]
+      else if (!changedHere) {
+        await this.whileApplying(() => adapter.remove(record.id))
+        delete known[record.id]
+        locals.delete(record.id)
+        return true
+      } else known[record.id] = { hash: 'deleted', updatedAt: record.updatedAt } // edited here after it was deleted there: kept, and pushed
+      return false
+    }
+
+    let payload: unknown
+    try {
+      payload = JSON.parse(record.data ?? '')
+    } catch {
+      return false // not JSON: leave it
+    }
+    const remoteHash = hashOf(payload)
+    if (local && localHash === remoteHash) {
+      known[record.id] = { hash: remoteHash, updatedAt: record.updatedAt }
+      return false
+    }
+    if (local && changedHere) {
+      if (adapter.keepCopy) {
+        await this.whileApplying(() => adapter.keepCopy!(local))
+        this.conflicts++
+      } else if (local.updatedAt > record.updatedAt) {
+        // This computer's edit is newer: it stays, and is pushed over the server's.
+        known[record.id] = { hash: remoteHash, updatedAt: record.updatedAt }
+        return false
+      }
+    }
+    await this.whileApplying(() => adapter.apply(record.id, payload))
+    known[record.id] = { hash: remoteHash, updatedAt: record.updatedAt }
+    if (record.id in stamps) stamps[record.id] = record.updatedAt
+    return true
+  }
+
+  private async whileApplying<T>(fn: () => T | Promise<T>): Promise<T> {
+    this.applyingDepth++
+    try {
+      return await fn()
+    } finally {
+      this.applyingDepth--
+    }
+  }
+
+  private persist(): void {
+    this.storage.save(this.state)
+  }
+}
+
+/** Pushes in requests the server takes: at most 50 records and ~3.3 MB each. */
+function batches<T extends { record: { data?: string } }>(items: T[]): T[][] {
+  const out: T[][] = []
+  let current: T[] = []
+  let chars = 0
+  for (const item of items) {
+    const size = item.record.data?.length ?? 0
+    if (current.length && (current.length >= MAX_PUSH_RECORDS || chars + size > MAX_PUSH_CHARS)) {
+      out.push(current)
+      current = []
+      chars = 0
+    }
+    current.push(item)
+    chars += size
+  }
+  if (current.length) out.push(current)
+  return out
+}

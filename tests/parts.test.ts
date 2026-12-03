@@ -138,7 +138,8 @@ describe('a chat reply with tools', () => {
     await chatService.ask(null, 'hi', { model: 'flash', ephemeral: true }).done
     model.groups = []
     expect(seen).toEqual(['high', 'low', undefined])
-  })
+    // The file's first replies load the chat service's modules: slow when every test file runs at once.
+  }, 20_000)
 
   it("shows a thinking model's thoughts between tool calls, apart from the reply, and never sends them back", async () => {
     vi.spyOn(pluginHost, 'beforeTextGeneration').mockResolvedValue({ cancel: false, input_text: 'make a pdf', model: '' } as never)

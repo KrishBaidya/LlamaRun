@@ -29,7 +29,9 @@ import { memoryStore } from '../memory/store'
 import { skillStore, skillWorkspace } from '../skills/store'
 import { reviewTask } from './review'
 import { joinRound } from '../llm/toolRun'
-import { describeDays, describeUsage, usageStore } from '../usage'
+import { describeAccount, describeDays, describeUsage, usageStore, type AccountModelUsage } from '../usage'
+import { requestJson } from '../server/client'
+import { auth } from '../auth'
 import { editMessage, switchVersion } from './branches'
 import { projectInstructions, validProject } from '../assistant/project'
 import { createCommandHooks } from '../assistant/hooks'
@@ -452,6 +454,27 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     return this.running.has(id)
   }
 
+  /** Whether any reply is running (sync leaves chats alone until none is). */
+  busy(): boolean {
+    return this.running.size > 0
+  }
+
+  /** Syncs a chat to the account even though only local models answered in it. */
+  setSynced(id: string): void {
+    const chat = chatStore.get(id)
+    if (!chat || chat.synced) return
+    chat.synced = true
+    chatStore.save(chat, false)
+    this.emit('event', { type: 'chat', chat })
+  }
+
+  /** A chat from another computer (sync): replaces this computer's copy, keeping its timestamps. */
+  putSynced(chat: Chat): void {
+    chatStore.save(chat, false)
+    refreshPrompt(chat.id)
+    this.emit('event', { type: 'chat', chat })
+  }
+
   async send(chatId: string | null, text: string, model?: string, attachments?: ChatAttachment[], thinking?: ThinkingChoice, setup?: ChatSetup): Promise<string> {
     // While a reply runs, a message (or a /command) waits its turn and goes when the reply ends.
     if (chatId && this.running.has(chatId)) {
@@ -474,7 +497,13 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     }
     if (!attachments?.length && /^\/usage\s*$/i.test(text.trim())) {
       const chat = chatId ? chatStore.get(chatId) : undefined
-      const report = [describeUsage(chat ? usageStore.forChat(chat.id) : undefined), describeDays(usageStore.days(30))].filter(Boolean).join('\n\n')
+      // Signed in: what the account used on every device, from the server (skipped when offline).
+      const account = auth.token
+        ? await requestJson<{ byModel?: AccountModelUsage[] }>('/api/v1/usage?days=30', { auth: 'required', timeoutMs: 10_000 })
+            .then((r) => describeAccount(r.byModel ?? []))
+            .catch(() => '')
+        : ''
+      const report = [describeUsage(chat ? usageStore.forChat(chat.id) : undefined), describeDays(usageStore.days(30)), account].filter(Boolean).join('\n\n')
       return this.post(chatId, report, 'Llama Run').chatId
     }
     const learn = !attachments?.length ? /^\/learn(?:\s+([\s\S]*))?$/i.exec(text.trim()) : null

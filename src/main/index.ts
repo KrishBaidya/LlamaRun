@@ -10,6 +10,8 @@ import { auth, PROFILE_FRESH_MS } from './auth'
 import { closeDriver, warmDriver } from './computer/driver'
 import { registerHotkey } from './hotkey'
 import { applyStartup, registerIpc } from './ipc'
+import { updates } from './updates'
+import { startSync } from './sync'
 import { cloudUsage } from './llm/cloud'
 import { mcp } from './mcp/manager'
 import { logsDir } from './paths'
@@ -172,6 +174,10 @@ if (!app.requestSingleInstanceLock()) {
     })
     later(4000, startRoutines)
     later(4500, startChannels)
+    // Looks for a new version in the background (packaged builds only).
+    later(10_000, () => updates.start())
+    // Opt-in sync with the account's other devices (does nothing until it's turned on).
+    later(5000, startSync)
     if (settings.get('computerUse')) later(6000, warmDriver)
     settings.on('changed', (_all, patch) => {
       if (patch.computerUse) warmDriver()

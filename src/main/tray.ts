@@ -5,6 +5,7 @@ import { openChatWindow } from './windows/chat'
 import { openSettings } from './windows/settings'
 import { showOverlay } from './windows/overlay'
 import { toggleTrayFlyout } from './windows/trayFlyout'
+import { updates } from './updates'
 
 let tray: Tray | null = null
 
@@ -26,6 +27,9 @@ export function createTray(): Tray {
       { label: 'Plugins', click: () => openSettings('/plugins') },
       { label: 'MCP Servers', click: () => openSettings('/mcp') },
       { type: 'separator' },
+      ...(updates.status.state === 'ready'
+        ? ([{ label: `Restart to update to ${updates.status.available}`, click: () => updates.install() }] as Electron.MenuItemConstructorOptions[])
+        : []),
       { label: 'Quit Llama Run', click: () => app.quit() }
     ])
   // Left click opens the flyout (status, quick ask, recent chats); right click shows the menu.

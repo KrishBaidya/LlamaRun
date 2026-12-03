@@ -8,7 +8,7 @@ import { userData } from './helpers'
 const home = mkdtempSync(join(tmpdir(), 'llamarun-bundle-home-'))
 process.env.USERPROFILE = home
 process.env.HOME = home
-const { inspectBundle, installBundle, listBundles, removeBundle } = await import('../src/main/plugins/claudeBundle')
+const { inspectBundle, installBundle, listBundles, removeBundle, setBundleEnabled } = await import('../src/main/plugins/claudeBundle')
 const { loadHooks } = await import('../src/main/assistant/hooks')
 const { skillStore, skillsDir } = await import('../src/main/skills/store')
 
@@ -58,6 +58,27 @@ describe('Claude Code plugin bundles', () => {
     expect(existsSync(join(skillsDir(), 'code-kit-cmd-lint'))).toBe(false)
     expect(listBundles()).toEqual([])
     // Copies a whole plugin folder twice: slow on a busy disk when every test file runs at once.
+  }, 20_000)
+
+  it('turns off with its skills, hooks and MCP servers, and back on', async () => {
+    const { token } = await inspectBundle(plugin)
+    const toggled: [string, boolean][] = []
+    const deps = { addMcpServer: async () => {}, removeMcpServer: async () => {}, setMcpServerEnabled: async (n: string, on: boolean) => void toggled.push([n, on]) }
+    const info = await installBundle(token, deps)
+    const skillOn = (name: string): boolean | undefined => (skillStore.changed(), skillStore.list().find((s) => s.name === name)?.enabled)
+
+    await setBundleEnabled('Code Kit', false, deps)
+    expect(listBundles()[0].enabled).toBe(false)
+    expect([skillOn('review-pr'), skillOn('lint'), skillOn('reviewer')]).toEqual([false, false, false])
+    expect(loadHooks().PostToolUse).toBeUndefined()
+    expect(toggled).toEqual([[info.mcpServers[0], false]])
+
+    await setBundleEnabled('Code Kit', true, deps)
+    expect(listBundles()[0].enabled).toBe(true)
+    expect([skillOn('review-pr'), skillOn('lint'), skillOn('reviewer')]).toEqual([true, true, true])
+    expect(loadHooks().PostToolUse).toHaveLength(1)
+    expect(toggled.at(-1)).toEqual([info.mcpServers[0], true])
+    await removeBundle('Code Kit', deps)
   }, 20_000)
 
   it('refuses a folder that is not a plugin', async () => {

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { Boxes, ExternalLink, Heart, LogIn, RotateCcw, Save, Sparkles } from 'lucide-react'
+import { Boxes, Download, ExternalLink, Heart, LoaderCircle, LogIn, RefreshCw, RotateCcw, Save, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
-import type { Settings, UserProfile } from '@shared/types'
+import type { Settings, UpdateStatus, UserProfile } from '@shared/types'
 import { findModel, useModelCatalog } from '@/components/chat/ModelPicker'
 import { CapabilityIcons, ProviderIcon, modelSummary } from '@/components/models/model-meta'
 import { Badge } from '@/components/ui/badge'
@@ -14,10 +14,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Separator } from '@/components/ui/separator'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
-import { api, useProfile, useSettings } from '@/hooks/use-llamarun'
+import { api, useIpcEvent, useProfile, useSettings } from '@/hooks/use-llamarun'
 import { cn, errorMessage } from '@/lib/utils'
 import { Page, PageHeader, SettingRow } from '../components'
 import { HotkeyRecorder, prettyAccelerator } from '../HotkeyRecorder'
+import { SyncCard } from '../SyncCard'
 
 type Draft = Pick<
   Settings,
@@ -236,6 +237,7 @@ export function HomePage() {
       />
 
       {profile && <AccountCard profile={profile} />}
+      {profile?.signedIn && <SyncCard />}
 
       <Card>
         <CardHeader>
@@ -401,6 +403,8 @@ export function HomePage() {
         </CardContent>
       </Card>
 
+      <UpdatesCard />
+
       <footer className="flex items-center justify-center gap-1.5 pt-2 text-sm text-muted-foreground">
         Made with <Heart aria-label="love" className="size-4 animate-pulse fill-primary text-primary" /> by
         <button className="text-primary hover:underline" onClick={() => void api.app.openExternal('https://github.com/krishbaidya')}>
@@ -408,5 +412,48 @@ export function HomePage() {
         </button>
       </footer>
     </Page>
+  )
+}
+
+/** The running version and app updates: checked in the background, installed when you restart. */
+function UpdatesCard() {
+  const [status, setStatus] = useState<UpdateStatus | null>(null)
+  useEffect(() => void api.updates.status().then(setStatus), [])
+  useIpcEvent('updates:changed', setStatus)
+  if (!status) return null
+  const note =
+    status.state === 'unsupported'
+      ? 'A development build: it doesn’t update itself.'
+      : status.state === 'checking'
+        ? 'Looking for a new version…'
+        : status.state === 'downloading'
+          ? `Downloading ${status.available ?? 'the new version'}${status.progress ? ` · ${status.progress}%` : ''}`
+          : status.state === 'ready'
+            ? `Version ${status.available} is ready. It installs when you restart (or next time you quit).`
+            : status.state === 'error'
+              ? `Couldn’t check for updates: ${status.error ?? 'unknown error'}`
+              : status.checkedAt
+                ? 'You have the latest version.'
+                : 'Updates download in the background and install when you restart.'
+  return (
+    <Card className="gap-0">
+      <CardHeader className="pb-2">
+        <CardTitle>Updates</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <SettingRow title={`Llama Run ${status.version}`} description={note}>
+          {status.state === 'ready' ? (
+            <Button onClick={() => void api.updates.install()}>
+              <Download /> Restart to update
+            </Button>
+          ) : status.state === 'unsupported' ? null : (
+            <Button variant="outline" disabled={status.state === 'checking' || status.state === 'downloading'} onClick={() => void api.updates.check().then(setStatus)}>
+              {status.state === 'checking' || status.state === 'downloading' ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+              Check for updates
+            </Button>
+          )}
+        </SettingRow>
+      </CardContent>
+    </Card>
   )
 }
