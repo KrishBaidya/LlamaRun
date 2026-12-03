@@ -1,19 +1,17 @@
 ; Uninstalling Llama Run deletes the Start menu and desktop shortcuts it wrote for plugin apps
-; (src/main/plugins/apps.ts). uninstall-app-shortcuts.ps1 checks each .lnk in those two folders and deletes only
-; the ones that run this install's Llama Run.exe with --plugin-app, so a stray or look-alike link is never touched.
-; Updates run the old uninstaller too, so those are skipped.
+; (src/main/plugins/apps.ts). Llama Run itself does it, run with --uninstall-app-shortcuts while its files are still
+; here: it reads each .lnk in those folders the way Windows does and deletes only the ones that run this
+; Llama Run.exe with a real --plugin-app argument, for every profile. Updates run the old uninstaller too, so
+; those are skipped.
 
 !macro customUnInstall
   ${ifNot} ${isUpdated}
-    ; Apps are per user, even when Llama Run is installed for everyone.
-    SetShellVarContext current
-    InitPluginsDir
-    File "/oname=$PLUGINSDIR\uninstall-app-shortcuts.ps1" "${BUILD_RESOURCES_DIR}\uninstall-app-shortcuts.ps1"
-    nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\uninstall-app-shortcuts.ps1" -Exe "$INSTDIR\${APP_EXECUTABLE_FILENAME}" -StartMenu "$SMPROGRAMS" -Desktop "$DESKTOP"'
-    Pop $0
-    ; The rest of the uninstaller expects the context it started with.
-    ${if} $installMode == "all"
-      SetShellVarContext all
+    ; Llama Run finds the current user's Start menu and desktop itself, whoever Llama Run was installed for.
+    ClearErrors
+    ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --uninstall-app-shortcuts' $0
+    ${if} ${Errors}
+    ${orIf} $0 != 0
+      DetailPrint "Couldn't remove the shortcuts of Llama Run's plugin apps (exit code $0). Delete them from the Start menu and the desktop."
     ${endif}
   ${endIf}
 !macroend

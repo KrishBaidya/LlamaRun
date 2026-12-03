@@ -224,14 +224,17 @@ function dressAsApp(entry: PanelEntry): void {
   }
   // Looking at the app clears its badge, but not the focus it gets as it opens: a count set while it was closed
   // shows on its new taskbar button until the user comes back to it (or the plugin clears it).
-  let openedAt = win.isVisible() ? 0 : Date.now()
+  // Only the first focus within 1.5s of opening is the window's own; anything later is the user.
+  let firstFocusBy = win.isVisible() ? 0 : Date.now() + 1500
   const shown = (): void => {
-    openedAt = Date.now()
+    firstFocusBy = Date.now() + 1500
     // The taskbar button exists only now.
     setImmediate(() => showBadge(entry))
   }
   const seen = (): void => {
-    if (Date.now() - openedAt < 1500) return
+    const opening = Date.now() < firstFocusBy
+    firstFocusBy = 0
+    if (opening) return
     if (!badges.has(record.id)) return
     badges.delete(record.id)
     showBadge(entry)
@@ -316,8 +319,9 @@ export function setAppBadge(pluginId: string, count: number): void {
 }
 
 /** Brings the plugin's open app window to the front (restoring it if minimized). Returns whether there was one. */
-export function focusAppWindow(pluginId: string): boolean {
-  const entry = [...panels.values()].find((e) => e.plugin.id === pluginId && e.app && !e.win.isDestroyed())
+export function focusAppWindow(pluginId: string, openedBy?: string | null): boolean {
+  // With `openedBy`: only a window opened that way (null: not by an action) counts.
+  const entry = [...panels.values()].find((e) => e.plugin.id === pluginId && e.app && !e.win.isDestroyed() && (openedBy === undefined || (e.openedBy ?? null) === openedBy))
   if (!entry) return false
   if (entry.win.isMinimized()) entry.win.restore()
   entry.win.show()

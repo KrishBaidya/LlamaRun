@@ -42,9 +42,12 @@ export const shell = { openExternal: vi.fn(async () => undefined), openPath: vi.
 export const dialog = {}
 export const globalShortcut = { register: (): boolean => true, unregister: noop, unregisterAll: noop }
 export const ipcMain = { handle: noop, on: noop, removeHandler: noop }
-type FakeImage = { isEmpty(): boolean; resize(o: { width: number }): FakeImage; toPNG(): Buffer }
-const fakeImage = (width: number): FakeImage => ({ isEmpty: () => false, resize: (o) => fakeImage(o.width), toPNG: () => Buffer.from(`png${width}`) })
-export const nativeImage = { createFromBitmap: (_b: Buffer, o: { width: number }): FakeImage => fakeImage(o.width) }
+type FakeImage = { isEmpty(): boolean; resize(o: { width: number }): FakeImage; toPNG(): Buffer; toDataURL(): string }
+const fakeImage = (width: number): FakeImage => ({ isEmpty: () => false, resize: (o) => fakeImage(o.width), toPNG: () => Buffer.from(`png${width}`), toDataURL: () => `data:image/png;base64,${Buffer.from(`png${width}`).toString('base64')}` })
+export const nativeImage = {
+  createFromBitmap: (_b: Buffer, o: { width: number }): FakeImage => fakeImage(o.width),
+  createFromPath: (_path: string): FakeImage => fakeImage(256)
+}
 export const nativeTheme = { on: noop, shouldUseDarkColors: false }
 export const screen = {}
 export const session = {}

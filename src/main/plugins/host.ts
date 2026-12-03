@@ -788,7 +788,14 @@ class PluginHost extends EventEmitter<{
 
   private appSpecOf(record: PluginRecord): AppSpec | null {
     if (!record.manifest) return null
-    return appSpec({ id: record.id, name: record.manifest.name, folder: record.folder, app: record.manifest.app, windows: this.windowsOfRecord(record) })
+    return appSpec({
+      id: record.id,
+      name: record.manifest.name,
+      folder: record.folder,
+      app: record.manifest.app,
+      windows: this.windowsOfRecord(record),
+      actions: Object.keys(record.manifest.actions ?? {})
+    })
   }
 
   /** Which windows the plugin's code can open, read once per version. */
@@ -887,16 +894,21 @@ class PluginHost extends EventEmitter<{
       }
       return
     }
-    // Already open: bring that window forward instead of asking the plugin (which might open a second one).
-    if (!fresh && focusAppWindow(id)) return
     const spec = this.appSpecOf(record)!
+    const opener = pluginApps.openerOf(id, spec.action, spec.actions)
+    // The user chose what opens it: only a window that came from that choice is its app window.
+    const chosen = pluginApps.hasChosenOpener(id)
+    // Already open: bring that window forward instead of asking the plugin (which might open a second one).
+    if (!fresh && focusAppWindow(id, chosen ? opener : undefined)) return
     // Opened already as it started (its first Llama Run window became the app's)?
     if (fresh && !this.appOpening.has(id)) return
     this.appOpening.add(id)
     try {
-      // The opener goes on its own: a window remembered from another action must not override the user's choice.
-      const { action: _remembered, ...hint } = installed.panel ?? {}
-      await record.process.request('app.open', { hint, action: pluginApps.openerOf(id, spec.action) }, CLICK_TIMEOUT_MS)
+      // A remembered window is offered only when it came from the opener now in use: one from another action
+      // (still registered in the plugin, even closed) must not win over the user's choice.
+      const { action: rememberedBy, ...remembered } = installed.panel ?? {}
+      const hint = !chosen || (rememberedBy ?? null) === opener ? remembered : {}
+      await record.process.request('app.open', { hint, action: opener }, CLICK_TIMEOUT_MS)
     } catch (err) {
       this.log('warning', `couldn't open its app window: ${(err as Error).message}`, name)
       hudHost.toast('Llama Run', { message: `${name} couldn’t open its window`, description: (err as Error).message.slice(0, 300), kind: 'error' })
@@ -1700,7 +1712,7 @@ class PluginHost extends EventEmitter<{
         void openPanel(this.panelPlugin(record), params, {
           app: asApp,
           ...(spec ? { appSize: { width: spec.width, height: spec.height } } : {}),
-          ...(record.action ? { openedBy: record.action } : opening && spec?.action ? { openedBy: spec.action } : {})
+          ...(record.action ? { openedBy: record.action } : opening && spec && pluginApps.openerOf(record.id, spec.action, spec.actions) ? { openedBy: pluginApps.openerOf(record.id, spec.action, spec.actions)! } : {})
         }).catch((err) => this.log('error', `panel: ${(err as Error).message}`, name))
         return
       }

@@ -21,7 +21,7 @@ import { pluginHost } from './plugins/host'
 import { startRoutines } from './routines/scheduler'
 import { hudHost } from './plugins/ui/hud'
 import { registerPanelScheme } from './plugins/ui/panels'
-import { LLAMARUN_AUMID, pluginActionArg, pluginAppArg, profileArg } from './plugins/apps'
+import { LLAMARUN_AUMID, pluginActionArg, pluginAppArg, profileArg, removeAllAppShortcuts, UNINSTALL_SHORTCUTS_ARG } from './plugins/apps'
 import { settings } from './settings'
 import { createTray } from './tray'
 import { openOnboarding } from './windows/onboarding'
@@ -118,7 +118,20 @@ function handleProtocolUrl(rawUrl: string): void {
 
 // ---------------------------------------------------------- single instance
 
-if (!app.requestSingleInstanceLock()) {
+if (process.argv.includes(UNINSTALL_SHORTCUTS_ARG)) {
+  // Run by the uninstaller (resources/installer.nsh) before it deletes this folder: remove the plugin app
+  // shortcuts, then quit. Nothing else starts, and the exit code says whether it worked.
+  void app
+    .whenReady()
+    .then(() => {
+      removeAllAppShortcuts()
+      app.exit(0)
+    })
+    .catch((err) => {
+      logCrash('uninstall shortcuts', err)
+      app.exit(1)
+    })
+} else if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   if (process.defaultApp && process.argv.length >= 2) {
@@ -185,9 +198,9 @@ if (!app.requestSingleInstanceLock()) {
     later(2500, () => mcp.ensureStarted())
     // A plugin app's shortcut: its plugin starts right away and opens its window; nothing else is shown.
     later(launchApp ? 0 : 3000, async () => {
-      await installBundledPlugins()
-      // Its first window, even one opened while its plugin loads, is the app's.
+      // Its first window, even one opened while its plugin installs or loads, is the app's.
       if (launchApp && !launchAction) pluginHost.expectApp(launchApp)
+      await installBundledPlugins()
       await pluginHost.start()
       // Installed apps' keyboard shortcuts and tray icons (the ones the user allowed).
       pluginHost.startApps()

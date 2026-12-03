@@ -1,7 +1,6 @@
 // Plugin windows installed as apps (SDK 1.9): shortcuts, launch arguments, app permissions and removal.
 // The shell and the filesystem are fakes: nothing here touches the real Start menu or desktop.
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -13,10 +12,10 @@ vi.mock('../src/main/plugins/ui/dialogs', async (importOriginal) => ({
   showPluginDialog: async (_plugin: unknown, params: Record<string, unknown>) => (dialogs.shown.push(params), dialogs.answers.shift() ?? null)
 }))
 
-const windows = vi.hoisted(() => ({ appOpen: false, focused: [] as string[], badges: [] as [string, number][] }))
+const windows = vi.hoisted(() => ({ appOpen: false, focused: [] as string[], focusedBy: [] as (string | null | undefined)[], badges: [] as [string, number][] }))
 vi.mock('../src/main/plugins/ui/panels', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/main/plugins/ui/panels')>()),
-  focusAppWindow: (id: string) => (windows.appOpen ? (windows.focused.push(id), true) : false),
+  focusAppWindow: (id: string, openedBy?: string | null) => (windows.focusedBy.push(openedBy), windows.appOpen ? (windows.focused.push(id), true) : false),
   setAppBadge: (id: string, count: number) => void windows.badges.push([id, count])
 }))
 
@@ -33,7 +32,7 @@ const toasts: string[] = []
 vi.spyOn(hudHost, 'toast').mockImplementation((_name, params) => void toasts.push(String(params.message)))
 const { validateManifest } = await import('../src/main/plugins/manifest')
 const { badgeBitmap, badgeText, monogramBitmap, monogramColour, monogramLetter } = await import('../src/main/plugins/monogram')
-const { AppExtras, NO_WINDOWS, PluginApps, aumidFor, appSpec, commandLine, opensPanel, windowsOf, driftOf, encodeIco, fileNameFor, fitBounds, jumpTasksFor, pluginActionArg, pluginAppArg, profileArg, sourceAppArg, withoutDrift } = apps
+const { AppExtras, NO_WINDOWS, PluginApps, aumidFor, appSpec, commandLine, findAppShortcuts, parseCommandLine, opensPanel, windowsOf, driftOf, encodeIco, fileNameFor, fitBounds, jumpTasksFor, pluginActionArg, pluginAppArg, profileArg, sourceAppArg, withoutDrift } = apps
 type JumpTask = import('../src/main/plugins/apps').JumpTask
 
 const START = join('F:', 'Users', 'u', 'Start Menu', 'Programs')
@@ -367,12 +366,19 @@ describe('app permissions', () => {
     expect(pluginActionArg(['x.exe', '--plugin-action='])).toBeNull()
     expect(pluginActionArg(['x.exe', `--plugin-action=${'a'.repeat(101)}`])).toBeNull()
     expect(pluginActionArg(['x.exe', '--plugin-action=a\nb'])).toBeNull()
-    expect(pluginActionArg(['x.exe', '--plugin-action=ends\\'])).toBeNull()
+    expect(pluginActionArg(['x.exe', '--plugin-action=ends\\'])).toBe('ends\\')
     // Ones that can't survive a command line are dropped before the cap, so they never take a place.
-    const bad = ['has "quotes"', 'two\nlines', 'ends\\', ' padded', '']
+    const bad = ['has "quotes"', 'two\nlines', ' padded', '']
     const many = Array.from({ length: 14 }, (_, i) => `A${i}`)
     const tasks = jumpTasksFor({ id: 'n', name: 'N', icon: 'i.ico' }, [...bad, ...many], { target: 't', args: [] })
     expect(tasks.map((t) => t.title)).toEqual(many.slice(0, 10))
+  })
+
+  it('runs exactly the action a task names, backslashes and spaces included', () => {
+    for (const action of ['ends\\', 'C:\\my dir\\', 'a \\\\ b', 'New note']) {
+      const [task] = jumpTasksFor({ id: 'n', name: 'N', icon: 'i.ico' }, [action], { target: 't', args: [] })
+      expect(pluginActionArg(['t', ...parseCommandLine(task.args)])).toBe(action)
+    }
   })
 
   it('writes a jump list Windows refused again on the next sync', () => {
@@ -401,6 +407,41 @@ describe('app permissions', () => {
     expect(calls).toHaveLength(2)
   })
 
+  it('keeps a jump list that worked when a later update fails, and tries the update again', () => {
+    const f = fakes()
+    const store = f.make()
+    let accept = true
+    let actions = ['New note']
+    const calls: unknown[] = []
+    const extras = new AppExtras(
+      store,
+      {
+        registerShortcut: () => true,
+        unregisterShortcut: () => undefined,
+        addTray: () => ({ destroy: () => undefined }),
+        setJumpList: (_aumid, tasks) => (calls.push(tasks), accept),
+        launcher: () => ({ target: 't', args: [] }),
+        log: () => undefined
+      },
+      () => undefined,
+      () => actions
+    )
+    store.install(spec(), [])
+    extras.sync()
+    actions = ['New note', 'Search']
+    accept = false
+    extras.sync()
+    extras.sync()
+    accept = true
+    extras.sync()
+    extras.sync()
+    expect(calls).toHaveLength(4)
+    // Going back to what last worked needs no write.
+    actions = ['New note', 'Search']
+    extras.sync()
+    expect(calls).toHaveLength(4)
+  })
+
   it('keeps the action the user chose to open it with, whatever window opens later', () => {
     const f = fakes()
     const store = f.make()
@@ -417,6 +458,22 @@ describe('app permissions', () => {
     expect(store.info(spec({ declared: false, windows: { panel: true } }))?.opensWith).toBeUndefined()
   })
 
+  it('skips an opener the plugin renamed or removed, but keeps "its own window"', () => {
+    const f = fakes()
+    const store = f.make()
+    store.install(spec(), [])
+    store.setPanel('notes', { action: 'Old remembered' })
+    store.setOpener('notes', 'Old chosen')
+    expect(store.openerOf('notes', 'Declared', ['Declared', 'Other'])).toBe('Declared')
+    expect(store.openerOf('notes', 'Gone too', ['Other'])).toBeNull()
+    store.setPanel('notes', { action: 'Other' })
+    expect(store.openerOf('notes', 'Declared', ['Declared', 'Other'])).toBe('Other')
+    expect(store.info(spec({ action: 'Declared', actions: ['Declared', 'Other'] }))?.opensWith).toBe('Other')
+    store.setOpener('notes', null)
+    expect(store.openerOf('notes', 'Declared', ['Declared'])).toBeNull()
+    expect(store.hasChosenOpener('notes')).toBe(true)
+  })
+
   it('gives the plugin page and tray the icon its shortcut uses', () => {
     const f = fakes()
     const store = f.make()
@@ -424,6 +481,18 @@ describe('app permissions', () => {
     const info = store.info(spec())!
     expect(info.icon).toBe(`data:image/x-icon;base64,${f.disk.get(store.get('notes')!.icon)!.toString('base64')}`)
     expect(store.info(spec({ id: 'other' }))?.icon).toBeUndefined()
+  })
+
+  it('sends a small thumbnail of that icon, made once until the icon changes', () => {
+    const f = fakes()
+    const thumbnail = vi.fn((file: string) => `data:image/png;base64,${Buffer.from(file).toString('base64')}`)
+    const store = new PluginApps({ ...f.deps, thumbnail })
+    store.install(spec(), [])
+    const icon = store.get('notes')!.icon
+    expect(store.info(spec())!.icon).toBe(thumbnail.mock.results[0].value)
+    store.info(spec())
+    expect(thumbnail).toHaveBeenCalledTimes(1)
+    expect(thumbnail).toHaveBeenCalledWith(icon)
   })
 
   it('logs a shortcut another app already took instead of failing', () => {
@@ -580,44 +649,43 @@ describe('removing an app', () => {
 })
 
 describe('the uninstaller', () => {
-  const ps = (script: string, args: string[]) =>
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', script === '-Command' ? '-Command' : '-File', ...(script === '-Command' ? [] : [script]), ...args], { encoding: 'utf8' })
-  const link = (path: string, target: string, args: string) =>
-    ps('-Command', [`$l = (New-Object -ComObject WScript.Shell).CreateShortcut('${path.replace(/'/g, "''")}'); $l.TargetPath = '${target}'; $l.Arguments = '${args.replace(/'/g, "''")}'; $l.Save()`])
+  const EXE = 'C:\\Program Files\\Llama Run\\Llama Run.exe'
+  const START = 'C:\\Users\\u\\Start Menu\\Programs'
+  const DESK = 'C:\\Users\\u\\Desktop'
 
-  it.runIf(process.platform === 'win32')('deletes only links that run this Llama Run.exe with --plugin-app, by their literal path', () => {
-    const root = mkdtempSync(join(tmpdir(), 'llamarun-uninstall-'))
-    const start = join(root, 'Programs')
-    const desk = join(root, 'Desktop')
-    const install = join(root, 'Llama Run')
-    for (const dir of [start, desk, install]) mkdirSync(dir, { recursive: true })
-    const exe = join(install, 'Llama Run.exe')
-    const other = join(root, 'Other.exe')
-    writeFileSync(exe, '')
-    writeFileSync(other, '')
-    link(join(start, 'Notes.lnk'), exe, '"--plugin-app=notes"')
-    link(join(desk, 'Notes [x].lnk'), exe, '--plugin-app=notes')
-    link(join(start, 'Llama Run.lnk'), exe, '') // Llama Run's own shortcut
-    link(join(start, 'Lookalike.lnk'), other, '--plugin-app=notes')
-    link(join(start, 'Notes x.lnk'), exe, '--plugin-application') // not an app
-    mkdirSync(join(start, 'Folder'))
-    link(join(start, 'Folder', 'Deep.lnk'), exe, '--plugin-app=deep') // only the folders themselves
+  it('reads arguments the way Windows does', () => {
+    expect(parseCommandLine('"--plugin-app=notes" --x')).toEqual(['--plugin-app=notes', '--x'])
+    expect(parseCommandLine('"say \\"--plugin-app=notes\\""')).toEqual(['say "--plugin-app=notes"'])
+    expect(parseCommandLine('"C:\\my dir\\\\" b')).toEqual(['C:\\my dir\\', 'b'])
+    expect(parseCommandLine('a\\\\\\"b')).toEqual(['a\\"b'])
+    expect(parseCommandLine('  ')).toEqual([])
+  })
 
-    const out = ps(join(__dirname, '..', 'resources', 'uninstall-app-shortcuts.ps1'), ['-Exe', exe, '-StartMenu', start, '-Desktop', desk])
-    expect(out.trim()).toBe('deleted 2')
-    const has = (p: string) => existsSync(p)
-    expect(has(join(start, 'Notes.lnk'))).toBe(false)
-    expect(has(join(desk, 'Notes [x].lnk'))).toBe(false)
-    expect(has(join(start, 'Llama Run.lnk'))).toBe(true)
-    expect(has(join(start, 'Lookalike.lnk'))).toBe(true)
-    expect(has(join(start, 'Notes x.lnk'))).toBe(true)
-    expect(has(join(start, 'Folder', 'Deep.lnk'))).toBe(true)
-  }, 30_000)
+  it('finds only links that run this Llama Run.exe with a real --plugin-app argument', () => {
+    const links: Record<string, { target?: string; args?: string } | null> = {
+      [`${START}\\Notes.lnk`]: { target: EXE, args: '"--plugin-app=notes"' },
+      [`${DESK}\\Notes [x].LNK`]: { target: 'c:\\program files\\llama run\\LLAMA RUN.exe', args: '--plugin-app=notes --llamarun-user-data="E:\\dev"' },
+      [`${START}\\Llama Run.lnk`]: { target: EXE, args: '' }, // Llama Run's own shortcut
+      [`${START}\\Lookalike.lnk`]: { target: 'C:\\Other.exe', args: '--plugin-app=notes' },
+      [`${START}\\Quoted.lnk`]: { target: EXE, args: '"note: --plugin-app=notes"' }, // only text inside one argument
+      [`${START}\\Prefix.lnk`]: { target: EXE, args: '--plugin-application' },
+      [`${START}\\Junction.lnk`]: { target: EXE, args: '--plugin-app=notes' }, // not a plain file
+      [`${START}\\Broken.lnk`]: null,
+      [`${START}\\notes.txt`]: { target: EXE, args: '--plugin-app=notes' }
+    }
+    const scan = {
+      list: (dir: string) => Object.keys(links).filter((p) => p.startsWith(`${dir}\\`)).map((p) => p.slice(dir.length + 1)),
+      isPlainFile: (p: string) => !p.endsWith('Junction.lnk'),
+      read: (p: string) => links[p] ?? null
+    }
+    expect(findAppShortcuts([START, DESK], EXE, scan)).toEqual([`${START}\\Notes.lnk`, `${DESK}\\Notes [x].LNK`])
+  })
 
-  it('runs that script for the current user, skips updates and puts an all-users context back', () => {
+  it('runs Llama Run itself to do it, except on updates, and says so when that fails', () => {
     const nsh = readFileSync(join(__dirname, '..', 'resources', 'installer.nsh'), 'utf8')
-    expect(nsh).toMatch(/\$\{ifNot\} \$\{isUpdated\}[\s\S]*SetShellVarContext current[\s\S]*uninstall-app-shortcuts\.ps1[\s\S]*\$installMode == "all"[\s\S]*SetShellVarContext all/)
-    expect(nsh).toContain('-Exe "$INSTDIR\\${APP_EXECUTABLE_FILENAME}" -StartMenu "$SMPROGRAMS" -Desktop "$DESKTOP"')
+    expect(nsh).toMatch(/\$\{ifNot\} \$\{isUpdated\}[\s\S]*ExecWait '"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" --uninstall-app-shortcuts' \$0[\s\S]*\$0 != 0[\s\S]*DetailPrint/)
+    expect(nsh).not.toContain('powershell')
+    expect(apps.UNINSTALL_SHORTCUTS_ARG).toBe('--uninstall-app-shortcuts')
   })
 })
 
@@ -883,8 +951,10 @@ describe('through the plugin host', () => {
   it('opens with the action the user chose, even when a window remembered from another action exists', async () => {
     const code = [
       'import llamarun',
-      'from llamarun import app',
+      'from llamarun import app, ui',
       'class P(llamarun.Plugin):',
+      '    def on_load(self):',
+      '        self.gone = ui.panel("Gone", view=ui.View())',
       '    def _mark(self, c):',
       '        with open(app.get_data_dir() / "ran", "a") as f:',
       '            f.write(c)',
@@ -897,10 +967,13 @@ describe('through the plugin host', () => {
     plugin('chosen_app', undefined, { code: `${code}# ui.panel("x") in a comment doesn't count\nfrom llamarun import ui\nif False:\n    ui.panel("Chosen")\n`, actions: { Show: 'show', Other: 'other' } })
     await pluginHost.reload()
     await pluginHost.installApp('chosen_app', { opener: 'Show' })
-    // The window last opened from "Other" (no longer open): remembered, but the user's choice wins.
+    // The window last opened from "Other": the plugin still has it, but the user's choice wins.
     pluginApps.setPanel('chosen_app', { title: 'Gone', action: 'Other' })
+    windows.focusedBy.length = 0
     await pluginHost.openApp('chosen_app')
     expect(readFileSync(join(pluginDataDir(), 'chosen_app', 'ran'), 'utf8')).toBe('s')
+    // And only a window "Show" opened is brought forward as the app.
+    expect(windows.focusedBy).toEqual(['Show'])
     expect(pluginHost.list.find((p) => p.id === 'chosen_app')?.app?.opensWith).toBe('Show')
     await pluginHost.remove('chosen_app')
   }, 60_000)

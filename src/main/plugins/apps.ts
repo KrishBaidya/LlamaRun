@@ -36,6 +36,120 @@ export const APP_PERMISSIONS: Record<PluginAppPermission, { label: string; descr
 
 // ------------------------------------------------------------ arguments
 
+/**
+ * A Windows command line's arguments, split the way programs read them (CommandLineToArgvW): spaces separate,
+ * quotes group, and backslashes are literal except before a quote. For the part after the program name.
+ */
+export function parseCommandLine(line: string): string[] {
+  const args: string[] = []
+  let current = ''
+  let started = false
+  let quoted = false
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]
+    if (c === '\\') {
+      let n = 0
+      while (line[i] === '\\') (n++, i++)
+      if (line[i] === '"') {
+        current += '\\'.repeat(Math.floor(n / 2))
+        if (n % 2) current += '"'
+        else quoted = !quoted
+      } else {
+        current += '\\'.repeat(n)
+        i--
+      }
+      started = true
+    } else if (c === '"') {
+      // Two quotes in a row inside a quoted part stand for one.
+      if (quoted && line[i + 1] === '"') {
+        current += '"'
+        i++
+      } else quoted = !quoted
+      started = true
+    } else if ((c === ' ' || c === '\t') && !quoted) {
+      if (started) args.push(current)
+      current = ''
+      started = false
+    } else {
+      current += c
+      started = true
+    }
+  }
+  if (started) args.push(current)
+  return args
+}
+
+/** The argument Llama Run's uninstaller runs it with to delete every plugin app shortcut it wrote (resources/installer.nsh). */
+export const UNINSTALL_SHORTCUTS_ARG = '--uninstall-app-shortcuts'
+
+/** What finding app shortcuts reads. Faked in tests. */
+export interface ShortcutScan {
+  /** File names directly in a folder ([] when it can't be read). */
+  list(dir: string): string[]
+  /** A plain file, not a link or junction. */
+  isPlainFile(path: string): boolean
+  /** The shortcut's target and arguments, or null when it isn't one. */
+  read(path: string): { target?: string; args?: string } | null
+}
+
+/**
+ * The plugin app shortcuts in `dirs` (only directly in them) that run `exe` with a real `--plugin-app=<id>`
+ * argument, as Llama Run reads it. A quoted value that merely contains that text, or a link to another program,
+ * doesn't count.
+ */
+export function findAppShortcuts(dirs: readonly string[], exe: string, scan: ShortcutScan): string[] {
+  const want = resolve(exe).toLowerCase()
+  const found: string[] = []
+  for (const dir of dirs) {
+    for (const name of scan.list(dir)) {
+      if (extname(name).toLowerCase() !== '.lnk') continue
+      const path = join(dir, name)
+      if (!scan.isPlainFile(path)) continue
+      const link = scan.read(path)
+      if (!link?.target || resolve(link.target).toLowerCase() !== want) continue
+      if (pluginAppArg(parseCommandLine(link.args ?? ''))) found.push(path)
+    }
+  }
+  return found
+}
+
+/** Deletes every plugin app shortcut this Llama Run wrote, for any profile (run by the uninstaller). Returns how many. */
+export function removeAllAppShortcuts(): number {
+  const scan: ShortcutScan = {
+    list: (dir) => {
+      try {
+        return readdirSync(dir)
+      } catch {
+        return []
+      }
+    },
+    isPlainFile: (path) => {
+      try {
+        return lstatSync(path).isFile()
+      } catch {
+        return false
+      }
+    },
+    read: (path) => {
+      try {
+        return shell.readShortcutLink(path)
+      } catch {
+        return null
+      }
+    }
+  }
+  let removed = 0
+  for (const path of findAppShortcuts(realDeps.places(), process.execPath, scan)) {
+    try {
+      rmSync(path)
+      removed++
+    } catch {
+      // Left in place; the uninstaller reports a count, not each file.
+    }
+  }
+  return removed
+}
+
 /** The plugin id in `--plugin-app=<id>`, or null when there is none (or it isn't a plugin id). */
 export function pluginAppArg(argv: readonly string[]): string | null {
   for (const arg of argv) {
@@ -53,10 +167,10 @@ export function pluginActionArg(argv: readonly string[]): string | null {
   return action && isTaskAction(action) ? action : null
 }
 
-/** An action that can be a jump-list task: short, one line, no quotes or trailing backslash (it must survive a command line). */
+/** An action that can be a jump-list task: short, one line, no quotes (it must survive a command line; see quote()). */
 export function isTaskAction(action: string): boolean {
   // eslint-disable-next-line no-control-regex
-  return action.length > 0 && action.length <= 100 && !/[\u0000-\u001f\u007f"]/.test(action) && !action.endsWith('\\') && action.trim() === action
+  return action.length > 0 && action.length <= 100 && !/[\u0000-\u001f\u007f"]/.test(action) && action.trim() === action
 }
 
 /** A task on an app's jump list (Electron's JumpListItem of type "task"). */
@@ -256,6 +370,8 @@ export interface AppSpec {
   declared: boolean
   /** The windows its code can open (see windowsOf). */
   windows: PluginWindows
+  /** Its actions now (an opener is only one of these). */
+  actions?: readonly string[]
 }
 
 /** Which kinds of window a plugin's code can open. */
@@ -339,7 +455,7 @@ export function windowsOf(folder: string, declaredPanels: Record<string, string>
 }
 
 export function appSpec(
-  plugin: { id: string; name: string; folder: string; app?: PluginAppManifest; windows?: PluginWindows },
+  plugin: { id: string; name: string; folder: string; app?: PluginAppManifest; windows?: PluginWindows; actions?: readonly string[] },
   exists: (p: string) => boolean = existsSync
 ): AppSpec {
   const declared = plugin.app
@@ -358,7 +474,8 @@ export function appSpec(
     permissions: declared?.permissions ?? [],
     shortcut: declared?.shortcut,
     declared: !!declared,
-    windows: plugin.windows ?? NO_WINDOWS
+    windows: plugin.windows ?? NO_WINDOWS,
+    ...(plugin.actions ? { actions: plugin.actions } : {})
   }
 }
 
@@ -382,6 +499,8 @@ export interface InstalledApp {
   iconHash: string
   /** The command its shortcuts run, so they are rewritten when Llama Run moves (another install folder). */
   launch?: string
+  /** The AppUserModelID its shortcuts carry, so they are rewritten when it changes. */
+  aumid?: string
   granted: PluginAppPermission[]
   /** The keyboard shortcut it declares (used with the "shortcut" permission). */
   shortcut?: string
@@ -418,24 +537,39 @@ export interface AppDeps {
   monogram?(name: string, id: string): Buffer | null
   /** Llama Run's own .ico, for plugins with neither an icon nor a letter to draw. */
   defaultIcon(): string
+  /** A small PNG (as a data: URL) of an .ico, for the tray and the Plugins page; null when it can't be read. */
+  thumbnail?(icoFile: string): string | null
   now(): number
 }
 
-function iconUrl(cache: Map<string, string>, record: InstalledApp, read: (path: string) => Buffer | null): { icon?: string } {
+/** The app's icon for the screen: a small thumbnail made once per icon (the .ico itself holds every size up to 256px). */
+function iconUrl(
+  cache: Map<string, { key: string; url: string }>,
+  id: string,
+  record: InstalledApp,
+  deps: Pick<AppDeps, 'files' | 'thumbnail'>
+): { icon?: string } {
   const key = `${record.icon}|${record.iconHash}`
-  let url = cache.get(key)
-  if (url === undefined) {
-    const bytes = record.iconHash === 'default' ? null : read(record.icon)
-    url = bytes ? `data:image/x-icon;base64,${bytes.toString('base64')}` : ''
-    cache.set(key, url)
+  let hit = cache.get(id)
+  if (hit?.key !== key) {
+    let url = ''
+    if (record.iconHash !== 'default') {
+      if (deps.thumbnail) url = deps.thumbnail(record.icon) ?? ''
+      else {
+        const bytes = deps.files.read(record.icon)
+        url = bytes ? `data:image/x-icon;base64,${bytes.toString('base64')}` : ''
+      }
+    }
+    hit = { key, url }
+    cache.set(id, hit)
   }
-  return url ? { icon: url } : {}
+  return hit.url ? { icon: hit.url } : {}
 }
 
 export class PluginApps extends EventEmitter<{ changed: [string] }> {
   private apps: Record<string, InstalledApp> | null = null
-  /** Installed apps' .ico files as data: URLs, by file and hash (read once). */
-  private readonly iconUrls = new Map<string, string>()
+  /** Installed apps' icon thumbnails, by app (remade when its icon changes). */
+  private readonly iconUrls = new Map<string, { key: string; url: string }>()
 
   constructor(private readonly deps: AppDeps) {
     super()
@@ -500,7 +634,9 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
     if (!record) return false
     const granted = record.granted.filter((p) => spec.permissions.includes(p))
     const iconHash = this.iconFor(spec).hash
-    const rewrite = record.name !== spec.name || record.iconHash !== iconHash || record.launch !== this.launchFor(spec.id)
+    // Its AppUserModelID too (a profile's ids changed): shortcuts carry it. Records from before kept the plain one.
+    const aumidChanged = (record.aumid ?? aumidFor(spec.id, undefined)) !== aumidFor(spec.id)
+    const rewrite = record.name !== spec.name || record.iconHash !== iconHash || record.launch !== this.launchFor(spec.id) || aumidChanged
     const changed = rewrite || granted.length !== record.granted.length || record.shortcut !== spec.shortcut
     if (!changed) return false
     const next: InstalledApp = { ...record, name: spec.name, granted }
@@ -559,11 +695,23 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
     this.save(id)
   }
 
-  /** The action that opens its window: the user's choice, else the one that opened it before, else the one it declares. */
-  openerOf(id: string, declared?: string): string | null {
+  /**
+   * The action that opens its window: the user's choice, else the one that opened it before, else the one it
+   * declares; null for its own window. With `actions` (the plugin's actions now), one an update renamed or
+   * removed is skipped, so the next one that still exists is used.
+   */
+  openerOf(id: string, declared?: string, actions?: readonly string[]): string | null {
+    const exists = (a: string | undefined): a is string => !!a && (!actions || actions.includes(a))
     const record = this.get(id)
-    if (record && record.opener !== undefined) return record.opener
-    return record?.panel?.action ?? declared ?? null
+    if (record?.opener === null) return null
+    if (exists(record?.opener ?? undefined)) return record!.opener!
+    if (exists(record?.panel?.action)) return record!.panel!.action!
+    return exists(declared) ? declared : null
+  }
+
+  /** Whether the user chose what opens it on its plugin page (an action or its own window). */
+  hasChosenOpener(id: string): boolean {
+    return this.get(id)?.opener !== undefined
   }
 
   /** Remembers which window is the app's, so it opens as the app however it is opened. */
@@ -593,12 +741,12 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
     return {
       name: spec.name,
       declared: spec.declared,
-      opensWith: (record ? this.openerOf(spec.id, spec.action) : spec.action) ?? undefined,
+      opensWith: (record ? this.openerOf(spec.id, spec.action, spec.actions) : spec.action) ?? undefined,
       installed: !!record,
       permissions: spec.permissions.map((id) => ({ id, ...APP_PERMISSIONS[id] })),
       granted: record?.granted ?? [],
       ...(spec.shortcut ? { shortcut: spec.shortcut } : {}),
-      ...(record ? iconUrl(this.iconUrls, record, this.deps.files.read) : {})
+      ...(record ? iconUrl(this.iconUrls, spec.id, record, this.deps) : {})
     }
   }
 
@@ -621,8 +769,9 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
   /** Does the shortcut at `path` still open this app? (So a file someone else put there is never touched.) */
   private opens(path: string, id: string): boolean {
     try {
-      const link = this.deps.shell.readShortcutLink(path)
-      return (link.args ?? '').split(/\s+/).some((a) => a.replace(/^"|"$/g, '') === `${APP_ARG}=${id}`)
+      // This app in this profile: another profile's shortcut for the same plugin is that profile's.
+      const args = parseCommandLine(this.deps.shell.readShortcutLink(path).args ?? '')
+      return pluginAppArg(args) === id && profileArg(args) === profileArg(this.argsFor(id))
     } catch {
       return false
     }
@@ -671,6 +820,7 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
     for (const old of previous?.shortcuts ?? []) if (!written.includes(old) && !this.deps.places().includes(dirname(old))) this.deleteShortcut(old, spec.id)
     record.shortcuts = written
     record.launch = this.launchFor(spec.id)
+    record.aumid = aumidFor(spec.id)
   }
 }
 
@@ -727,6 +877,14 @@ const realDeps: AppDeps = {
     }
   },
   defaultIcon: () => iconPath('icon.ico'),
+  thumbnail: (icoFile) => {
+    try {
+      const image = nativeImage.createFromPath(icoFile)
+      return image.isEmpty() ? null : image.resize({ width: 64, height: 64, quality: 'best' }).toDataURL()
+    } catch {
+      return null
+    }
+  },
   now: () => Date.now()
 }
 
@@ -808,8 +966,8 @@ export class AppExtras {
       const key = JSON.stringify(tasks)
       if (this.jumpLists.get(a.id) === key) continue
       // Only a list Windows took is remembered, so a failed one is written again next time.
+      // A failed update keeps what last worked, so the next refresh tries again.
       if (setJumpList(aumidFor(a.id), tasks.length ? tasks : null)) this.jumpLists.set(a.id, key)
-      else this.jumpLists.delete(a.id)
     }
   }
 
