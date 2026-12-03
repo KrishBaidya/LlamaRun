@@ -6,8 +6,8 @@ LlamaRun plugins are Python packages that hook into chats, talk to your models i
 - Examples:
   - [`examples/plugins/prompt_logger`](../examples/plugins/prompt_logger) uses the chat hooks and a settings page.
   - [`examples/plugins/ui_showcase`](../examples/plugins/ui_showcase) uses every kind of UI and exposes a service to other plugins.
-  - Edith, the voice assistant in the LlamaRunPythonSamples repository, uses `chats`, MCP tools, a HUD, a settings page and a global shortcut.
-  - Plugin Creator, also in LlamaRunPythonSamples, gives models tools to find and add MCP servers, and to write and install plugins.
+  - Edith, the voice assistant in `plugins/edith`, uses `chats`, MCP tools, a HUD, a settings page and a global shortcut.
+  - Plugin Creator, in `plugins/plugin_creator`, gives models tools to find and add MCP servers, and to write and install plugins.
 
 ## Quick start
 
