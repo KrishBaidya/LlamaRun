@@ -16,6 +16,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { api, useIpcEvent } from '@/hooks/use-llamarun'
@@ -89,10 +90,21 @@ function SettingsForm({ plugin }: { plugin: PluginInfo }) {
 }
 
 /** Its app (SDK 1.9): install it in the Start menu and on the desktop, open it, remove it, and what it may do. */
+const ON_START = '__start__'
+
+/** The action most likely to open a plugin's window, for one that doesn't say which (none: starting it opens it). */
+function likelyOpener(actions: string[]): string | null {
+  return actions.find((a) => /\b(open|show|launch|window|start)\b/i.test(a)) ?? null
+}
+
 function AppSection({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (list: PluginInfo[]) => void }) {
   const [busy, setBusy] = useState(false)
   const app = plugin.app
+  const [pick, setPick] = useState<string | null>(() => app?.opensWith ?? likelyOpener(plugin.actions))
   if (!app) return null
+  // A plugin that doesn't declare its app may open its window as it starts or from one of its actions.
+  const choosable = !app.declared && plugin.actions.length > 0
+  const opensWith = app.installed ? (app.opensWith ?? null) : pick
   const run = async (fn: () => Promise<PluginInfo[] | void>, success?: string): Promise<void> => {
     setBusy(true)
     try {
@@ -131,11 +143,40 @@ function AppSection({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (lis
               </Button>
             </>
           ) : (
-            <Button size="sm" disabled={busy || !plugin.module} onClick={() => void run(() => api.plugins.installApp(plugin.id))}>
+            <Button size="sm" disabled={busy || !plugin.module} onClick={() => void run(() => api.plugins.installApp(plugin.id, choosable ? opensWith : null))}>
               Install as app
             </Button>
           )}
         </div>
+        {choosable && (
+          <div className="flex items-center justify-between gap-4 px-5 py-3">
+            <div className="min-w-0">
+              <div className="text-sm font-medium">Opens with</div>
+              <p className="text-xs text-muted-foreground">Which of its actions opens its window, if its window doesn't open by itself.</p>
+            </div>
+            <Select
+              value={opensWith ?? ON_START}
+              disabled={busy}
+              onValueChange={(v) => {
+                const action = v === ON_START ? null : v
+                if (app.installed) void run(() => api.plugins.setAppAction(plugin.id, action))
+                else setPick(action)
+              }}
+            >
+              <SelectTrigger className="w-56 shrink-0">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ON_START}>Its own window</SelectItem>
+                {plugin.actions.map((a) => (
+                  <SelectItem key={a} value={a}>
+                    {a}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
         {app.installed &&
           app.permissions.map((p) => (
             <div key={p.id} className="flex items-start justify-between gap-4 px-5 py-3">

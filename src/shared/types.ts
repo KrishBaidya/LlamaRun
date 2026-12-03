@@ -915,6 +915,8 @@ export interface PluginAppInfo {
   name: string
   /** Declared with "app" in plugin.json (otherwise any of its windows can still be installed). */
   declared: boolean
+  /** The action that opens its window, when one does (otherwise the window it opens as it starts, or its app panel). */
+  opensWith?: string
   installed: boolean
   /** App permissions it declares, with what they mean. */
   permissions: { id: PluginAppPermission; label: string; description: string }[]

@@ -53,7 +53,7 @@ import {
   setPanelState,
   setPanelTitle
 } from './ui/panels'
-import { APP_PERMISSIONS as APP_PERMISSION_LABELS, AppExtras, appSpec, pluginApps, realExtrasDeps, type AppPanelHint, type AppSpec } from './apps'
+import { APP_PERMISSIONS as APP_PERMISSION_LABELS, AppExtras, appSpec, pluginApps, realExtrasDeps, windowsOf, type AppPanelHint, type AppSpec, type PluginWindows } from './apps'
 import { openSettings } from '../windows/settings'
 import { pluginSettings } from './ui/settingsForms'
 import { attachmentFiles, renderedHtml, SurfaceRegistry } from './surfaces'
@@ -136,6 +136,8 @@ interface PluginRecord {
   commands?: Map<string, [string, string]>
   /** Theme CSS it applies to the app's windows. */
   css?: string
+  /** Which windows its code can open, for the version it was read at (see windowsOf). */
+  windows?: { version: string; found: PluginWindows }
   /** The action running now (a window it opens can then be opened again by its app). */
   action?: string
 }
@@ -218,6 +220,12 @@ class PluginHost extends EventEmitter<{
     return this.runtime
   }
 
+  /** Drops a plugin's record and its place in the order together, so a refresh in between never finds half of it. */
+  private forget(id: string): void {
+    this.records.delete(id)
+    this.order = this.order.filter((x) => x !== id)
+  }
+
   get list(): PluginInfo[] {
     return this.order.map((id) => this.info(this.records.get(id)!))
   }
@@ -264,7 +272,7 @@ class PluginHost extends EventEmitter<{
       if (!folders.has(id)) {
         void this.stopPlugin(record)
         record.watcher?.close()
-        this.records.delete(id)
+        this.forget(id)
       }
     }
     for (const [id, { folder, linked }] of folders) {
@@ -285,6 +293,7 @@ class PluginHost extends EventEmitter<{
       record.linked = linked
       record.problem = undefined
       try {
+        record.windows = undefined
         record.manifest = readManifest(folder)
       } catch (err) {
         record.manifest = null
@@ -752,7 +761,7 @@ class PluginHost extends EventEmitter<{
     delete enabled[id]
     delete grants[id]
     settings.set({ pluginsEnabled: enabled, pluginGrants: grants })
-    this.records.delete(id)
+    this.forget(id)
     return this.reload()
   }
 
@@ -771,7 +780,14 @@ class PluginHost extends EventEmitter<{
 
   private appSpecOf(record: PluginRecord): AppSpec | null {
     if (!record.manifest) return null
-    return appSpec({ id: record.id, name: record.manifest.name, folder: record.folder, app: record.manifest.app })
+    return appSpec({ id: record.id, name: record.manifest.name, folder: record.folder, app: record.manifest.app, windows: this.windowsOfRecord(record) })
+  }
+
+  /** Which windows the plugin's code can open, read once per version. */
+  private windowsOfRecord(record: PluginRecord): PluginWindows {
+    const version = record.manifest?.version ?? ''
+    if (record.windows?.version !== version) record.windows = { version, found: windowsOf(record.folder, record.manifest?.panels) }
+    return record.windows.found
   }
 
   /** Sets up the keyboard shortcuts and tray icons of installed apps (with those app permissions). */
@@ -807,14 +823,20 @@ class PluginHost extends EventEmitter<{
       openSettings(`/plugins/${id}`)
       return
     }
-    if (!record.process?.running) await this.startPlugin(record)
+    // Started for this: the first window it opens as it starts is the app's (and nothing more is asked of it).
+    const fresh = !record.process?.running
+    if (fresh) this.appOpening.add(id)
+    if (fresh) await this.startPlugin(record)
     if (!record.process?.running) {
+      this.appOpening.delete(id)
       const why = record.state === 'needs-consent' ? 'It needs your approval first.' : record.state === 'disabled' ? 'Its plugin is turned off.' : record.error ?? record.problem ?? 'Its plugin didn’t start.'
       hudHost.toast('Llama Run', { message: `${name} couldn’t open`, description: why, kind: 'error' })
       openSettings(`/plugins/${id}`)
       return
     }
     const spec = this.appSpecOf(record)!
+    // Opened already as it started (its first Llama Run window became the app's)?
+    if (fresh && !this.appOpening.has(id)) return
     this.appOpening.add(id)
     try {
       await record.process.request('app.open', { hint: installed.panel ?? {}, action: spec.action ?? null }, CLICK_TIMEOUT_MS)
@@ -854,7 +876,8 @@ class PluginHost extends EventEmitter<{
       granted = spec.permissions.filter((p) => answer[p] !== false)
     }
     pluginApps.install(spec, granted ?? pluginApps.get(id)?.granted ?? [])
-    if (options.hint) pluginApps.setPanel(id, options.hint)
+    const hint = options.hint?.action && !(options.hint.action in (record.manifest?.actions ?? {})) ? { ...options.hint, action: undefined } : options.hint
+    if (hint) pluginApps.setPanel(id, hint)
     this.log('info', `installed as an app (${pluginApps.get(id)!.shortcuts.length} shortcuts)`, spec.name)
     this.extras?.sync()
     refreshAppWindows(id)
@@ -870,6 +893,17 @@ class PluginHost extends EventEmitter<{
       refreshAppWindows(id)
       this.emitChanged()
     }
+    return this.list
+  }
+
+  /** Which action opens an installed app's window (null: the window it opens as it starts, or its app panel), from the plugin page. */
+  async setAppAction(id: string, action: string | null): Promise<PluginInfo[]> {
+    const record = this.records.get(id)
+    if (!record?.manifest) throw new Error(`Unknown plugin: ${id}`)
+    if (action !== null && !(action in (record.manifest.actions ?? {}))) throw new Error(`${record.manifest.name} has no action "${action}"`)
+    if (!pluginApps.get(id)) throw new Error(`${record.manifest.name} isn't installed as an app`)
+    pluginApps.setPanel(id, { action: action ?? undefined })
+    this.emitChanged()
     return this.list
   }
 

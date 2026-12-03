@@ -1,6 +1,7 @@
 // Plugin windows installed as apps (SDK 1.9): shortcuts, launch arguments, app permissions and removal.
 // The shell and the filesystem are fakes: nothing here touches the real Start menu or desktop.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ShortcutDetails } from 'electron'
@@ -23,7 +24,7 @@ const { hudHost } = await import('../src/main/plugins/ui/hud')
 const toasts: string[] = []
 vi.spyOn(hudHost, 'toast').mockImplementation((_name, params) => void toasts.push(String(params.message)))
 const { validateManifest } = await import('../src/main/plugins/manifest')
-const { AppExtras, PluginApps, aumidFor, appSpec, commandLine, driftOf, encodeIco, fileNameFor, fitBounds, pluginAppArg, profileArg, sourceAppArg, withoutDrift } = apps
+const { AppExtras, NO_WINDOWS, PluginApps, aumidFor, appSpec, commandLine, windowsOf, driftOf, encodeIco, fileNameFor, fitBounds, pluginAppArg, profileArg, sourceAppArg, withoutDrift } = apps
 
 const START = join('F:', 'Users', 'u', 'Start Menu', 'Programs')
 const DESKTOP = join('F:', 'Users', 'u', 'Desktop')
@@ -71,6 +72,7 @@ const spec = (over: Partial<import('../src/main/plugins/apps').AppSpec> = {}) =>
   iconFile: 'F:\\plugins\\notes\\icon.png',
   permissions: [] as import('@shared/types').PluginAppPermission[],
   declared: true,
+  windows: { panel: true },
   ...over
 })
 
@@ -303,8 +305,34 @@ describe('app permissions', () => {
     const s = spec({ permissions: ['notifications', 'shortcut'], shortcut: 'Ctrl+Alt+N' })
     expect(store.info(s)).toMatchObject({ name: 'Notes', declared: true, installed: false, granted: [], shortcut: 'Ctrl+Alt+N' })
     expect(store.info(s)!.permissions.map((p) => p.id)).toEqual(['notifications', 'shortcut'])
-    // A plugin that declares no app and isn't installed as one shows nothing.
-    expect(store.info(spec({ declared: false, permissions: [] }))).toBeUndefined()
+    // A plugin that declares no app, isn't installed as one and can't open a window shows nothing.
+    expect(store.info(spec({ declared: false, permissions: [], windows: NO_WINDOWS }))).toBeUndefined()
+  })
+
+  it('offers an app for every plugin that can open a Llama Run window, declared or not', () => {
+    const store = fakes().make()
+    expect(store.info(spec({ declared: false, windows: { panel: true } }))).toMatchObject({ declared: false, installed: false })
+    expect(store.info(spec({ action: 'Open' }))!.opensWith).toBe('Open')
+  })
+})
+
+describe('which plugins can open a window', () => {
+  const folderWith = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'lr-windows-'))
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true })
+      writeFileSync(join(dir, rel), text)
+    }
+    return dir
+  }
+
+  it("finds Llama Run windows in its code; overlays and windows of its own (tkinter, Qt) don't count", () => {
+    expect(windowsOf(folderWith({ 'p/__init__.py': 'from llamarun import ui\npanel = ui.panel("Notes", tsx="notes.tsx")\n' }))).toEqual({ panel: true })
+    expect(windowsOf(folderWith({ 'p/__init__.py': 'from llamarun import ui\nui.hud("hi")\nui.toast("x")\n' }))).toEqual(NO_WINDOWS)
+    expect(windowsOf(folderWith({ 'p/__init__.py': 'import tkinter as tk\n' }))).toEqual(NO_WINDOWS)
+    // Panels it declares count; its installed packages and tests don't.
+    expect(windowsOf(folderWith({ 'p/__init__.py': '' }), { main: 'main.tsx' })).toEqual({ panel: true })
+    expect(windowsOf(folderWith({ '.deps/x/x.py': 'ui.panel("x")\n', 'tests/t.py': 'ui.panel("t")\n', 'p/__init__.py': 'x = 1\n' }))).toEqual(NO_WINDOWS)
   })
 })
 
@@ -470,10 +498,17 @@ describe('through the plugin host', () => {
   })
   process.env.LLAMARUN_SHORTCUTS_DIR = userDataPath('shortcuts')
 
-  const plugin = (id: string, app?: Record<string, unknown>) => {
+  const plugin = (id: string, app?: Record<string, unknown>, extra: { actions?: Record<string, string>; code?: string } = {}) => {
     const folder = join(pluginsDir(), id)
     mkdirSync(folder, { recursive: true })
-    writeFileSync(join(folder, 'plugin.json'), JSON.stringify({ name: id, description: 'd', version: '1.0.0', author: 'a', sdk_version: '1.9', entry: { module: id, class: 'P' }, permissions: [], ...(app ? { app } : {}) }))
+    writeFileSync(
+      join(folder, 'plugin.json'),
+      JSON.stringify({ name: id, description: 'd', version: '1.0.0', author: 'a', sdk_version: '1.9', entry: { module: id, class: 'P' }, permissions: [], ...(app ? { app } : {}), ...(extra.actions ? { actions: extra.actions } : {}) })
+    )
+    if (extra.code !== undefined) {
+      mkdirSync(join(folder, id), { recursive: true })
+      writeFileSync(join(folder, id, '__init__.py'), extra.code)
+    }
     settings.set({ pluginGrants: { ...settings.get('pluginGrants'), [id]: [] } })
   }
 
@@ -515,6 +550,26 @@ describe('through the plugin host', () => {
     await pluginHost.openApp('gone_app')
     expect(pluginApps.get('gone_app')).toBeNull()
     expect(toasts).toContain("Gone isn't installed any more")
+  })
+
+  it('offers an app for a plugin with a Llama Run window that declares none, and opens it with the action the user picks', async () => {
+    plugin('tk_clock', undefined, { actions: { 'Show clock': 'show', Reset: 'reset' }, code: 'from llamarun import ui\nclock = ui.panel("Clock", tsx="clock.tsx")\n' })
+    plugin('quiet_tool', undefined, { code: 'import tkinter\n' })
+    await pluginHost.reload()
+    expect(pluginHost.list.find((p) => p.id === 'tk_clock')?.app).toMatchObject({ declared: false, installed: false })
+    expect(pluginHost.list.find((p) => p.id === 'quiet_tool')?.app).toBeUndefined()
+
+    // An action it doesn't have is dropped.
+    await pluginHost.installApp('tk_clock', { hint: { action: 'Nope' } })
+    expect(pluginApps.get('tk_clock')!.panel?.action).toBeUndefined()
+    await pluginHost.setAppAction('tk_clock', 'Show clock')
+    expect(pluginHost.list.find((p) => p.id === 'tk_clock')?.app?.opensWith).toBe('Show clock')
+    await expect(pluginHost.setAppAction('tk_clock', 'Nope')).rejects.toThrow(/no action "Nope"/)
+    await pluginHost.setAppAction('tk_clock', null)
+    expect(pluginHost.list.find((p) => p.id === 'tk_clock')?.app?.opensWith).toBeUndefined()
+    await expect(pluginHost.setAppAction('quiet_tool', null)).rejects.toThrow(/isn't installed as an app/)
+    await pluginHost.remove('tk_clock')
+    await pluginHost.remove('quiet_tool')
   })
 
   it('asks about extra app permissions once, at install, and installs nothing when cancelled', async () => {

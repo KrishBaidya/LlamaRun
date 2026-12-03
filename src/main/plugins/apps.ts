@@ -6,7 +6,7 @@
 // themselves because it is the same plugin.
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, relative, resolve } from 'node:path'
 import { app, globalShortcut, Menu, nativeImage, shell, Tray, type ShortcutDetails } from 'electron'
 import type { PluginAppInfo, PluginAppPermission } from '@shared/types'
@@ -202,9 +202,74 @@ export interface AppSpec {
   permissions: PluginAppPermission[]
   shortcut?: string
   declared: boolean
+  /** The windows its code can open (see windowsOf). */
+  windows: PluginWindows
 }
 
-export function appSpec(plugin: { id: string; name: string; folder: string; app?: PluginAppManifest }, exists: (p: string) => boolean = existsSync): AppSpec {
+/** Which kinds of window a plugin's code can open. */
+export interface PluginWindows {
+  /** Llama Run windows (ui.panel, or panels declared in plugin.json): these can be installed as apps. */
+  panel: boolean
+}
+
+export const NO_WINDOWS: PluginWindows = { panel: false }
+
+const PANEL_CALL = /\bui\s*\.\s*panel\s*\(/
+const SCAN_SKIP = new Set(['.deps', '__pycache__', '.git', '.venv', 'node_modules', 'tests', '.pytest_cache'])
+const SCAN_EXTENSIONS = new Set(['.py', '.pyw'])
+const SCAN_MAX_FILES = 200
+const SCAN_MAX_BYTES = 2_000_000
+
+/**
+ * Whether a plugin can open a Llama Run window, read from its code. Windows of its own (tkinter, Qt, wx, a program
+ * it starts), HUD overlays and toasts don't count: those can't be installed as apps. Read once per version (the host
+ * caches it); nothing runs.
+ */
+export function windowsOf(folder: string, declaredPanels: Record<string, string> = {}): PluginWindows {
+  const found: PluginWindows = { panel: Object.keys(declaredPanels).length > 0 }
+  let files = 0
+  let bytes = 0
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 6 || found.panel) return
+    let names: string[]
+    try {
+      names = readdirSync(dir)
+    } catch {
+      return
+    }
+    for (const name of names) {
+      if (SCAN_SKIP.has(name) || files >= SCAN_MAX_FILES || bytes >= SCAN_MAX_BYTES) continue
+      const full = join(dir, name)
+      let st: ReturnType<typeof statSync>
+      try {
+        st = statSync(full)
+      } catch {
+        continue
+      }
+      if (st.isDirectory()) {
+        walk(full, depth + 1)
+      } else if (SCAN_EXTENSIONS.has(extname(name).toLowerCase())) {
+        files++
+        bytes += st.size
+        let text: string
+        try {
+          text = readFileSync(full, 'utf8')
+        } catch {
+          continue
+        }
+        if (!found.panel && PANEL_CALL.test(text)) found.panel = true
+      }
+      if (found.panel) return
+    }
+  }
+  walk(folder, 0)
+  return found
+}
+
+export function appSpec(
+  plugin: { id: string; name: string; folder: string; app?: PluginAppManifest; windows?: PluginWindows },
+  exists: (p: string) => boolean = existsSync
+): AppSpec {
   const declared = plugin.app
   const inside = (p: string): string | undefined => {
     const full = resolve(plugin.folder, p)
@@ -220,7 +285,8 @@ export function appSpec(plugin: { id: string; name: string; folder: string; app?
     action: declared?.action,
     permissions: declared?.permissions ?? [],
     shortcut: declared?.shortcut,
-    declared: !!declared
+    declared: !!declared,
+    windows: plugin.windows ?? NO_WINDOWS
   }
 }
 
@@ -418,10 +484,12 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
   /** What the plugin page shows about a plugin's app. */
   info(spec: AppSpec): PluginAppInfo | undefined {
     const record = this.get(spec.id)
-    if (!spec.declared && !record) return undefined
+    // Offered for every plugin that can open a Llama Run window, declared as an app or not.
+    if (!spec.declared && !record && !spec.windows.panel) return undefined
     return {
       name: spec.name,
       declared: spec.declared,
+      opensWith: record?.panel?.action ?? spec.action,
       installed: !!record,
       permissions: spec.permissions.map((id) => ({ id, ...APP_PERMISSIONS[id] })),
       granted: record?.granted ?? [],
