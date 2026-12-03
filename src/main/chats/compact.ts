@@ -57,6 +57,32 @@ export function transcriptOf(messages: ChatMessage[], previousSummary: string | 
 }
 
 /**
+ * The next part to summarise, from `from` on: as many messages as fit in a request of `maxChars` with
+ * everything else that request carries (the summary so far, the instructions, the wrapper), and at
+ * least one. Returns the part and the request for it; a single message too long for a request alone
+ * is cut, keeping its end, so no request is over `maxChars`.
+ */
+export function nextCompactionRequest(
+  messages: ChatMessage[],
+  from: number,
+  summary: string | undefined,
+  instructions: string | undefined,
+  maxChars: number
+): { end: number; request: string } {
+  const fixed = compactionRequest(transcriptOf([], summary, Number.MAX_SAFE_INTEGER), instructions).length
+  const room = Math.max(1000, maxChars - fixed)
+  let end = from
+  let size = 0
+  while (end < messages.length) {
+    const length = transcriptOf([messages[end]], undefined, Number.MAX_SAFE_INTEGER).length + 2
+    if (end > from && size + length > room) break
+    size += length
+    end++
+  }
+  return { end, request: compactionRequest(transcriptOf(messages.slice(from, end), summary, room), instructions) }
+}
+
+/**
  * The messages to summarise in parts that each fit `maxChars`, oldest first, so a long stretch is
  * summarised part by part (each with the summary so far) instead of losing its start. Only a single
  * message longer than a whole part is cut, keeping its end.

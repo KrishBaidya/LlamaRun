@@ -95,6 +95,8 @@ describe('deferred MCP tools', () => {
     expect(searchTools(tools, 'select:notion-search,canva-generate-design').map((t) => t.name)).toEqual(['notion-search', 'canva-generate-design'])
     expect(searchTools(tools, 'select:notion-search,notion-search,NOTION-SEARCH').map((t) => t.name)).toEqual(['notion-search'])
     expect(searchTools(tools, 'zzz')).toEqual([])
+    // An explicit max_results holds for exact names too.
+    expect(searchTools(tools, 'select:notion-search,canva-generate-design,canva-export-design', 1).map((t) => t.name)).toEqual(['notion-search'])
     expect(oneLine('Search pages.\n  More detail here.')).toBe('Search pages')
   })
 })
@@ -143,6 +145,26 @@ describe('the frozen prompt', () => {
     spy.mockReturnValue('')
     const after = promptFor(undefined, false, false, false, 'cleared-chat')
     expect(after.system).not.toContain('Now playing')
+    expect(after.note ?? '').not.toContain('Now playing')
+    spy.mockRestore()
+  })
+
+  it('drops what one plugin cleared while another still adds text, and keeps additions out of the cached prompt', () => {
+    const lines = (...l: string[]): string => l.join(String.fromCharCode(10))
+    const music = lines('## From the Music plugin', 'Now playing: a song')
+    const tasks = lines('## From the Tasks plugin', 'Open tasks: 3')
+    const spy = vi.spyOn(pluginHost, 'contextText').mockReturnValue(lines(music, '', tasks))
+    expect(promptFor(undefined, false, false, false, 'two-plugins').system).toContain('Now playing')
+    // Tasks adds a line: it goes in the note, the cached prompt stays as it was.
+    spy.mockReturnValue(lines(music, '', tasks, 'Due today: 1'))
+    const added = promptFor(undefined, false, false, false, 'two-plugins')
+    expect(added.system).not.toContain('Due today')
+    expect(added.note).toContain('Due today')
+    // Music clears its note while Tasks still adds text: the old song is gone from both.
+    spy.mockReturnValue(tasks)
+    const after = promptFor(undefined, false, false, false, 'two-plugins')
+    expect(after.system).not.toContain('Now playing')
+    expect(after.system).toContain('Open tasks')
     expect(after.note ?? '').not.toContain('Now playing')
     spy.mockRestore()
   })

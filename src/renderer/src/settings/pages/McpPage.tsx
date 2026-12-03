@@ -141,7 +141,8 @@ function InstalledServers({ onAdd }: { onAdd: () => void }) {
                   <LogIn /> Sign in
                 </Button>
               )}
-              {status?.state === 'connected' && s.mcpType !== 'STDIO' && (
+              {/* Also when it failed or is off: an error may be the saved sign-in being refused, which signing out fixes. */}
+              {s.mcpType !== 'STDIO' && (status?.state === 'connected' || status?.state === 'error' || status?.state === 'disabled' || s.disabled) && (
                 <Button
                   variant="ghost"
                   size="icon"

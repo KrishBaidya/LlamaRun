@@ -243,10 +243,18 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     await this.connect(config, this.generation, true)
   }
 
-  /** Forgets a server's sign-in and reconnects it (it then asks to sign in again). */
+  /** Forgets a server's sign-in and reconnects that server alone (it then asks to sign in again); the others stay connected. */
   async signOut(name: string): Promise<void> {
     forgetSignIn(name)
-    await this.start()
+    const config = loadMcpConfig().find((s) => s.name === name)
+    const conn = this.connections.get(name)
+    if (!config || !conn || config.disabled) return
+    await conn.client?.close().catch(() => undefined)
+    conn.client = undefined
+    conn.tools = []
+    conn.status = { name, state: 'connecting', toolCount: 0 }
+    this.emitChanged()
+    await this.connect(config, this.generation, false)
   }
 
   /** Which server, and which of its tools, a model-facing name stands for right now. */

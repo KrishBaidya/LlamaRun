@@ -350,10 +350,27 @@ describe('images in one request', () => {
       { role: 'assistant', content: 'ok' },
       { role: 'user', content: 'and now?' }
     ]
-    fitRequestImages(turns)
-    expect(turns.flatMap((t) => ('images' in t && t.images) || []).length).toBe(6)
-    expect(turns[2]).toMatchObject({ images: six })
-    expect(turns[0]).not.toHaveProperty('images')
-    expect(turns[0].content).toMatch(/no longer attached/)
+    const sent = fitRequestImages(turns)
+    expect(sent.flatMap((t) => ('images' in t && t.images) || []).length).toBe(6)
+    expect(sent[2]).toMatchObject({ images: six })
+    expect(sent[0]).not.toHaveProperty('images')
+    expect(sent[0].content).toMatch(/no longer attached/)
+    // The turns themselves keep their images for later rounds.
+    expect(turns[0]).toMatchObject({ images: six })
+  })
+
+  // A screenshot after six attachments dropped all six: now only the oldest one goes, for this request.
+  it('trim image by image, so one screenshot costs one attachment', async () => {
+    const { fitRequestImages } = await import('../src/main/llm/conversation')
+    const attached = Array.from({ length: 6 }, (_, n) => ({ data: `a${n}`, mediaType: 'image/png' }))
+    const turns: Turn[] = [
+      { role: 'user', content: 'compare these', images: attached },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'screenshot', args: {} }] },
+      { role: 'tool', toolCallId: 'c1', toolName: 'screenshot', content: 'ok', images: [{ data: 'shot', mediaType: 'image/png' }] }
+    ]
+    const sent = fitRequestImages(turns)
+    expect((sent[0] as { images: { data: string }[] }).images.map((i) => i.data)).toEqual(['a1', 'a2', 'a3', 'a4', 'a5'])
+    expect((sent[2] as { images: { data: string }[] }).images.map((i) => i.data)).toEqual(['shot'])
+    expect(turns[0]).toMatchObject({ images: attached })
   })
 })

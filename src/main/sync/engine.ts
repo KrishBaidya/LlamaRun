@@ -77,7 +77,7 @@ export interface SyncStorage {
 }
 
 interface PullPage {
-  records: { id: string; updatedAt: number; deleted: boolean; data?: string }[]
+  records: { id: string; updatedAt: number; deleted: boolean; data?: string; tooLarge?: boolean }[]
   cursor: number
   more: boolean
 }
@@ -312,7 +312,7 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
     }
     for (const batch of batches(pushes)) {
       this.check()
-      const res = await requestJson<{ cursor: number; results: { id: string; status: 'applied' | 'stale' }[] }>(`/api/v1/sync/${kind}`, {
+      const res = await requestJson<{ cursor: number; results: { id: string; status: 'applied' | 'stale' | 'too_large'; updatedAt?: number }[] }>(`/api/v1/sync/${kind}`, {
         method: 'POST',
         body: { records: batch.map((p) => p.record) },
         auth: 'required',
@@ -323,13 +323,20 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
       res.results.forEach((result, i) => {
         const push = batch[i]
         if (!push || push.record.id !== result.id) return
+        if (result.status === 'too_large') {
+          // Over what the server keeps for one record: skipped, like one found too large here.
+          this.skipped.add(`${kind}:${result.id}`)
+          return
+        }
         if (result.status !== 'applied') {
           // The server has a newer version; the next round pulls it.
           this.again = true
           return
         }
         applied++
-        if (push.hash) known[result.id] = { hash: push.hash, updatedAt: push.record.updatedAt }
+        // The version the server kept (a clock that was ahead is brought back to its time), so edits made
+        // later on other computers are newer than it.
+        if (push.hash) known[result.id] = { hash: push.hash, updatedAt: result.updatedAt ?? push.record.updatedAt }
         else delete known[result.id]
       })
       // Nobody else wrote in between: skip pulling our own records back.
@@ -366,6 +373,11 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
       locals.delete(record.id)
       known[record.id] = { hash: hashOf(payload), updatedAt: record.updatedAt }
       return true
+    }
+    if (record.tooLarge) {
+      // Stored on the account before the size limits; no response can carry it, so it's passed.
+      this.skipped.add(`${adapter.kind}:${record.id}`)
+      return false
     }
     const k = known[record.id]
     if (k && record.updatedAt <= k.updatedAt) return false

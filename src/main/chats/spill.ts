@@ -1,5 +1,5 @@
-import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { join, sep } from 'node:path'
 import { SPILLED } from '../assistant/search'
 import type { McpToolResult } from '../mcp/manager'
 import { skillWorkspace } from '../skills/store'
@@ -28,13 +28,19 @@ function prune(root: string, now = Date.now()): void {
   if (now - prunedAt < 60 * 60 * 1000) return
   prunedAt = now
   try {
+    const real = realpathSync(root)
     for (const chat of readdirSync(root)) {
       const dir = join(root, chat)
       try {
+        // Only real folders inside the results folder: a link or junction (to anywhere) is never followed,
+        // so pruning can't delete files somewhere else.
+        const info = lstatSync(dir)
+        if (info.isSymbolicLink() || !info.isDirectory() || !realpathSync(dir).startsWith(real + sep)) continue
         let left = 0
         for (const name of readdirSync(dir)) {
           const file = join(dir, name)
-          if (now - statSync(file).mtimeMs > KEEP_MS) rmSync(file, { recursive: true, force: true })
+          const entry = lstatSync(file)
+          if (now - entry.mtimeMs > KEEP_MS) rmSync(file, { recursive: !entry.isSymbolicLink(), force: true })
           else left++
         }
         if (!left) rmSync(dir, { recursive: true, force: true })
@@ -83,7 +89,7 @@ export function spillResult(result: McpToolResult, toolName: string, chatId?: st
   }
   const lines = body.split('\n').length
   const preview = `${text.slice(0, HEAD)}\n…[${text.length - HEAD - TAIL} characters not shown]…\n${text.slice(-TAIL)}`
-  const note = `[Full result (${text.length} characters, ${lines} lines) saved to ${path}. Read more with read_file (offset, limit) or search it with file_grep instead of calling the tool again.]`
+  const note = `[Full result (${text.length} characters, ${lines} lines) saved to ${path}. Read more with read_file (offset, limit) or search it with file_grep (path: this file) instead of calling the tool again.]`
   const others = result.content.filter((c) => (c as { type?: string }).type !== 'text')
   return { ...result, content: [{ type: 'text', text: `${preview}\n${note}` }, ...others] }
 }

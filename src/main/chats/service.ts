@@ -21,7 +21,7 @@ import {
   type ToolPause
 } from '../llm'
 import { toolResultToText } from '../llm/types'
-import { isCloudModel } from '../llm/models'
+import { isCloudModel, loadCloudCatalog } from '../llm/models'
 import { mcp, type McpToolResult } from '../mcp/manager'
 import { catalogSize, catalogText, searchResultText, searchTools, shouldDefer, TOOL_SEARCH, toolSearchTool } from './deferredTools'
 import { forgetSpilled, spillResult } from './spill'
@@ -45,7 +45,7 @@ import { allowedTools, READ_ONLY_TOOLS } from '../assistant/planMode'
 import { AGENT_RUN, agentRunTool, runSubagent } from './subagent'
 import * as notify from '../notify'
 import { stopChat as stopChatProcesses } from '../assistant/processes'
-import { COMPACT_SYSTEM, compactionRequest, splitForCompaction, SUMMARY_INTRO, transcriptChunks, transcriptOf, visibleMessages } from './compact'
+import { COMPACT_SYSTEM, nextCompactionRequest, splitForCompaction, SUMMARY_INTRO, visibleMessages } from './compact'
 import { compactThreshold, contextWindowFor, estimateParts, estimateTokens, usageOf } from './context'
 import { appendText, appendThinking, finishTool, recallLimits, replaceText, replyForModel, textOf, toolPart } from './parts'
 import { chatStore, titleFrom } from './store'
@@ -325,11 +325,15 @@ export interface TurnPrompt {
 export function promptFor(turn?: string, shell = false, computerOn = false, install = false, chatId?: string): TurnPrompt {
   let snap = snapshotFor(chatId, shell, computerOn)
   const plugins = pluginHost.contextText()
-  // A plugin that clears what it added means it to stop going to the model: the frozen prompt starts over
-  // without it (once), instead of keeping the old text in every request.
-  if (snap.plugins && !plugins) {
-    snap = { ...snap, plugins: '' }
-    if (chatId) promptSnapshots.set(chatId, snap)
+  // A plugin that clears (or changes) what it added means the old text to stop going to the model: when
+  // anything the frozen prompt has is gone now, from any plugin, the prompt starts over with what plugins
+  // add now (once), instead of keeping the old text in every request. Only additions go in the note.
+  if (snap.plugins && snap.plugins !== plugins) {
+    const now = new Set(plugins.split('\n'))
+    if (snap.plugins.split('\n').some((line) => line && !now.has(line))) {
+      snap = { ...snap, plugins }
+      if (chatId) promptSnapshots.set(chatId, snap)
+    }
   }
   // Computer use turned off: its instructions go too, or the model keeps reaching for tools it no longer has.
   if (snap.computer && !computerOn && !settings.get('computerUse')) {
@@ -865,12 +869,16 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     try {
       // More than one request holds (a long imported or manually compacted stretch): summarised part by
       // part, each with the summary so far, so nothing the compaction covers is dropped unread.
+      // The whole request (summary so far, instructions and this part) stays within maxChars.
       const maxChars = Math.floor(Math.min(info.tokens, COMPACT_INPUT_TOKENS) * 4 * 0.6)
       let summary = chat.compaction?.summary ?? ''
-      for (const part of transcriptChunks(split.older, maxChars)) {
-        const request = compactionRequest(transcriptOf(part, summary || undefined, maxChars), instructions)
+      // The cloud catalog, read once for every part (and never probing local models for a cloud chat).
+      const cloud = isCloudModel(model) ? await loadCloudCatalog().catch(() => null) : null
+      for (let from = 0; from < split.older.length; ) {
+        const { end, request } = nextCompactionRequest(split.older, from, summary || undefined, instructions, maxChars)
+        from = end
         // A small fast model writes the summary when there is one; the chat's own model if it fails.
-        const small = await sideModel(model, Math.ceil(request.length / 4) + 8000)
+        const small = await sideModel(model, Math.ceil(request.length / 4) + 8000, cloud)
         const summarise = (m: string): Promise<string> => generate(request, { model: m, system: COMPACT_SYSTEM, signal, contextTokens: info.tokens, source: 'compaction' })
         summary = (small === model ? await summarise(model) : await summarise(small).catch(() => (signal.aborted ? '' : summarise(model)))).trim()
         if (signal.aborted) return

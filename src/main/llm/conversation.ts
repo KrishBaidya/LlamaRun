@@ -62,24 +62,30 @@ export const MAX_REQUEST_IMAGES = 6
 const DROPPED_IMAGES = '[Images sent earlier in the chat are no longer attached.]'
 
 /**
- * Keeps the newest images in the conversation within what one request may carry: messages that were
- * each fine on their own (six images each, a screenshot) would otherwise make every later turn fail,
- * even a text follow-up. Older messages lose their images and say so.
+ * The conversation as one request sends it: the newest images within what a request may carry, image by
+ * image, so messages that were each fine on their own (six images each, a screenshot) don't make every
+ * later turn fail. A message keeps as many of its own (its last ones) as there is room for, and says when
+ * some are gone. Only the request is trimmed: the turns keep their images for the rounds after it.
  */
-export function fitRequestImages(turns: Turn[], max = MAX_REQUEST_IMAGES): void {
-  let kept = 0
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const turn = turns[i]
+export function fitRequestImages(turns: Turn[], max = MAX_REQUEST_IMAGES): Turn[] {
+  let left = max
+  const out = [...turns]
+  for (let i = out.length - 1; i >= 0; i--) {
+    const turn = out[i]
     if (turn.role === 'assistant') continue
     const count = turn.images?.length ?? 0
     if (!count) continue
-    if (kept + count <= max) {
-      kept += count
+    if (count <= left) {
+      left -= count
       continue
     }
-    delete turn.images
-    if (turn.role === 'user' && !turn.content.includes(DROPPED_IMAGES)) turn.content = `${turn.content}\n\n${DROPPED_IMAGES}`
+    const kept = left ? turn.images!.slice(count - left) : []
+    left = 0
+    const { images: _all, ...rest } = turn
+    const note = turn.role === 'user' && !turn.content.includes(DROPPED_IMAGES) ? { content: `${turn.content}\n\n${DROPPED_IMAGES}` } : {}
+    out[i] = { ...rest, ...(kept.length ? { images: kept } : {}), ...note } as Turn
   }
+  return out
 }
 
 /** The newest tool results a reply keeps in full; older ones become a one-line stub once enough piles up. */

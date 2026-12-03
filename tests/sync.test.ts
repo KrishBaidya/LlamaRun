@@ -7,7 +7,7 @@ import type { McpServerConfig } from '../src/shared/types'
 /** The server's /api/v1/sync/{kind}, in memory, with the same last-writer-wins rule. */
 function fakeServer() {
   let seq = 0
-  const kinds = new Map<string, Map<string, { id: string; updatedAt: number; deleted: boolean; data?: string; seq: number }>>()
+  const kinds = new Map<string, Map<string, { id: string; updatedAt: number; deleted: boolean; data?: string; tooLarge?: boolean; seq: number }>>()
   const kind = (k: string) => kinds.get(k) ?? kinds.set(k, new Map()).get(k)!
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   const fetch = vi.fn(async (input: string, init?: RequestInit) => {
@@ -19,15 +19,19 @@ function fakeServer() {
       const records = [...kind(name).values()].filter((r) => r.seq > after).sort((a, b) => a.seq - b.seq)
       return json({ records: records.map(({ seq: _s, ...r }) => r), cursor: records.at(-1)?.seq ?? after, more: false })
     }
-    const results = (body.records as { id: string; updatedAt: number; deleted?: boolean; data?: string }[]).map((r) => {
+    const results = (body.records as { id: string; updatedAt: number; deleted?: boolean; data?: string }[]).map((pushed) => {
+      // A clock more than five minutes ahead is kept at the server's time, as the real server does.
+      const r = pushed.updatedAt > Date.now() + 5 * 60_000 ? { ...pushed, updatedAt: Date.now() } : pushed
       const old = kind(name).get(r.id)
       if (old && old.updatedAt >= r.updatedAt) return { id: r.id, status: 'stale' }
       kind(name).set(r.id, { id: r.id, updatedAt: r.updatedAt, deleted: !!r.deleted, ...(r.data ? { data: r.data } : {}), seq: ++seq })
-      return { id: r.id, status: 'applied' }
+      return { id: r.id, status: 'applied', updatedAt: r.updatedAt }
     })
     return json({ cursor: seq, results })
   })
-  return { fetch, stored: (k: string) => [...kind(k).values()] }
+  /** A record stored before the size limits: pulled without its data. */
+  const tooLarge = (k: string, id: string) => kind(k).set(id, { id, updatedAt: 1, deleted: false, tooLarge: true, seq: ++seq })
+  return { fetch, tooLarge, stored: (k: string) => [...kind(k).values()] }
 }
 
 interface Chat {
@@ -168,6 +172,31 @@ describe('sync with the account', () => {
     expect(server.stored('chats').map((r) => r.id).sort()).toEqual(['h1', 'h2'])
     const chatPushes = server.fetch.mock.calls.filter(([url, init]) => String(url).endsWith('/chats') && init?.method === 'POST')
     expect(chatPushes.length).toBe(2)
+  })
+
+  it('remembers the version the server kept, so a computer whose clock was ahead still takes later edits', async () => {
+    const server = fakeServer()
+    vi.stubGlobal('fetch', server.fetch)
+    const a = make()
+    const b = make()
+    // A's clock is a day ahead when it saves the chat.
+    a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: Date.now() + 86_400_000, text: 'v1' })
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    b.chats.set('c1', { ...b.chats.get('c1')!, updatedAt: Date.now() + 1000, text: 'v2 from B' })
+    await b.engine.syncNow()
+    await a.engine.syncNow()
+    expect(a.chats.get('c1')?.text).toBe('v2 from B')
+  })
+
+  it('passes a record the account stored before the size limits, and counts it as too large', async () => {
+    const server = fakeServer()
+    vi.stubGlobal('fetch', server.fetch)
+    server.tooLarge('chats', 'huge')
+    const a = make()
+    const status = await a.engine.syncNow()
+    expect(a.chats.has('huge')).toBe(false)
+    expect(status.skipped).toBe(1)
   })
 
   it('does nothing while signed out', async () => {

@@ -79,14 +79,16 @@ export function toolSearchTool(catalog: string): McpToolInfo {
 const words = (text: string): string[] => text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1)
 
 /** The tools a query names or matches best, best first. */
-export function searchTools(tools: McpToolInfo[], query: string, max = DEFAULT_MATCHES): McpToolInfo[] {
-  const limit = Math.max(1, Math.min(MAX_MATCHES, Math.floor(max) || DEFAULT_MATCHES))
+export function searchTools(tools: McpToolInfo[], query: string, max?: number): McpToolInfo[] {
+  const asked = max !== undefined && Math.floor(max) > 0
+  const limit = Math.max(1, Math.min(MAX_MATCHES, (asked && Math.floor(max!)) || DEFAULT_MATCHES))
   const select = /^\s*select:(.*)$/i.exec(query)
   if (select) {
     const names = select[1].split(',').map((n) => n.trim()).filter(Boolean)
-    // Each tool once, and no more than any search returns: the loaded ones stay for the rest of the chat.
-    const found = names.map((n) => tools.find((t) => t.name === n) ?? tools.find((t) => t.name.toLowerCase() === n.toLowerCase())).filter((t): t is McpToolInfo => !!t)
-    return [...new Set(found)].slice(0, Math.max(limit, Math.min(MAX_MATCHES, found.length)))
+    // Each tool once, and no more than any search returns (or than max_results, when given): the loaded
+    // ones stay for the rest of the chat.
+    const found = [...new Set(names.map((n) => tools.find((t) => t.name === n) ?? tools.find((t) => t.name.toLowerCase() === n.toLowerCase())).filter((t): t is McpToolInfo => !!t))]
+    return found.slice(0, asked ? limit : Math.min(MAX_MATCHES, found.length))
   }
   const terms = words(query)
   if (!terms.length) return []

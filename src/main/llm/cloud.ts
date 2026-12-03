@@ -207,8 +207,7 @@ export async function generateCloud(
   for (let round = 0; ; round++) {
     let structured = structuredSupported
     const bodyFor = (): Record<string, unknown> => {
-      fitRequestImages(turns)
-      const body: Record<string, unknown> = { ...cloudBody(turns, system, structured), model: opts.model }
+      const body: Record<string, unknown> = { ...cloudBody(fitRequestImages(turns), system, structured), model: opts.model }
       // A level only: off/on are Ollama's, and the server takes levels.
       if (opts.thinking && opts.thinking !== 'off' && opts.thinking !== 'on') body.thinking = opts.thinking
       if (opts.source) body.source = opts.source

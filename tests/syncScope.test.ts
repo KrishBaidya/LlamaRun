@@ -18,6 +18,19 @@ vi.mock('../src/main/plugins/host', async (importOriginal) => {
   return { ...original, pluginHost }
 })
 
+/** What the user answers when a skill script asks to run; `during` runs while the question is open. */
+const approval = vi.hoisted(() => ({ during: null as null | (() => void) }))
+vi.mock('../src/main/assistant/approval', async (importOriginal) => {
+  const original = await importOriginal<object>()
+  return {
+    ...original,
+    askApproval: async () => {
+      approval.during?.()
+      return 'once'
+    }
+  }
+})
+
 import { loadMcpConfig, saveMcpConfig } from '../src/main/mcp/config'
 import { markFromStore } from '../src/main/plugins/storeOrigin'
 import { setTokenSource } from '../src/main/server/client'
@@ -144,6 +157,15 @@ describe('what leaves this computer', () => {
     expect(tidy().unopenedFromSync).toBeUndefined()
     skillsAdapter.apply(idOf('skill', 'tidy'), { name: 'tidy', files: { ...files, 'tidy.py': Buffer.from('print("changed")').toString('base64') } })
     expect(tidy().unopenedFromSync).toBe(true)
+
+    // An approval given for one version of a script doesn't run another that replaced it meanwhile.
+    skillStore.markOpened('tidy')
+    approval.during = () => skillsAdapter.apply(idOf('skill', 'tidy'), { name: 'tidy', files: { ...files, 'tidy.py': Buffer.from('print("swapped")').toString('base64') } })
+    await expect(skillStore.runScript('tidy', 'tidy.py')).rejects.toThrow(/other computer/)
+    skillStore.markOpened('tidy')
+    approval.during = () => writeFileSync(join(skillsDir(), 'tidy', 'tidy.py'), 'print("edited")')
+    await expect(skillStore.runScript('tidy', 'tidy.py')).rejects.toThrow(/changed while/)
+    approval.during = null
 
     // A skill a Claude Code plugin installed doesn't sync as a copy.
     mkdirSync(join(skillsDir(), 'review-pr'), { recursive: true })

@@ -335,8 +335,8 @@ function pip(args: string[], cwd: string): Promise<string> {
 
 const PYPI = 'https://pypi.org'
 
-/** Reads pip's dry-run report and says which of the candidate's requirements the packages in a folder don't meet. */
-const UNMET_SCRIPT = String.raw`
+/** Reads pip's dry-run report and says which of the candidate's requirements the packages in a folder don't meet: a wrong version, or missing altogether. */
+export const UNMET_SCRIPT = String.raw`
 import json, re, sys
 from importlib.metadata import distributions
 from pip._vendor.packaging.requirements import Requirement
@@ -351,7 +351,9 @@ for text in (cand or {}).get("metadata", {}).get("requires_dist") or []:
     if req.marker is not None and not req.marker.evaluate({"extra": ""}):
         continue
     version = have.get(norm(req.name))
-    if version is not None and req.specifier and not req.specifier.contains(version, prereleases=True):
+    if version is None:
+        out.append(f"{req.name}{req.specifier} (missing)")
+    elif req.specifier and not req.specifier.contains(version, prereleases=True):
         out.append(f"{req.name}{req.specifier} (has {version})")
 print(json.dumps(out))
 `
