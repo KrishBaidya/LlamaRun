@@ -45,6 +45,7 @@ import {
   appWindowOpen,
   closePanel,
   focusAppWindow,
+  setAppBadge,
   closePluginPanels,
   openPanel,
   refreshAppWindows,
@@ -1649,6 +1650,11 @@ class PluginHost extends EventEmitter<{
         return
       case 'ui.toast':
         hudHost.toast(name, params)
+        return
+      case 'ui.badge':
+        // A count on its app's taskbar button: only for an installed app the user let notify.
+        if (pluginApps.allows(record.id, 'notifications')) setAppBadge(record.id, Number(params.count) || 0)
+        else this.log('info', 'ui.badge needs it installed as an app with the "notifications" app permission', name)
         return
       case 'ui.panel.open': {
         // The app's window: the plugin marked it, it is the first one opened for app.open, or it opened as the app before.

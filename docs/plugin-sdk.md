@@ -376,15 +376,19 @@ class Notes(llamarun.Plugin):
 - **App permissions**, which the plugin declares in `app.permissions`. Each is asked about once, at install, in Llama Run's own dialog, and nothing is asked when it declares none. The plugin page has a switch for each.
   - `always_on_top`: "Keep on top" in the window's menu, `setAlwaysOnTop(on)` in TSX, `panel.set_always_on_top(on)` in Python.
   - `shortcut`: `app.shortcut` opens the app from anywhere while Llama Run runs.
-  - `notifications`: `notify(title, body)` in TSX shows a Windows notification with the app's icon, and a click opens the app. `app.notify` from Python then uses the app's icon too.
+  - `notifications`: `notify(title, body)` in TSX shows a Windows notification with the app's icon, and a click opens the app. `app.notify` from Python then uses the app's icon too. `ui.badge(n)` puts a count on the app's taskbar button (1 to 9, then 9+; `0` clears it). The count clears when the user switches to the window, and one set while the window is closed shows once it opens.
   - `tray`: an icon next to the clock that opens the app. Its menu can hide it, which turns the permission off.
 - **Python permissions** stay as they were: the plugin process keeps the grants the user gave the plugin. An app gets nothing more.
 
 **Installing.** "Install as app" is in the menu at the top of the plugin's window and on its plugin page. Plugin code can't install itself: only the user can, from Llama Run's own controls. When a plugin with `app` is installed through `plugins.install` (Plugin Creator's "an app for X"), the install card has a ticked "Install as an app" box and the app permissions, so the user answers once. A plugin built as an app should declare `app`, make its window with `app=True`, and keep everything it needs local.
 
-**Removing.** "Remove app" on the window's menu or the plugin page deletes the shortcuts and keeps the plugin. Uninstalling the plugin removes its app too. Llama Run only deletes shortcut files it wrote that still open that app. If a file of the same name already exists and belongs to something else, Llama Run leaves it and names its shortcut "Name (Llama Run)".
+**Its actions.** The plugin's `actions` appear on the app's taskbar button when it is right-clicked (its jump list, up to 10). Each one runs that action, starting the plugin first if it isn't running, without opening the window unless the action does. The list follows the actions when the plugin updates.
 
-**Under the hood.** Shortcuts run Llama Run with `--plugin-app=<plugin id>` and carry an AppUserModelID of `com.krishbaidya.llamarun.app.<id>`, which the window uses too. A second launch goes to the running Llama Run. For testing, `LLAMARUN_SHORTCUTS_DIR` puts the shortcuts in `<dir>/Start Menu` and `<dir>/Desktop` instead of the real ones. Shortcuts made with `LLAMARUN_USER_DATA` set carry `--llamarun-user-data=<profile>`, so they open that profile and not the user's own.
+**Its icon.** `app.icon`, else `icon.png`. A plugin with neither gets its initial, in white on a colour picked from its id, rather than Llama Run's icon. Installed apps also appear in Llama Run's tray flyout and at the top of the Plugins page.
+
+**Removing.** "Remove app" on the window's menu or the plugin page deletes the shortcuts and keeps the plugin. Uninstalling the plugin removes its app too, and uninstalling Llama Run deletes every app shortcut it wrote. Llama Run only deletes shortcut files it wrote that still open that app. If a file of the same name already exists and belongs to something else, Llama Run leaves it and names its shortcut "Name (Llama Run)".
+
+**Under the hood.** Shortcuts run Llama Run with `--plugin-app=<plugin id>` (jump-list tasks add `--plugin-action=<action>`) and carry an AppUserModelID of `com.krishbaidya.llamarun.app.<id>`, which the window uses too. A second launch goes to the running Llama Run. For testing, `LLAMARUN_SHORTCUTS_DIR` puts the shortcuts in `<dir>/Start Menu` and `<dir>/Desktop` instead of the real ones. Shortcuts made with `LLAMARUN_USER_DATA` set carry `--llamarun-user-data=<profile>`, so they open that profile and not the user's own.
 
 ### The chat window and Settings (SDK 1.6)
 
@@ -840,7 +844,7 @@ For each enabled plugin, the app starts `python -I -X utf8 -B -u plugin_host.py 
 
 - The app calls `plugin.load`, `events.before_text_generation`, `ui.event`, `services.call`, `settings.changed`, and so on.
 - Plugin code calls the app for `llm.*`, `mcp.*`, `app.*`, `ui.dialog`, `settings.*`, `services.*` and `shared.*`.
-- UI updates are notifications: `ui.hud`, `ui.toast`, `ui.panel.open`, `ui.render` and `ui.state`. In SDK 1.9 `ui.panel.open` can carry `"app": true`, and `ui.panel.top` asks to keep an app window on top.
+- UI updates are notifications: `ui.hud`, `ui.toast`, `ui.panel.open`, `ui.render` and `ui.state`. In SDK 1.9 `ui.panel.open` can carry `"app": true`, `ui.panel.top` asks to keep an app window on top, and `ui.badge` (`{"count": n}`) sets the app's taskbar badge.
 - Opening an installed app (SDK 1.9) sends the plugin `app.open` with `{"hint": {"tsx", "title", "action"}, "action"}`: what opened as the app before and `app.action`. The plugin shows its window, and the first panel it opens then becomes the app window.
 - The chat window's surfaces (SDK 1.6) are registered with requests (`renderers.register`, `buttons.register`, `toolcards.register`, `statusbar.set`, `pages.register`, `attachments.register`) so a missing permission raises in the plugin. The app asks the plugin back with `ui.render_block`, `ui.render_card`, `ui.button`, `ui.status_click` and `ui.attach`; Settings pages get `ui.event` like panels.
 

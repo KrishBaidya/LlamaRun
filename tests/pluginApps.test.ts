@@ -12,10 +12,11 @@ vi.mock('../src/main/plugins/ui/dialogs', async (importOriginal) => ({
   showPluginDialog: async (_plugin: unknown, params: Record<string, unknown>) => (dialogs.shown.push(params), dialogs.answers.shift() ?? null)
 }))
 
-const windows = vi.hoisted(() => ({ appOpen: false, focused: [] as string[] }))
+const windows = vi.hoisted(() => ({ appOpen: false, focused: [] as string[], badges: [] as [string, number][] }))
 vi.mock('../src/main/plugins/ui/panels', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/main/plugins/ui/panels')>()),
-  focusAppWindow: (id: string) => (windows.appOpen ? (windows.focused.push(id), true) : false)
+  focusAppWindow: (id: string) => (windows.appOpen ? (windows.focused.push(id), true) : false),
+  setAppBadge: (id: string, count: number) => void windows.badges.push([id, count])
 }))
 
 const apps = await import('../src/main/plugins/apps')
@@ -30,7 +31,7 @@ const { hudHost } = await import('../src/main/plugins/ui/hud')
 const toasts: string[] = []
 vi.spyOn(hudHost, 'toast').mockImplementation((_name, params) => void toasts.push(String(params.message)))
 const { validateManifest } = await import('../src/main/plugins/manifest')
-const { monogramBitmap, monogramColour, monogramLetter } = await import('../src/main/plugins/monogram')
+const { badgeBitmap, badgeText, monogramBitmap, monogramColour, monogramLetter } = await import('../src/main/plugins/monogram')
 const { AppExtras, NO_WINDOWS, PluginApps, aumidFor, appSpec, commandLine, windowsOf, driftOf, encodeIco, fileNameFor, fitBounds, jumpTasksFor, pluginActionArg, pluginAppArg, profileArg, sourceAppArg, withoutDrift } = apps
 type JumpTask = import('../src/main/plugins/apps').JumpTask
 
@@ -563,6 +564,17 @@ describe('icons', () => {
     expect(at(32, 32)).toEqual([255, 255, 255, 255]) // the bar of the H
     expect(monogramBitmap('é', [0, 0, 0], size)).toBeNull()
   })
+
+  it('draws a taskbar badge: 1 to 9, then 9+, white on red', () => {
+    expect([0, -1, NaN, 1, 9, 10, 250].map(badgeText)).toEqual([null, null, null, '1', '9', '9+', '9+'])
+    expect(badgeBitmap(0)).toBeNull()
+    const size = 32
+    const px = badgeBitmap(1, size)!
+    const at = (x: number, y: number) => [...px.subarray((y * size + x) * 4, (y * size + x) * 4 + 4)]
+    expect(at(0, 0)[3]).toBe(0) // outside the circle
+    expect(at(4, 16)).toEqual([0x2f, 0x2f, 0xd3, 255]) // red, BGRA
+    expect(at(16, 16).slice(0, 3)).toEqual([255, 255, 255]) // the stem of the 1
+  })
 })
 
 describe('the manifest', () => {
@@ -758,6 +770,25 @@ describe('through the plugin host', () => {
     expect(ran()).toBe('nn')
     expect(toasts).toContain('Tasks has no “Gone” any more')
     await pluginHost.remove('task_app')
+  }, 60_000)
+
+  it('shows a taskbar badge only for an app the user let notify', async () => {
+    const code = ['import llamarun', 'from llamarun import ui', 'class P(llamarun.Plugin):', '    def bump(self):', '        ui.badge(4)', ''].join('\n')
+    plugin('badge_app', { name: 'Inbox', permissions: ['notifications'] }, { code, actions: { Bump: 'bump' } })
+    await pluginHost.reload()
+    await pluginHost.installApp('badge_app', { granted: [] })
+    const until = async (done: () => boolean) => {
+      for (let i = 0; i < 50 && !done(); i++) await new Promise((r) => setTimeout(r, 50))
+    }
+    windows.badges.length = 0
+    await pluginHost.openApp('badge_app', { action: 'Bump' })
+    await new Promise((r) => setTimeout(r, 300))
+    expect(windows.badges).toEqual([])
+    await pluginHost.setAppPermissions('badge_app', ['notifications'])
+    await pluginHost.openApp('badge_app', { action: 'Bump' })
+    await until(() => windows.badges.length > 0)
+    expect(windows.badges).toEqual([['badge_app', 4]])
+    await pluginHost.remove('badge_app')
   }, 60_000)
 
   it('asks about extra app permissions once, at install, and installs nothing when cancelled', async () => {

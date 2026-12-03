@@ -44,7 +44,8 @@ const GLYPHS: Record<string, Glyph> = {
   '6': [[[4, 1], [3, 0], [1, 0], [0, 1], [0, 5], [1, 6], [3, 6], [4, 5], [4, 4], [3, 3], [0, 3]]],
   '7': [[[0, 0], [4, 0], [1.5, 6]]],
   '8': [[[1, 3], [0, 2], [0, 1], [1, 0], [3, 0], [4, 1], [4, 2], [3, 3], [1, 3], [0, 4], [0, 5], [1, 6], [3, 6], [4, 5], [4, 4], [3, 3]]],
-  '9': [[[4, 3], [1, 3], [0, 2], [0, 1], [1, 0], [3, 0], [4, 1], [4, 5], [3, 6], [1, 6], [0, 5]]]
+  '9': [[[4, 3], [1, 3], [0, 2], [0, 1], [1, 0], [3, 0], [4, 1], [4, 5], [3, 6], [1, 6], [0, 5]]],
+  '+': [[[2, 1.2], [2, 4.8]], [[0.2, 3], [3.8, 3]]]
 }
 
 /** Background colours, dark enough for white letters (each at least 4.5:1). */
@@ -124,6 +125,55 @@ export function monogramBitmap(letter: string, colour: [number, number, number],
       out[i] = Math.round((colour[2] * (1 - ink) + 255 * ink) * bg)
       out[i + 1] = Math.round((colour[1] * (1 - ink) + 255 * ink) * bg)
       out[i + 2] = Math.round((colour[0] * (1 - ink) + 255 * ink) * bg)
+      out[i + 3] = Math.round(255 * bg)
+    }
+  }
+  return out
+}
+
+/** What a taskbar badge shows for a count: 1 to 9, then "9+". Null for none. */
+export function badgeText(count: number): string | null {
+  if (!Number.isFinite(count) || count < 1) return null
+  return count > 9 ? '9+' : String(Math.floor(count))
+}
+
+/**
+ * A taskbar badge (an overlay on the app's taskbar button): the count in white on a red circle, as `size`×`size`
+ * premultiplied BGRA pixels. Null for no count.
+ */
+export function badgeBitmap(count: number, size = 32): Buffer | null {
+  const text = badgeText(count)
+  if (!text) return null
+  const chars = [...text]
+  // Glyphs are 4 units wide with a 1.2 unit gap, 6 tall; fit them in the middle of the circle.
+  const widthUnits = chars.length * 4 + (chars.length - 1) * 1.2
+  const unit = Math.min((size * 0.52) / 6, (size * 0.62) / widthUnits)
+  const ox = (size - widthUnits * unit) / 2
+  const oy = (size - 6 * unit) / 2
+  const segments: [Point, Point][] = []
+  chars.forEach((c, i) => {
+    for (const line of GLYPHS[c] ?? []) {
+      const pts = line.map(([x, y]): Point => [ox + (x + i * 5.2) * unit, oy + y * unit])
+      for (let j = 1; j < pts.length; j++) segments.push([pts[j - 1], pts[j]])
+    }
+  })
+  const half = Math.max(1, size * 0.06)
+  const r = size / 2
+  const red: [number, number, number] = [0xd3, 0x2f, 0x2f]
+  const out = Buffer.alloc(size * size * 4)
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const px = x + 0.5
+      const py = y + 0.5
+      const bg = Math.max(0, Math.min(1, r - Math.hypot(px - r, py - r) + 0.5))
+      if (!bg) continue
+      let d = Infinity
+      for (const [a, b] of segments) d = Math.min(d, distanceToSegment(px, py, a, b))
+      const ink = Math.max(0, Math.min(1, half - d + 0.5))
+      const i = (y * size + x) * 4
+      out[i] = Math.round((red[2] * (1 - ink) + 255 * ink) * bg)
+      out[i + 1] = Math.round((red[1] * (1 - ink) + 255 * ink) * bg)
+      out[i + 2] = Math.round((red[0] * (1 - ink) + 255 * ink) * bg)
       out[i + 3] = Math.round(255 * bg)
     }
   }

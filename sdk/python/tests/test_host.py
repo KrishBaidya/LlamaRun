@@ -306,6 +306,14 @@ def test_hud_throttles_level_updates(fake):
     assert fake.notes_of("ui.hud")[-1]["op"] == "close"
 
 
+def test_badge_counts(fake):
+    ui.badge(3)
+    ui.badge(0)
+    ui.badge(None)
+    ui.badge(-2)
+    assert [n["count"] for n in fake.notes_of("ui.badge")] == [3, 0, 0, 0]
+
+
 def test_dialogs_round_trip(fake):
     fake.results["ui.dialog"] = lambda p: {"value": "typed"} if p["kind"] == "form" else True
     assert ui.prompt("Name?") == "typed"

@@ -63,7 +63,7 @@ __all__ = [
     "Column", "Row", "Card", "Heading", "Text", "Markdown", "Code", "Separator", "Image", "Callout",
     "Button", "Input", "Textarea", "Switch", "Checkbox", "Select", "Slider",
     "Badge", "Progress", "Spinner", "List",
-    "settings", "hud", "toast", "confirm", "prompt", "select", "form", "alert", "panel", "image_file",
+    "settings", "hud", "toast", "badge", "confirm", "prompt", "select", "form", "alert", "panel", "image_file",
     # SDK 1.6: the chat window and Settings
     "ButtonContext", "ToolCall", "AttachContext", "Attachment", "StatusItem", "SettingsPage",
     "add_renderer", "remove_renderer", "add_button", "remove_button", "add_tool_card", "remove_tool_card",
@@ -391,6 +391,17 @@ def toast(
 ) -> None:
     """Show a short message in a small card at the edge of the screen."""
     _rpc.notify("ui.toast", {"message": str(message), "kind": kind, "description": description, "duration": duration})
+
+
+def badge(count: Optional[int]) -> None:
+    """Show a count on your app's taskbar button, such as unread items (SDK 1.9). ``0`` or ``None`` clears it.
+
+    Only for a plugin installed as an app whose user allowed the ``"notifications"`` app permission (declare it in
+    ``"app": {"permissions": [...]}``); otherwise nothing shows. It reads 1 to 9, then 9+, and clears itself when the
+    user switches to your app's window. Set while the window is closed, it shows once the window opens.
+    """
+    n = int(count or 0)
+    _rpc.notify("ui.badge", {"count": max(0, n)})
 
 
 # ------------------------------------------------------------------------ dialogs
