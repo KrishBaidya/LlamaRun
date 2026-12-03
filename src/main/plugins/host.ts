@@ -44,6 +44,7 @@ import { hudHost } from './ui/hud'
 import {
   appWindowOpen,
   closePanel,
+  focusAppWindow,
   closePluginPanels,
   openPanel,
   refreshAppWindows,
@@ -834,6 +835,8 @@ class PluginHost extends EventEmitter<{
       openSettings(`/plugins/${id}`)
       return
     }
+    // Already open: bring that window forward instead of asking the plugin (which might open a second one).
+    if (!fresh && focusAppWindow(id)) return
     const spec = this.appSpecOf(record)!
     // Opened already as it started (its first Llama Run window became the app's)?
     if (fresh && !this.appOpening.has(id)) return

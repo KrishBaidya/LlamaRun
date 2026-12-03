@@ -261,6 +261,16 @@ export function appWindowOpen(pluginId: string): boolean {
   return [...panels.values()].some((e) => e.plugin.id === pluginId && e.app && !e.win.isDestroyed())
 }
 
+/** Brings the plugin's open app window to the front (restoring it if minimized). Returns whether there was one. */
+export function focusAppWindow(pluginId: string): boolean {
+  const entry = [...panels.values()].find((e) => e.plugin.id === pluginId && e.app && !e.win.isDestroyed())
+  if (!entry) return false
+  if (entry.win.isMinimized()) entry.win.restore()
+  entry.win.show()
+  entry.win.focus()
+  return true
+}
+
 export async function openPanel(plugin: PanelPlugin, params: Record<string, unknown>, options: OpenPanelOptions = {}): Promise<void> {
   const viewId = String(params.id ?? '')
   const existing = panels.get(key(plugin.id, viewId))

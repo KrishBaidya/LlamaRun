@@ -12,11 +12,17 @@ vi.mock('../src/main/plugins/ui/dialogs', async (importOriginal) => ({
   showPluginDialog: async (_plugin: unknown, params: Record<string, unknown>) => (dialogs.shown.push(params), dialogs.answers.shift() ?? null)
 }))
 
+const windows = vi.hoisted(() => ({ appOpen: false, focused: [] as string[] }))
+vi.mock('../src/main/plugins/ui/panels', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/main/plugins/ui/panels')>()),
+  focusAppWindow: (id: string) => (windows.appOpen ? (windows.focused.push(id), true) : false)
+}))
+
 const apps = await import('../src/main/plugins/apps')
 // chats/service and plugins/host import each other; loading the service first settles the order.
 await import('../src/main/chats/service')
 const { shell } = await import('electron')
-const { pluginsDir, userDataPath } = await import('../src/main/paths')
+const { pluginDataDir, pluginsDir, userDataPath } = await import('../src/main/paths')
 const { settings } = await import('../src/main/settings')
 const { pluginHost } = await import('../src/main/plugins/host')
 const { pluginApps } = apps
@@ -631,6 +637,39 @@ describe('through the plugin host', () => {
     await pluginHost.remove('tk_clock')
     await pluginHost.remove('quiet_tool')
   })
+
+  it('brings an open app window forward instead of asking the plugin again', async () => {
+    const code = [
+      'import llamarun',
+      'from llamarun import app',
+      'class P(llamarun.Plugin):',
+      '    def on_app_open(self):',
+      '        with open(app.get_data_dir() / "opened", "a") as f:',
+      '            f.write("x")',
+      ''
+    ].join('\n')
+    plugin('focus_app', { name: 'Focus' }, { code })
+    await pluginHost.reload()
+    await pluginHost.installApp('focus_app')
+    const opened = () => {
+      try {
+        return readFileSync(join(pluginDataDir(), 'focus_app', 'opened'), 'utf8').length
+      } catch {
+        return 0
+      }
+    }
+    // No window yet: the plugin is asked (as it starts, then while it runs).
+    await pluginHost.openApp('focus_app')
+    await pluginHost.openApp('focus_app')
+    expect(opened()).toBe(2)
+    // Its window is open: that window comes forward and the plugin isn't asked.
+    windows.appOpen = true
+    await pluginHost.openApp('focus_app')
+    expect(windows.focused).toEqual(['focus_app'])
+    expect(opened()).toBe(2)
+    windows.appOpen = false
+    await pluginHost.remove('focus_app')
+  }, 60_000)
 
   it('asks about extra app permissions once, at install, and installs nothing when cancelled', async () => {
     plugin('clock_app', { name: 'Clock', permissions: ['always_on_top', 'notifications'] })
