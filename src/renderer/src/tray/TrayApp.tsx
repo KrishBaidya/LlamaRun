@@ -16,6 +16,7 @@ export function TrayApp() {
   const [settings] = useSettings()
   const chats = useChatList()
   const apps = useInstalledApps()
+  const [allApps, setAllApps] = useState(false)
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null)
   const [text, setText] = useState('')
   const input = useRef<HTMLInputElement>(null)
@@ -112,19 +113,12 @@ export function TrayApp() {
           <div className="flex items-center px-2.5 pt-1.5 pb-0.5">
             <h4 className="flex-1 text-xs font-semibold text-muted-foreground">Apps</h4>
             {apps.length > 8 && (
-              <button
-                type="button"
-                className="text-xs text-muted-foreground hover:text-foreground"
-                onClick={() => {
-                  void api.app.openSettings('/plugins')
-                  void api.tray.hide()
-                }}
-              >
-                All {apps.length}
+              <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setAllApps((v) => !v)}>
+                {allApps ? 'Fewer' : `All ${apps.length}`}
               </button>
             )}
           </div>
-          <AppTiles apps={apps} max={8} onOpened={() => void api.tray.hide()} />
+          <AppTiles apps={apps} max={allApps ? undefined : 8} onOpened={() => void api.tray.hide()} />
         </div>
       )}
       <div className="border-t border-border p-1.5">

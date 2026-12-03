@@ -92,15 +92,10 @@ function SettingsForm({ plugin }: { plugin: PluginInfo }) {
 /** Its app (SDK 1.9): install it in the Start menu and on the desktop, open it, remove it, and what it may do. */
 const ON_START = '__start__'
 
-/** The action most likely to open a plugin's window, for one that doesn't say which (none: starting it opens it). */
-function likelyOpener(actions: string[]): string | null {
-  return actions.find((a) => /\b(open|show|launch|window|start)\b/i.test(a)) ?? null
-}
-
 function AppSection({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (list: PluginInfo[]) => void }) {
   const [busy, setBusy] = useState(false)
   const app = plugin.app
-  const [pick, setPick] = useState<string | null>(() => app?.opensWith ?? likelyOpener(plugin.actions))
+  const [pick, setPick] = useState<string | null>(() => app?.opensWith ?? null)
   if (!app) return null
   // A plugin that doesn't declare its app may open its window as it starts or from one of its actions.
   const choosable = !app.declared && plugin.actions.length > 0
@@ -143,7 +138,7 @@ function AppSection({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (lis
               </Button>
             </>
           ) : (
-            <Button size="sm" disabled={busy || !plugin.module} onClick={() => void run(() => api.plugins.installApp(plugin.id, choosable ? opensWith : null))}>
+            <Button size="sm" disabled={busy || !plugin.module} onClick={() => void run(() => api.plugins.installApp(plugin.id, choosable ? opensWith : undefined))}>
               Install as app
             </Button>
           )}

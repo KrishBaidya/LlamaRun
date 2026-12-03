@@ -21,10 +21,11 @@ function colourFor(id: string): string {
   return COLOURS[(h >>> 0) % COLOURS.length]
 }
 
-/** An app's icon: its icon.png, else its initial on its colour (as on its shortcut). */
+/** An app's icon: the one its shortcut uses, else its icon.png, else its initial on its colour. */
 export function AppIcon({ plugin, className }: { plugin: PluginInfo; className?: string }) {
   const name = plugin.app?.name ?? plugin.name
-  if (plugin.icon) return <img src={plugin.icon} alt="" className={cn('size-8 shrink-0 rounded-[9px] object-contain', className)} />
+  const src = plugin.app?.icon ?? plugin.icon
+  if (src) return <img src={src} alt="" className={cn('size-8 shrink-0 rounded-[9px] object-contain', className)} />
   const letter = (/[A-Za-z0-9]/.exec(name.normalize('NFD')) ?? /[A-Za-z0-9]/.exec(plugin.id))?.[0].toUpperCase() ?? '•'
   return (
     <span aria-hidden className={cn('grid size-8 shrink-0 place-items-center rounded-[9px] text-sm font-semibold text-white', className)} style={{ background: colourFor(plugin.id) }}>

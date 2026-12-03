@@ -972,6 +972,44 @@ def test_app_open_runs_the_action_that_opens_a_lazy_window(load, fake):
     assert [o["title"] for o in fake.notes_of("ui.panel.open")] == ["Timer", "Timer"]
 
 
+def test_app_open_prefers_the_chosen_action_to_a_remembered_one(load, fake):
+    runner = load(
+        """
+        import llamarun
+        from llamarun import ui
+
+        class P(llamarun.Plugin):
+            def chosen(self):
+                ui.panel("Chosen", tsx="Chosen").show()
+
+            def remembered(self):
+                ui.panel("Remembered", tsx="Remembered").show()
+        """,
+        actions={"Chosen": "chosen", "Remembered": "remembered"},
+    )
+    assert runner.open_app({"hint": {"tsx": "Gone", "action": "Remembered"}, "action": "Chosen"}) is True
+    assert [o["title"] for o in fake.notes_of("ui.panel.open")] == ["Chosen"]
+
+
+def test_app_open_with_no_action_chosen_ignores_a_remembered_one(load, fake):
+    runner = load(
+        """
+        import llamarun
+        from llamarun import ui
+
+        class P(llamarun.Plugin):
+            def on_load(self):
+                self.window = ui.panel("Own", tsx="Own")
+
+            def remembered(self):
+                ui.panel("Remembered", tsx="Remembered").show()
+        """,
+        actions={"Remembered": "remembered"},
+    )
+    assert runner.open_app({"hint": {"tsx": "Gone", "action": "Remembered"}, "action": None}) is True
+    assert [o["title"] for o in fake.notes_of("ui.panel.open")] == ["Own"]
+
+
 def test_app_open_calls_on_app_open(load, fake):
     runner = load(
         """

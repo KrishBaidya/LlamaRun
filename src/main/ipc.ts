@@ -445,7 +445,8 @@ export function registerIpc(): void {
   })
   handle('plugins:runAction', (_e, id, action) => pluginHost.runAction(id, action))
   handle('plugins:installApp', (_e, id, action) =>
-    pluginHost.installApp(String(id), typeof action === 'string' && action ? { hint: { action } } : {})
+    // From its plugin page: an action, or null for "Its own window" (undefined: no choice offered).
+    pluginHost.installApp(String(id), action === undefined ? {} : { opener: typeof action === 'string' && action ? action : null })
   )
   handle('plugins:setAppAction', (_e, id, action) => pluginHost.setAppAction(String(id), typeof action === 'string' && action ? action : null))
   handle('plugins:removeApp', (_e, id) => pluginHost.removeApp(String(id)))

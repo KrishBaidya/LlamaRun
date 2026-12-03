@@ -222,8 +222,16 @@ function dressAsApp(entry: PanelEntry): void {
     if (timer) clearTimeout(timer)
     timer = setTimeout(save, 400)
   }
-  // Looking at the app clears its badge.
+  // Looking at the app clears its badge, but not the focus it gets as it opens: a count set while it was closed
+  // shows on its new taskbar button until the user comes back to it (or the plugin clears it).
+  let openedAt = win.isVisible() ? 0 : Date.now()
+  const shown = (): void => {
+    openedAt = Date.now()
+    // The taskbar button exists only now.
+    setImmediate(() => showBadge(entry))
+  }
   const seen = (): void => {
+    if (Date.now() - openedAt < 1500) return
     if (!badges.has(record.id)) return
     badges.delete(record.id)
     showBadge(entry)
@@ -232,6 +240,7 @@ function dressAsApp(entry: PanelEntry): void {
   win.on('resize', later)
   win.on('close', save)
   win.on('focus', seen)
+  win.on('show', shown)
   showBadge(entry)
   entry.untrack = () => {
     if (timer) clearTimeout(timer)
@@ -239,6 +248,7 @@ function dressAsApp(entry: PanelEntry): void {
     win.off('resize', later)
     win.off('close', save)
     win.off('focus', seen)
+    win.off('show', shown)
   }
 }
 
@@ -276,9 +286,16 @@ export function appWindowOpen(pluginId: string): boolean {
 /** Each app's taskbar badge count (ui.badge), kept until its window gets focus, so it shows once the window opens. */
 const badges = new Map<string, number>()
 
+// Notifications turned off or the app removed (its window open or not): its badge goes.
+pluginApps.on('changed', (id) => {
+  if (pluginApps.allows(id, 'notifications') || !badges.delete(id)) return
+  for (const e of panels.values()) if (e.plugin.id === id && e.app) showBadge(e)
+})
+
 function showBadge(entry: PanelEntry): void {
   if (process.platform !== 'win32' || entry.win.isDestroyed()) return
-  const count = badges.get(entry.plugin.id) ?? 0
+  // Checked again as it is drawn: only while the user lets the app notify.
+  const count = pluginApps.allows(entry.plugin.id, 'notifications') ? badges.get(entry.plugin.id) ?? 0 : 0
   const pixels = count > 0 ? badgeBitmap(count, 32) : null
   if (!pixels) {
     entry.win.setOverlayIcon(null, '')

@@ -6,7 +6,7 @@
 // themselves because it is the same plugin.
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, relative, resolve } from 'node:path'
 import { app, globalShortcut, Menu, nativeImage, shell, Tray, type ShortcutDetails } from 'electron'
 import type { PluginAppInfo, PluginAppPermission } from '@shared/types'
@@ -50,8 +50,13 @@ export function pluginAppArg(argv: readonly string[]): string | null {
 export function pluginActionArg(argv: readonly string[]): string | null {
   const arg = argv.find((a) => a.startsWith(`${ACTION_ARG}=`) || a.startsWith(`"${ACTION_ARG}=`))
   const action = arg?.replace(/^"(.*)"$/, '$1').slice(ACTION_ARG.length + 1)
+  return action && isTaskAction(action) ? action : null
+}
+
+/** An action that can be a jump-list task: short, one line, no quotes or trailing backslash (it must survive a command line). */
+export function isTaskAction(action: string): boolean {
   // eslint-disable-next-line no-control-regex
-  return action && action.length <= 100 && !/[\u0000-\u001f"]/.test(action) ? action : null
+  return action.length > 0 && action.length <= 100 && !/[\u0000-\u001f\u007f"]/.test(action) && !action.endsWith('\\') && action.trim() === action
 }
 
 /** A task on an app's jump list (Electron's JumpListItem of type "task"). */
@@ -68,7 +73,7 @@ export interface JumpTask {
 /** The jump-list tasks for an installed app: one per action, each running it through --plugin-action. */
 export function jumpTasksFor(record: { id: string; name: string; icon: string }, actions: readonly string[], launcher: { target: string; args: string[] }): JumpTask[] {
   return actions
-    .filter((a) => a && a.length <= 100 && !a.includes('"'))
+    .filter(isTaskAction)
     .slice(0, MAX_JUMP_TASKS)
     .map((action) => ({
       type: 'task',
@@ -97,15 +102,20 @@ export function sourceAppArg(argv: readonly string[]): string | null {
 }
 
 /** Each app's own AppUserModelID: its own taskbar button, grouping and pins. */
-export function aumidFor(id: string): string {
+export function aumidFor(id: string, profile: string | undefined = process.env.LLAMARUN_USER_DATA): string {
   const clean = id.replace(/[^A-Za-z0-9.-]/g, '-')
   const suffix = clean === id ? '' : `-${createHash('sha1').update(id).digest('hex').slice(0, 6)}`
-  return `${AUMID_PREFIX}${clean}${suffix}`.slice(0, 128)
+  // A separate profile (LLAMARUN_USER_DATA) gets ids of its own, so its jump lists and buttons don't mix with the user's.
+  const scope = profile ? `.p${createHash('sha1').update(profile.toLowerCase()).digest('hex').slice(0, 8)}` : ''
+  return `${AUMID_PREFIX}${clean}${suffix}`.slice(0, 128 - scope.length) + scope
 }
 
 /** One command-line argument, quoted for Windows when it needs to be. */
 function quote(arg: string): string {
-  return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg
+  if (arg && !/[\s"]/.test(arg)) return arg
+  // CommandLineToArgvW's rules: backslashes are literal unless they come before a quote (or the closing one).
+  const body = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')
+  return `"${body}"`
 }
 
 export function commandLine(target: string, args: string[]): string {
@@ -257,6 +267,22 @@ export interface PluginWindows {
 export const NO_WINDOWS: PluginWindows = { panel: false }
 
 const PANEL_CALL = /\bui\s*\.\s*panel\s*\(/
+// `from llamarun.ui import panel` (also `import Panel, panel as p`, or in parentheses over several lines).
+const PANEL_IMPORT = /^[ \t]*from[ \t]+llamarun\.ui[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)/gm
+const SCAN_MAX_FILE_BYTES = 500_000
+
+/** Does this Python source open a Llama Run window? Comments don't count. */
+export function opensPanel(source: string): boolean {
+  const code = source.replace(/^[ \t]*#.*$/gm, '')
+  if (PANEL_CALL.test(code)) return true
+  for (const match of code.matchAll(PANEL_IMPORT)) {
+    for (const part of match[1].replace(/[()]/g, '').split(',')) {
+      const m = /^\s*panel(?:\s+as\s+([A-Za-z_]\w*))?\s*$/.exec(part.replace(/#.*$/gm, ''))
+      if (m && new RegExp(`(^|[^\\w.])${m[1] ?? 'panel'}\\s*\\(`, 'm').test(code.replace(match[0], ''))) return true
+    }
+  }
+  return false
+}
 const SCAN_SKIP = new Set(['.deps', '__pycache__', '.git', '.venv', 'node_modules', 'tests', '.pytest_cache'])
 const SCAN_EXTENSIONS = new Set(['.py', '.pyw'])
 const SCAN_MAX_FILES = 200
@@ -282,15 +308,19 @@ export function windowsOf(folder: string, declaredPanels: Record<string, string>
     for (const name of names) {
       if (SCAN_SKIP.has(name) || files >= SCAN_MAX_FILES || bytes >= SCAN_MAX_BYTES) continue
       const full = join(dir, name)
-      let st: ReturnType<typeof statSync>
+      let st: ReturnType<typeof lstatSync>
       try {
-        st = statSync(full)
+        // lstat: links (and junctions) are never followed out of the plugin's folder.
+        st = lstatSync(full)
       } catch {
         continue
       }
+      if (st.isSymbolicLink()) continue
       if (st.isDirectory()) {
         walk(full, depth + 1)
-      } else if (SCAN_EXTENSIONS.has(extname(name).toLowerCase())) {
+      } else if (st.isFile() && SCAN_EXTENSIONS.has(extname(name).toLowerCase())) {
+        // Sized before reading: a huge file is skipped, and the total stays under the cap.
+        if (st.size > SCAN_MAX_FILE_BYTES || bytes + st.size > SCAN_MAX_BYTES) continue
         files++
         bytes += st.size
         let text: string
@@ -299,7 +329,7 @@ export function windowsOf(folder: string, declaredPanels: Record<string, string>
         } catch {
           continue
         }
-        if (!found.panel && PANEL_CALL.test(text)) found.panel = true
+        if (!found.panel && opensPanel(text)) found.panel = true
       }
       if (found.panel) return
     }
@@ -356,6 +386,8 @@ export interface InstalledApp {
   /** The keyboard shortcut it declares (used with the "shortcut" permission). */
   shortcut?: string
   panel?: AppPanelHint
+  /** The action the user chose to open it with on its plugin page (null: its own window). Wins over the one remembered in `panel`. */
+  opener?: string | null
   bounds?: AppBounds
   /** Kept above other windows (with "always_on_top"). */
   pinned?: boolean
@@ -389,11 +421,21 @@ export interface AppDeps {
   now(): number
 }
 
-/** The shortcuts Llama Run wrote, for its uninstaller (resources/installer.nsh). */
-export const SHORTCUT_LIST = 'shortcuts.txt'
+function iconUrl(cache: Map<string, string>, record: InstalledApp, read: (path: string) => Buffer | null): { icon?: string } {
+  const key = `${record.icon}|${record.iconHash}`
+  let url = cache.get(key)
+  if (url === undefined) {
+    const bytes = record.iconHash === 'default' ? null : read(record.icon)
+    url = bytes ? `data:image/x-icon;base64,${bytes.toString('base64')}` : ''
+    cache.set(key, url)
+  }
+  return url ? { icon: url } : {}
+}
 
 export class PluginApps extends EventEmitter<{ changed: [string] }> {
   private apps: Record<string, InstalledApp> | null = null
+  /** Installed apps' .ico files as data: URLs, by file and hash (read once). */
+  private readonly iconUrls = new Map<string, string>()
 
   constructor(private readonly deps: AppDeps) {
     super()
@@ -413,9 +455,6 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
 
   private save(id: string): void {
     this.deps.files.write(join(this.deps.dataDir(), 'apps.json'), JSON.stringify(this.store, null, 2))
-    // The uninstaller can't read JSON: it deletes the shortcuts listed here (UTF-16LE, one per line; resources/installer.nsh).
-    const lines = this.list().flatMap((a) => a.shortcuts)
-    this.deps.files.write(join(this.deps.dataDir(), SHORTCUT_LIST), Buffer.from(lines.map((l) => `${l}\r\n`).join(''), 'utf16le'))
     this.emit('changed', id)
   }
 
@@ -512,6 +551,21 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
     this.save(id)
   }
 
+  /** The user's own choice of what opens it (null: its own window), which nothing it opens later changes. */
+  setOpener(id: string, action: string | null): void {
+    const record = this.get(id)
+    if (!record || record.opener === action) return
+    record.opener = action
+    this.save(id)
+  }
+
+  /** The action that opens its window: the user's choice, else the one that opened it before, else the one it declares. */
+  openerOf(id: string, declared?: string): string | null {
+    const record = this.get(id)
+    if (record && record.opener !== undefined) return record.opener
+    return record?.panel?.action ?? declared ?? null
+  }
+
   /** Remembers which window is the app's, so it opens as the app however it is opened. */
   setPanel(id: string, panel: AppPanelHint): void {
     const record = this.get(id)
@@ -539,11 +593,12 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
     return {
       name: spec.name,
       declared: spec.declared,
-      opensWith: record?.panel?.action ?? spec.action,
+      opensWith: (record ? this.openerOf(spec.id, spec.action) : spec.action) ?? undefined,
       installed: !!record,
       permissions: spec.permissions.map((id) => ({ id, ...APP_PERMISSIONS[id] })),
       granted: record?.granted ?? [],
-      ...(spec.shortcut ? { shortcut: spec.shortcut } : {})
+      ...(spec.shortcut ? { shortcut: spec.shortcut } : {}),
+      ...(record ? iconUrl(this.iconUrls, record, this.deps.files.read) : {})
     }
   }
 
@@ -685,7 +740,8 @@ export interface ExtrasDeps {
   unregisterShortcut(accelerator: string): void
   addTray(icon: string, name: string, open: () => void, hide: () => void): { destroy(): void }
   /** Sets the jump list of the taskbar button with this AppUserModelID (null clears it). */
-  setJumpList?(aumid: string, tasks: JumpTask[] | null): void
+  /** Returns false when Windows refused it (it is tried again on the next sync). */
+  setJumpList?(aumid: string, tasks: JumpTask[] | null): boolean
   /** What a jump-list task runs, before its arguments. */
   launcher?(): { target: string; args: string[] }
   log(message: string): void
@@ -745,15 +801,15 @@ export class AppExtras {
     if (!setJumpList || !launcher) return
     for (const id of [...this.jumpLists.keys()]) {
       if (wanted.has(id)) continue
-      setJumpList(aumidFor(id), null)
-      this.jumpLists.delete(id)
+      if (setJumpList(aumidFor(id), null)) this.jumpLists.delete(id)
     }
     for (const a of wanted.values()) {
       const tasks = jumpTasksFor(a, this.actionsOf(a.id), launcher())
       const key = JSON.stringify(tasks)
       if (this.jumpLists.get(a.id) === key) continue
-      setJumpList(aumidFor(a.id), tasks.length ? tasks : null)
-      this.jumpLists.set(a.id, key)
+      // Only a list Windows took is remembered, so a failed one is written again next time.
+      if (setJumpList(aumidFor(a.id), tasks.length ? tasks : null)) this.jumpLists.set(a.id, key)
+      else this.jumpLists.delete(a.id)
     }
   }
 
@@ -787,16 +843,19 @@ export const realExtrasDeps = (log: (message: string) => void): ExtrasDeps => ({
     return { destroy: () => tray.destroy() }
   },
   setJumpList: (aumid, tasks) => {
-    if (process.platform !== 'win32') return
+    if (process.platform !== 'win32') return true
     // Electron writes the jump list of the process's AppUserModelID: lend it this app's for the call. All of this is
     // synchronous, so no window is created under the borrowed id.
     const own = LLAMARUN_AUMID
     try {
       app.setAppUserModelId(aumid)
       const result = app.setJumpList(tasks ? [{ type: 'tasks', items: tasks }] : null)
-      if (result !== 'ok') log(`jump list for ${aumid}: ${result}`)
+      if (result === 'ok') return true
+      log(`jump list for ${aumid}: ${result}`)
+      return false
     } catch (err) {
       log(`jump list for ${aumid}: ${(err as Error).message}`)
+      return false
     } finally {
       app.setAppUserModelId(own)
     }

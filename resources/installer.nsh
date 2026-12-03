@@ -1,66 +1,19 @@
 ; Uninstalling Llama Run deletes the Start menu and desktop shortcuts it wrote for plugin apps
-; (src/main/plugins/apps.ts lists them in PluginApps\shortcuts.txt, UTF-16LE, one per line).
+; (src/main/plugins/apps.ts). uninstall-app-shortcuts.ps1 checks each .lnk in those two folders and deletes only
+; the ones that run this install's Llama Run.exe with --plugin-app, so a stray or look-alike link is never touched.
 ; Updates run the old uninstaller too, so those are skipped.
-
-; Deletes each .lnk listed in LIST that sits directly in START or DESK. Nothing else is touched.
-!macro LlamaRunDeleteListedShortcuts LIST START DESK
-  Push $R0
-  Push $R1
-  Push $R2
-  Push $R3
-  ${If} ${FileExists} "${LIST}"
-    ClearErrors
-    FileOpen $R0 "${LIST}" r
-    ${IfNot} ${Errors}
-      ${Do}
-        ClearErrors
-        FileReadUTF16LE $R0 $R1
-        ${If} ${Errors}
-          ${Break}
-        ${EndIf}
-        ; Drop the line break.
-        ${Do}
-          StrCpy $R2 $R1 1 -1
-          ${If} $R2 == "$\r"
-          ${OrIf} $R2 == "$\n"
-            StrCpy $R1 $R1 -1
-          ${Else}
-            ${Break}
-          ${EndIf}
-        ${Loop}
-        StrCpy $R2 $R1 4 -4
-        ${If} $R2 == ".lnk"
-          ; Its folder: everything before the last backslash.
-          StrCpy $R3 0
-          ${Do}
-            IntOp $R3 $R3 - 1
-            StrCpy $R2 $R1 1 $R3
-            ${If} $R2 == "\"
-            ${OrIf} $R2 == ""
-              ${Break}
-            ${EndIf}
-          ${Loop}
-          ${If} $R2 == "\"
-            StrCpy $R2 $R1 $R3
-            ${If} $R2 == "${START}"
-            ${OrIf} $R2 == "${DESK}"
-              Delete "$R1"
-            ${EndIf}
-          ${EndIf}
-        ${EndIf}
-      ${Loop}
-      FileClose $R0
-    ${EndIf}
-  ${EndIf}
-  Pop $R3
-  Pop $R2
-  Pop $R1
-  Pop $R0
-!macroend
 
 !macro customUnInstall
   ${ifNot} ${isUpdated}
+    ; Apps are per user, even when Llama Run is installed for everyone.
     SetShellVarContext current
-    !insertmacro LlamaRunDeleteListedShortcuts "$APPDATA\${PRODUCT_NAME}\PluginApps\shortcuts.txt" "$SMPROGRAMS" "$DESKTOP"
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\uninstall-app-shortcuts.ps1" "${BUILD_RESOURCES_DIR}\uninstall-app-shortcuts.ps1"
+    nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\uninstall-app-shortcuts.ps1" -Exe "$INSTDIR\${APP_EXECUTABLE_FILENAME}" -StartMenu "$SMPROGRAMS" -Desktop "$DESKTOP"'
+    Pop $0
+    ; The rest of the uninstaller expects the context it started with.
+    ${if} $installMode == "all"
+      SetShellVarContext all
+    ${endif}
   ${endIf}
 !macroend

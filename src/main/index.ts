@@ -186,6 +186,8 @@ if (!app.requestSingleInstanceLock()) {
     // A plugin app's shortcut: its plugin starts right away and opens its window; nothing else is shown.
     later(launchApp ? 0 : 3000, async () => {
       await installBundledPlugins()
+      // Its first window, even one opened while its plugin loads, is the app's.
+      if (launchApp && !launchAction) pluginHost.expectApp(launchApp)
       await pluginHost.start()
       // Installed apps' keyboard shortcuts and tray icons (the ones the user allowed).
       pluginHost.startApps()

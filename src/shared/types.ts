@@ -924,6 +924,8 @@ export interface PluginAppInfo {
   granted: PluginAppPermission[]
   /** Its keyboard shortcut, when it declares one. */
   shortcut?: string
+  /** Installed: the icon its shortcuts and window use (its app icon, icon.png or its initial), as a data: URL. */
+  icon?: string
 }
 
 export interface PluginInfo {
