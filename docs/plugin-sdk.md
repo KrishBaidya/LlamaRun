@@ -502,7 +502,7 @@ count = llamarun.plugins.get("ui_showcase").add_note("from another plugin")
 llamarun.plugins.available()              # your dependencies, whether they run, and what they expose
 ```
 
-Arguments and return values must be JSON-serialisable. Errors come back as `PluginError`, and calls time out after 60 s (`plugins.get(module, timeout=…)`).
+Arguments and return values must be JSON-serialisable. Errors come back as `PluginError`, and calls time out after 60 s (`plugins.get(module, timeout=…)`). Inside an exposed method, `llamarun.plugins.caller()` says who called it: `"app"` for Llama Run itself, or the calling plugin's module. A service only Llama Run should use (one that spends your plugin's model allowance, say) can refuse other callers.
 
 ### Events
 

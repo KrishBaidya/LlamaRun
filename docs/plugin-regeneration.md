@@ -49,7 +49,7 @@ Return the complete files of the new version (relative paths, text). Files of th
 aren't returned are deleted (except `plugin.json`). Keep `entry.module` the same: it names the
 plugin's data folder.
 
-The call may take up to 10 minutes. Raise an exception (or return no files) to decline.
+The call may take up to 10 minutes. Raise an exception to decline: the repair then patches the plugin as usual, on the same attempt. Returning no files counts as a failed rebuild. Plugin Creator answers only Llama Run (`llamarun.plugins.caller() == "app"`), never a plugin that depends on it.
 
 ## What the host does with it
 

@@ -412,6 +412,20 @@ def test_exposed_services_and_subscriptions(load, fake):
     assert llamarun.plugins.get("jarvis").speak("x") == "jarvis.speak('x',)"
 
 
+def test_an_exposed_method_knows_its_caller(load):
+    runner = load("""
+        import llamarun
+        class P(llamarun.Plugin):
+            @llamarun.expose
+            def who(self):
+                return llamarun.plugins.caller()
+    """, module="mod_who")
+    assert runner.call_service("who", [], {}, "app") == "app"
+    assert runner.call_service("who", [], {}, "other_plugin") == "other_plugin"
+    assert runner.call_service("who", [], {}) == ""
+    assert llamarun.plugins.caller() == ""  # reset after each call
+
+
 def test_shared_update_retries_on_conflict(fake):
     store = {"value": 1, "version": 1}
     conflicts = [True]

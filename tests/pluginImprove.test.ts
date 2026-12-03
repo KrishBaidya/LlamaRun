@@ -205,6 +205,18 @@ describe('the requirements ledger and rebuilding', () => {
     expect(ledger.ledgerOf('names_regen').patches).toBe(0)
   }, 120_000)
 
+  it('reports a declined rebuild as skipped, so the repair patches instead', async () => {
+    install('names_declined')
+    host.services['plugin_creator.regenerate'] = () => {
+      throw new Error('Plugin Creator needs the llm permission to rebuild plugins')
+    }
+    expect(await repair.regeneratePlugin('names_declined', '6 patches')).toEqual({
+      status: 'skipped',
+      detail: "Plugin Creator didn't rebuild it: Plugin Creator needs the llm permission to rebuild plugins"
+    })
+    delete host.services['plugin_creator.regenerate']
+  })
+
   it('says so when Plugin Creator can’t rebuild yet', async () => {
     install('names_noregen')
     expect(await repair.regeneratePlugin('names_noregen', '6 patches')).toEqual({ status: 'skipped', detail: 'Plugin Creator has no regenerate service' })

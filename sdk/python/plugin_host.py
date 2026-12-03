@@ -38,7 +38,7 @@ from pathlib import Path  # noqa: E402
 from typing import Any, Callable, Dict, List, Optional  # noqa: E402
 
 import llamarun  # noqa: E402
-from llamarun import _rpc, _sandbox, app, chats, events, settings, tools, ui  # noqa: E402
+from llamarun import _rpc, _sandbox, app, chats, events, plugins, settings, tools, ui  # noqa: E402
 from llamarun.types import SessionContext, StopContext, TextGenerationContext, TextGenerationResult, ToolCallContext, ToolCallResult  # noqa: E402
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -507,13 +507,18 @@ class PluginRunner:
             raise RpcError(f"{action} failed: {exc}") from exc
         return True
 
-    def call_service(self, method: str, args: List[Any], kwargs: Dict[str, Any]) -> Any:
+    def call_service(self, method: str, args: List[Any], kwargs: Dict[str, Any], caller: str = "") -> Any:
         if self.instance is None:
             raise RpcError(f"{self.name} is not loaded")
         attr = self.services.get(method)
         if attr is None:
             raise RpcError(f'{self.module} does not expose "{method}" (mark it with @llamarun.expose)')
-        return getattr(self.instance, attr)(*args, **kwargs)
+        # Who asked (Llama Run's "app" or a dependent plugin's module): llamarun.plugins.caller().
+        token = plugins._caller.set(caller)
+        try:
+            return getattr(self.instance, attr)(*args, **kwargs)
+        finally:
+            plugins._caller.reset(token)
 
     def _tool_specs(self) -> List[dict]:
         if self.instance is None:
@@ -648,7 +653,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "events.stop": lambda p: runner.stop(str(p.get("chat_id", "")), str(p.get("cwd", "")), str(p.get("response_text", "")), bool(p.get("again"))),
         "events.custom": lambda p: runner.custom(p["action"]),
         "events.deliver": lambda p: events._deliver(p["topic"], p.get("data"), p.get("source", "")),
-        "services.call": lambda p: runner.call_service(p["method"], p.get("args") or [], p.get("kwargs") or {}),
+        "services.call": lambda p: runner.call_service(p["method"], p.get("args") or [], p.get("kwargs") or {},
+                                                       str(p.get("caller") or "")),
         "tools.call": lambda p: runner.call_tool(str(p.get("name", "")), p.get("arguments") or {}),
         "settings.changed": lambda p: list(settings._apply(p.get("values") or {})),
         "ui.event": runner.ui_event,
