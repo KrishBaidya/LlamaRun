@@ -56,6 +56,29 @@ export function transcriptOf(messages: ChatMessage[], previousSummary: string | 
   return previousSummary ? `Earlier summary:\n${previousSummary}\n\nConversation since then:\n${body}` : body
 }
 
+/**
+ * The messages to summarise in parts that each fit `maxChars`, oldest first, so a long stretch is
+ * summarised part by part (each with the summary so far) instead of losing its start. Only a single
+ * message longer than a whole part is cut, keeping its end.
+ */
+export function transcriptChunks(messages: ChatMessage[], maxChars: number): ChatMessage[][] {
+  const chunks: ChatMessage[][] = []
+  let current: ChatMessage[] = []
+  let size = 0
+  for (const m of messages) {
+    const length = transcriptOf([m], undefined, Number.MAX_SAFE_INTEGER).length + 2
+    if (current.length && size + length > maxChars) {
+      chunks.push(current)
+      current = []
+      size = 0
+    }
+    current.push(m)
+    size += length
+  }
+  if (current.length) chunks.push(current)
+  return chunks
+}
+
 export function compactionRequest(transcript: string, instructions?: string): string {
   const focus = instructions?.trim() ? `\n\nThe user asked the summary to focus on: ${instructions.trim()}` : ''
   return `Here is the conversation to summarise.${focus}\n\n<conversation>\n${transcript}\n</conversation>`

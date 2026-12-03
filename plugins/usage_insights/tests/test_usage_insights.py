@@ -31,7 +31,7 @@ def test_days_come_from_the_setting_or_a_one_off_argument():
     try:
         assert U.setting_days() == 14
         assert U.parse_days("7") == 7
-        assert U.parse_days(" 9000 ") == 365
+        assert U.parse_days(" 9000 ") == 90  # the 90 days Llama Run keeps
         assert U.parse_days("") is None and U.parse_days("week") is None
     finally:
         settings._reset()

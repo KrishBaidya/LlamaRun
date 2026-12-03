@@ -37,4 +37,13 @@ describe('compaction', () => {
     expect(text).toContain('the end')
     expect(text).toContain('[…earlier part cut…]')
   })
+
+  // A large manual compaction kept only the newest part of what it covered, so the start was lost unread.
+  it('splits a stretch too long for one request into parts, oldest first, losing none of it', async () => {
+    const { transcriptChunks } = await import('../src/main/chats/compact')
+    const messages = ['one', 'two', 'three', 'four'].map((w) => msg('user', w.repeat(10)))
+    const parts = transcriptChunks(messages, 70)
+    expect(parts.length).toBeGreaterThan(1)
+    expect(parts.flat()).toEqual(messages)
+  })
 })

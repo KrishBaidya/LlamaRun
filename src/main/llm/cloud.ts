@@ -197,7 +197,7 @@ export async function generateCloud(
       turns.push(turn)
     })
     keepNewestImages(turns)
-    clearOldResults(turns)
+    clearOldResults(turns, undefined, undefined, (name) => bridge?.tools.some((t) => t.name === name && t.readOnly === true) === true)
   }
 
   let output = ''

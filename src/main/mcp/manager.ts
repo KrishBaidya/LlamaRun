@@ -146,7 +146,7 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
       for (const tool of conn.tools) {
         let name = tool.name
         if (seen.has(name)) {
-          const base = `${conn.config.name.replace(/[^A-Za-z0-9_-]/g, '_')}_${tool.name}`.slice(0, 64)
+          const base = `${tool.server.replace(/[^A-Za-z0-9_-]/g, '_')}_${tool.name}`.slice(0, 64)
           name = base
           for (let n = 2; seen.has(name); n++) name = `${base.slice(0, 64 - String(n).length - 1)}_${n}`
         }

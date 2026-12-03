@@ -12,7 +12,7 @@ import { MAX_TOOL_RESULT_CHARS } from '../llm/toolPayload'
 import { renderHtml } from './render'
 import * as processes from './processes'
 import { sandboxNote, sandboxOn, spawnSandboxed } from './sandbox'
-import { formatPage, globFiles, grepFiles, listDir } from './search'
+import { formatPage, globFiles, grepFiles, listDir, SPILLED } from './search'
 import { webSearch } from './webSearch'
 import { generateImage } from './imageGen'
 import type { McpToolResult } from '../mcp/manager'
@@ -448,7 +448,11 @@ const allowedFolders = new Map<string, Set<string>>()
  */
 async function approveFile(path: string, write: boolean, chatId: string | undefined, folder = false, project?: string): Promise<void> {
   const own = [...(write ? [skillWorkspace()] : [skillWorkspace(), userDataPath('Attachments')]), ...(project ? [project] : [])]
-  if (own.some((folder) => inside(path, folder))) return
+  // Saved tool results are in the workspace too, but only this chat's are its own: other chats' may hold
+  // their mail or documents, so reaching them is asked like any of the user's files.
+  const spilled = join(skillWorkspace(), SPILLED)
+  const othersResults = inside(path, spilled) && !(chatId && inside(path, join(spilled, chatId.replace(/[^\w-]/g, '_'))))
+  if (!othersResults && own.some((folder) => inside(path, folder))) return
   const allowed = chatId ? allowedFolders.get(chatId) : undefined
   if (allowed && [...allowed].some((folder) => inside(path, folder))) return
   const answer = await askApproval(chatId, {

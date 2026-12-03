@@ -17,6 +17,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import socket
 import threading
 import time
 from collections import deque
@@ -25,10 +26,12 @@ from typing import Callable, Dict, Iterable, Optional, Set, Tuple
 _PSL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "public_suffix_list.dat")
 _psl: Optional[Tuple[Set[str], Set[str], Set[str]]] = None
 _psl_lock = threading.Lock()
+#: The list couldn't be read: every host name counts as its own site (never merged with neighbours).
+_psl_missing = False
 
 
 def _load_psl() -> Tuple[Set[str], Set[str], Set[str]]:
-    global _psl
+    global _psl, _psl_missing
     with _psl_lock:
         if _psl is None:
             rules, wild, exceptions = set(), set(), set()
@@ -45,7 +48,7 @@ def _load_psl() -> Tuple[Set[str], Set[str], Set[str]]:
                         else:
                             rules.add(rule)
             except OSError:
-                pass
+                _psl_missing = True
             _psl = (rules, wild, exceptions)
         return _psl
 
@@ -68,6 +71,10 @@ def registrable_domain(host: str) -> str:
     if len(labels) < 2:
         return host
     rules, wild, exceptions = _load_psl()
+    if _psl_missing:
+        # Without the list, example.co.uk and evil.github.io would collapse to co.uk and github.io and
+        # one tenant would vouch for all the others: each full host name stands alone instead.
+        return host
     # The longest matching public suffix (the default rule "*" makes it at least the last label).
     suffix_len = 1
     for i in range(len(labels)):
@@ -120,7 +127,9 @@ class Watch:
         self._reported: Set[Tuple[str, str]] = set()
         self._calls: deque = deque()
         self._lock = threading.Lock()
-        self._lookups: Dict[int, float] = {}
+        self._lookups: Dict[int, Tuple[float, str]] = {}
+        self._resolved: Dict[str, Set[str]] = {}
+        self._local = threading.local()
         #: What the last refusal was about: (kind, target), for the app to ask about.
         self.last_block: Optional[Tuple[str, str]] = None
         #: Test runs (mined tests): every effect outside the plugin's own folders is recorded and refused.
@@ -227,16 +236,45 @@ class Watch:
         return self._count()
 
     def lookup(self, host: str) -> Optional[str]:
-        self._lookups[threading.get_ident()] = time.monotonic()
+        if getattr(self._local, "resolving", False):
+            return None  # our own check of a looked-up name's addresses (see connect)
+        if isinstance(host, bytes):
+            host = host.decode("ascii", "replace")
+        self._lookups[threading.get_ident()] = (time.monotonic(), str(host or ""))
         return self._host(host)
+
+    def _addresses(self, host: str) -> Set[str]:
+        """The addresses a name resolves to (asked once per name; the system caches DNS anyway)."""
+        cached = self._resolved.get(host)
+        if cached is not None:
+            return cached
+        found: Set[str] = set()
+        self._local.resolving = True
+        try:
+            for info in socket.getaddrinfo(host, None):
+                found.add(str(ipaddress.ip_address(info[4][0].split("%", 1)[0])))
+        except (OSError, ValueError, UnicodeError):
+            pass
+        finally:
+            self._local.resolving = False
+        self._resolved[host] = found
+        return found
 
     def connect(self, address) -> Optional[str]:
         host = address[0] if isinstance(address, tuple) and address else address
         if not isinstance(host, str):
             return None
-        # A connection right after a name lookup on this thread goes to that name's address.
-        if time.monotonic() - self._lookups.get(threading.get_ident(), 0) < 30:
-            return self._count()
+        # A connection right after a name lookup on this thread, to one of that name's addresses, was
+        # checked as the name. Any other address is checked on its own: looking up an allowed name
+        # doesn't open the way to an unrelated one.
+        at, name = self._lookups.get(threading.get_ident(), (0.0, ""))
+        if name and time.monotonic() - at < 30:
+            try:
+                address_text = str(ipaddress.ip_address(host.split("%", 1)[0]))
+            except ValueError:
+                address_text = None
+            if address_text is not None and address_text in self._addresses(name):
+                return self._count()
         return self._host(host)
 
     def _host(self, host) -> Optional[str]:

@@ -56,6 +56,11 @@ export interface Registry {
   closure(project: string, version: string): Promise<string[]>
   /** Installs exactly that wheel (no dependencies, hash required) into `target`. */
   installWheel(project: string, version: string, file: WheelFile, target: string): Promise<void>
+  /**
+   * What project==version requires that the packages already in `deps` don't satisfy ("idna>=3.7 (has 3.4)").
+   * The wheel goes in without its dependencies, so a release that needs newer ones can't be put in alone.
+   */
+  unmet(project: string, version: string, deps: string): Promise<string[]>
 }
 
 export interface Installed {
@@ -222,6 +227,8 @@ export async function planUpgrade(
   const dropped = [...a].filter((x) => !b.has(x))
   if (added.length || dropped.length)
     return { status: 'refuse', installed, candidate, reasons: [`it changes the packages it needs (${[...added.map((x) => `+${x}`), ...dropped.map((x) => `-${x}`)].join(', ')})`] }
+  const unmet = await registry.unmet(installed.name, candidate.release.version, deps)
+  if (unmet.length) return { status: 'refuse', installed, candidate, reasons: [`it needs newer versions of packages it uses (${unmet.join(', ')})`] }
   const readyAt = candidate.file.uploadedAt + requiredAge(oldPublisher, newPublisher)
   if (now < readyAt) return { status: 'offer', installed, candidate, readyAt, reasons: [`${candidate.release.version} is too new to install by itself`] }
   return { status: 'install', installed, candidate, readyAt, reasons: [] }
@@ -328,6 +335,27 @@ function pip(args: string[], cwd: string): Promise<string> {
 
 const PYPI = 'https://pypi.org'
 
+/** Reads pip's dry-run report and says which of the candidate's requirements the packages in a folder don't meet. */
+const UNMET_SCRIPT = String.raw`
+import json, re, sys
+from importlib.metadata import distributions
+from pip._vendor.packaging.requirements import Requirement
+norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()
+report, deps, project = sys.argv[1], sys.argv[2], norm(sys.argv[3])
+have = {norm(d.metadata["Name"]): d.version for d in distributions(path=[deps]) if d.metadata["Name"]}
+items = json.load(open(report, encoding="utf-8"))["install"]
+cand = next((i for i in items if norm(i["metadata"]["name"]) == project), None)
+out = []
+for text in (cand or {}).get("metadata", {}).get("requires_dist") or []:
+    req = Requirement(text)
+    if req.marker is not None and not req.marker.evaluate({"extra": ""}):
+        continue
+    version = have.get(norm(req.name))
+    if version is not None and req.specifier and not req.specifier.contains(version, prereleases=True):
+        out.append(f"{req.name}{req.specifier} (has {version})")
+print(json.dumps(out))
+`
+
 export const pypi: Registry = {
   async releases(project) {
     const res = await fetch(`${PYPI}/pypi/${encodeURIComponent(project)}/json`)
@@ -354,6 +382,27 @@ export const pypi: Registry = {
       await pip(['install', '--dry-run', '--quiet', '--ignore-installed', '--only-binary', ':all:', '--index-url', `${PYPI}/simple`, '--target', join(tmp, 't'), '--report', report, `${project}==${version}`], tmp)
       const data = JSON.parse(readFileSync(report, 'utf8')) as { install: { metadata: { name: string } }[] }
       return data.install.map((i) => normalise(i.metadata.name))
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  },
+  async unmet(project, version, deps) {
+    const tmp = mkdtempSync(join(tmpdir(), 'llamarun-unmet-'))
+    try {
+      const report = join(tmp, 'report.json')
+      await pip(['install', '--dry-run', '--quiet', '--ignore-installed', '--no-deps', '--only-binary', ':all:', '--index-url', `${PYPI}/simple`, '--target', join(tmp, 't'), '--report', report, `${project}==${version}`], tmp)
+      const script = join(tmp, 'unmet.py')
+      writeFileSync(script, UNMET_SCRIPT)
+      const out = await new Promise<string>((done, fail) => {
+        const proc = spawn(pythonExecutable(), ['-I', script, report, deps, project], { cwd: tmp, windowsHide: true })
+        let text = ''
+        let err = ''
+        proc.stdout.on('data', (d) => (text += d))
+        proc.stderr.on('data', (d) => (err += d))
+        proc.on('error', fail)
+        proc.on('close', (code) => (code === 0 ? done(text) : fail(new Error(err.trim().split('\n').slice(-2).join('\n') || `exit ${code}`))))
+      })
+      return JSON.parse(out) as string[]
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }
