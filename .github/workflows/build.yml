@@ -29,9 +29,9 @@ jobs:
       - name: Python SDK tests
         run: npm run test:sdk
 
-      # Only the plugins in this repository: plugins from elsewhere ship only from a release build checked against bundled-plugins.lock.json.
+      # Every bundled plugin's source is in plugins/, so CI stages exactly what the release build ships.
       - name: Stage bundled plugins
-        run: node scripts/bundle-plugins.mjs --local-only
+        run: npm run bundle-plugins
 
       - name: Build installers
         run: npm run build:win

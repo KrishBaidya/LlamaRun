@@ -23,7 +23,7 @@
     "build:win": "npm run build && electron-builder --win",
     "build:unpack": "npm run build && electron-builder --dir",
     "bundle-plugins": "node scripts/bundle-plugins.mjs",
-    "build:release": "node scripts/bundle-plugins.mjs --from ../LlamaRunPythonSamples && npm run build && electron-builder --win --x64"
+    "build:release": "npm run bundle-plugins && npm run build && electron-builder --win --x64"
   },
   "devDependencies": {
     "@fontsource-variable/geist-mono": "^5.3.0",
