@@ -106,7 +106,7 @@ export async function errorOf(res: Response): Promise<ServerError> {
   const code = typeof body?.code === 'string' ? body.code : undefined
   if (res.status === 401 || res.status === 403 || code === 'UNAUTHORIZED') return new ServerError(detail || 'Signed out: sign in again.', 'UNAUTHORIZED', res.status, body)
   if (res.status === 402 || code === 'PLAN_REQUIRED') return new ServerError(detail || 'This needs LlamaRun Pro.', 'PLAN_REQUIRED', res.status, body)
-  if (res.status === 429 || code === 'QUOTA_EXCEEDED') return new ServerError(detail || 'You have used all of this month’s cloud messages.', 'QUOTA_EXCEEDED', res.status, body)
+  if (res.status === 429 || code === 'QUOTA_EXCEEDED') return new ServerError(detail || 'You have used all of this month’s cloud model requests.', 'QUOTA_EXCEEDED', res.status, body)
   if (res.status === 404) return new ServerError(detail || 'Not found on the LlamaRun server.', 'NOT_FOUND', res.status, body)
   if (res.status === 400) return new ServerError(detail || 'The LlamaRun server refused the request.', 'BAD_REQUEST', res.status, body)
   return new ServerError(`LlamaRun server returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`, 'SERVER', res.status, body)

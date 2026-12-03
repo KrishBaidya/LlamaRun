@@ -34,7 +34,7 @@ async function responseError(res: Response): Promise<GenerationError> {
     return new GenerationError(detail || 'This model needs LlamaRun Pro.', 'PLAN_REQUIRED')
   }
   if (res.status === 429 || code === 'QUOTA_EXCEEDED') {
-    return new GenerationError(detail || 'You have used all of this month’s cloud messages.', 'QUOTA_EXCEEDED')
+    return new GenerationError(detail || 'You have used all of this month’s cloud model requests.', 'QUOTA_EXCEEDED')
   }
   return new GenerationError(`LlamaRun server returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`)
 }

@@ -183,8 +183,8 @@ function planHint(message: ChatMessage, pro: boolean, resets: string | null): st
   if (message.errorCode === 'QUOTA_EXCEEDED') {
     const when = resets ? ` Your allowance resets on ${resets}.` : ''
     return pro
-      ? `You’ve used this month’s cloud messages.${when} Local Ollama models keep working.`
-      : `You’ve used this month’s free cloud messages.${when} Upgrade to Pro for more, or use a local Ollama model.`
+      ? `You’ve used this month’s cloud model requests.${when} Local Ollama models keep working.`
+      : `You’ve used this month’s free cloud model requests.${when} Upgrade to Pro for more, or use a local Ollama model.`
   }
   return null
 }

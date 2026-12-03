@@ -655,7 +655,7 @@ export interface PlanInfo {
   currentPeriodEnd: string | null
 }
 
-/** Cloud messages used in the current billing period. */
+/** Cloud model requests made in the current billing period (each request to a cloud model counts, tool rounds included). */
 export interface UsageInfo {
   used: number
   limit: number

@@ -102,7 +102,7 @@ function AccountMenu({ onClose, onHelp }: { onClose: () => void; onHelp: () => v
         <div className="min-w-0 flex-1">
           <div className="truncate font-semibold">{profile?.signedIn ? profile.name || 'Your account' : 'Not signed in'}</div>
           <div className="truncate text-xs text-muted-foreground">
-            {profile?.signedIn ? (usage ? `${tier} · ${usage.used} of ${usage.limit} cloud messages` : tier) : 'Local models need no account'}
+            {profile?.signedIn ? (usage ? `${tier} · ${usage.used} of ${usage.limit} cloud model requests` : tier) : 'Local models need no account'}
           </div>
           {profile?.signedIn && usage && (
             <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-border">
