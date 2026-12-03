@@ -24,6 +24,7 @@ const { hudHost } = await import('../src/main/plugins/ui/hud')
 const toasts: string[] = []
 vi.spyOn(hudHost, 'toast').mockImplementation((_name, params) => void toasts.push(String(params.message)))
 const { validateManifest } = await import('../src/main/plugins/manifest')
+const { monogramBitmap, monogramColour, monogramLetter } = await import('../src/main/plugins/monogram')
 const { AppExtras, NO_WINDOWS, PluginApps, aumidFor, appSpec, commandLine, windowsOf, driftOf, encodeIco, fileNameFor, fitBounds, pluginAppArg, profileArg, sourceAppArg, withoutDrift } = apps
 
 const START = join('F:', 'Users', 'u', 'Start Menu', 'Programs')
@@ -440,6 +441,42 @@ describe('icons', () => {
     expect(ico.readUInt32LE(6 + 12)).toBe(6 + 32) // first image right after the directory
     expect(ico.subarray(6 + 32, 6 + 36)).toEqual(png)
     expect(ico.length).toBe(6 + 32 + 8)
+  })
+
+  it('draws the initial of a plugin with no icon instead of using Llama Run’s', () => {
+    const f = fakes()
+    const monogram = vi.fn((name: string) => Buffer.from(`mono:${name[0]}`))
+    const made = new PluginApps({ ...f.deps, monogram })
+    const record = made.install(spec({ iconFile: undefined }), [])
+    expect(monogram).toHaveBeenCalledWith('Notes', 'notes')
+    expect(record.icon).toMatch(/^F:\\profile\\PluginApps\\notes-[0-9a-f]{16}\.ico$/)
+    expect(f.disk.get(record.icon)?.toString()).toBe('mono:N')
+    // An unreadable icon.png gets the initial too.
+    expect(made.install(spec({ iconFile: 'F:\\plugins\\notes\\broken.png' }), []).icon).toBe(record.icon)
+    // Shipping an icon later rewrites the shortcuts with it.
+    expect(made.refresh(spec())).toBe(true)
+    expect(made.get('notes')!.icon).not.toBe(record.icon)
+  })
+
+  it('picks the letter and colour', () => {
+    expect(monogramLetter('Édith', 'edith')).toBe('E')
+    expect(monogramLetter('日本メモ', 'jp_notes')).toBe('J')
+    expect(monogramLetter('3D viewer', 'x')).toBe('3')
+    expect(monogramLetter('—', '_')).toBeNull()
+    expect(monogramColour('notes')).toEqual(monogramColour('notes'))
+    const colours = new Set(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'].map((id) => monogramColour(id).join()))
+    expect(colours.size).toBeGreaterThan(3)
+  })
+
+  it('renders a letter as white on the colour, inside a rounded square', () => {
+    const size = 64
+    const px = monogramBitmap('H', [0x2f, 0x5d, 0xa8], size)!
+    const at = (x: number, y: number) => [...px.subarray((y * size + x) * 4, (y * size + x) * 4 + 4)]
+    expect(px.length).toBe(size * size * 4)
+    expect(at(0, 0)[3]).toBe(0) // the corner is rounded off
+    expect(at(4, 32)).toEqual([0xa8, 0x5d, 0x2f, 255]) // background, BGRA
+    expect(at(32, 32)).toEqual([255, 255, 255, 255]) // the bar of the H
+    expect(monogramBitmap('é', [0, 0, 0], size)).toBeNull()
   })
 })
 

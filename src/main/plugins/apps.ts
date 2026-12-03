@@ -11,6 +11,7 @@ import { dirname, extname, join, relative, resolve } from 'node:path'
 import { app, globalShortcut, Menu, nativeImage, shell, Tray, type ShortcutDetails } from 'electron'
 import type { PluginAppInfo, PluginAppPermission } from '@shared/types'
 import { iconPath, userDataPath } from '../paths'
+import { monogramBitmap, monogramColour, monogramLetter } from './monogram'
 import { APP_PERMISSION_IDS, type PluginAppManifest } from './manifest'
 
 export const APP_ARG = '--plugin-app'
@@ -340,7 +341,9 @@ export interface AppDeps {
   launcher(): { target: string; args: string[] }
   /** An .ico from a plugin's icon file, or null when it can't be read. */
   toIco(file: string): Buffer | null
-  /** Llama Run's own .ico, for plugins without an icon. */
+  /** An .ico of the plugin's initial (see monogram.ts), for plugins without an icon; null when it has no letter. */
+  monogram?(name: string, id: string): Buffer | null
+  /** Llama Run's own .ico, for plugins with neither an icon nor a letter to draw. */
   defaultIcon(): string
   now(): number
 }
@@ -509,7 +512,7 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
   }
 
   private iconFor(spec: AppSpec): { bytes: Buffer | null; hash: string } {
-    const bytes = spec.iconFile ? this.deps.toIco(spec.iconFile) : null
+    const bytes = (spec.iconFile ? this.deps.toIco(spec.iconFile) : null) ?? this.deps.monogram?.(spec.name, spec.id) ?? null
     return { bytes, hash: bytes ? createHash('sha1').update(bytes).digest('hex').slice(0, 16) : 'default' }
   }
 
@@ -610,6 +613,17 @@ const realDeps: AppDeps = {
     return { target: process.execPath, args }
   },
   toIco: icoFromImage,
+  monogram: (name, id) => {
+    const letter = monogramLetter(name, id)
+    const pixels = letter && monogramBitmap(letter, monogramColour(id), 256)
+    if (!pixels) return null
+    try {
+      const image = nativeImage.createFromBitmap(pixels, { width: 256, height: 256 })
+      return encodeIco([16, 24, 32, 48, 64, 256].map((size) => ({ size, png: (size === 256 ? image : image.resize({ width: size, height: size, quality: 'best' })).toPNG() })))
+    } catch {
+      return null // Llama Run's own icon, rather than no app
+    }
+  },
   defaultIcon: () => iconPath('icon.ico'),
   now: () => Date.now()
 }
