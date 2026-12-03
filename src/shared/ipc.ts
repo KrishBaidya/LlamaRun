@@ -52,7 +52,8 @@ import type {
   SlashCommand,
   ThinkingChoice,
   UiNode,
-  UserProfile
+  UserProfile,
+  PluginAppPermission
 } from './types'
 
 /**
@@ -287,6 +288,11 @@ export interface InvokeChannels {
   'plugins:page': (plugin: string, id: string) => UiNode | null
   /** A callback in a plugin's Settings page. */
   'plugins:pageEvent': (plugin: string, id: string, event: string, payload: unknown, handler?: string) => unknown
+  /** Apps (SDK 1.9): install a plugin as an app (Start menu and desktop), remove it, open it, and its app permissions. */
+  'plugins:installApp': (id: string) => PluginInfo[]
+  'plugins:removeApp': (id: string) => PluginInfo[]
+  'plugins:openApp': (id: string) => void
+  'plugins:setAppPermissions': (id: string, granted: PluginAppPermission[]) => PluginInfo[]
 
   'hud:get': () => HudSnapshot
   'hud:click': (key: string) => void
@@ -507,6 +513,10 @@ export const INVOKE_CHANNELS = [
   'plugins:attach',
   'plugins:page',
   'plugins:pageEvent',
+  'plugins:installApp',
+  'plugins:removeApp',
+  'plugins:openApp',
+  'plugins:setAppPermissions',
   'hud:get',
   'hud:click',
   'hud:dismiss',

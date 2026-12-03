@@ -103,7 +103,7 @@ def test_sdk_version_rules():
         check_sdk_version("1.4", "1.3")
     with pytest.raises(ManifestError):
         check_sdk_version("2.0", "1.3")
-    assert llamarun.__version__ == "1.8"
+    assert llamarun.__version__ == "1.9"
 
 
 def test_manifest_reports_missing_field(tmp_path):
@@ -919,3 +919,84 @@ def test_an_armed_version_may_reach_its_baseline_and_delete_only_what_it_made(tm
     assert result["write_outside"] == "ok" and result["delete_mine"] == "ok" and result["subprocess"] == "ok"
     assert result["overwrite_existing"] == "stopped" and result["delete_existing"] == "stopped"
     assert existing.exists()
+
+
+# --------------------------------------------------------------------- apps (SDK 1.9)
+
+
+def test_app_open_shows_the_app_panel(load, fake):
+    runner = load(
+        """
+        import llamarun
+        from llamarun import ui
+
+        class P(llamarun.Plugin):
+            def on_load(self):
+                ui.panel("Other", tsx="Other")
+                self.window = ui.panel("Notes", tsx="Notes", app=True)
+        """
+    )
+    assert runner.open_app({"hint": {}, "action": None}) is True
+    opened = fake.notes_of("ui.panel.open")
+    assert [o["title"] for o in opened] == ["Notes"] and opened[0]["app"] is True
+
+
+def test_app_open_runs_the_action_that_opens_a_lazy_window(load, fake):
+    runner = load(
+        """
+        import llamarun
+        from llamarun import ui
+
+        class P(llamarun.Plugin):
+            def open_timer(self):
+                ui.panel("Timer", tsx="Timer").show()
+
+            def other(self):
+                ui.panel("Other", tsx="Other").show()
+        """,
+        actions={"Open timer": "open_timer", "Other": "other"},
+    )
+    assert runner.open_app({"hint": {}, "action": "Open timer"}) is True
+    assert [o["title"] for o in fake.notes_of("ui.panel.open")] == ["Timer"]
+    # Next time the window exists: the hint Llama Run remembered finds it without running the action again.
+    ui.panel("Other", tsx="Other")
+    assert runner.open_app({"hint": {"tsx": "Timer", "action": "Open timer"}, "action": "Open timer"}) is True
+    assert [o["title"] for o in fake.notes_of("ui.panel.open")] == ["Timer", "Timer"]
+
+
+def test_app_open_calls_on_app_open(load, fake):
+    runner = load(
+        """
+        import llamarun
+        from llamarun import ui
+
+        class P(llamarun.Plugin):
+            def on_app_open(self):
+                ui.panel("Mine", tsx="Mine").show()
+        """
+    )
+    assert runner.open_app({"hint": {}}) is True
+    assert [o["title"] for o in fake.notes_of("ui.panel.open")] == ["Mine"]
+
+
+def test_app_open_without_a_window_says_how_to_add_one(load, fake):
+    from plugin_host import RpcError
+
+    runner = load(
+        """
+        import llamarun
+
+        class P(llamarun.Plugin):
+            pass
+        """
+    )
+    with pytest.raises(RpcError, match="app=True"):
+        runner.open_app({"hint": {}})
+
+
+def test_panel_can_ask_to_stay_on_top(fake):
+    panel = ui.panel("Clock", tsx="Clock", app=True)
+    panel.set_always_on_top(True)  # not open yet: nothing to send
+    panel.show()
+    panel.set_always_on_top(True)
+    assert fake.notes_of("ui.panel.top") == [{"id": panel.id, "on": True}]

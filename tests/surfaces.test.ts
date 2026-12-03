@@ -9,7 +9,7 @@ const nameOf = (id: string): string => names[id] ?? id
 
 describe('plugin SDK 1.6 permissions', () => {
   it('adds an enforced permission for each new surface', () => {
-    expect(SDK_VERSION).toBe('1.8')
+    expect(SDK_VERSION).toBe('1.9')
     for (const id of ['renderers', 'buttons', 'statusbar', 'pages', 'attachments'] as const) {
       expect(PERMISSIONS[id]).toMatchObject({ id, enforced: true })
     }

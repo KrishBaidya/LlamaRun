@@ -1,10 +1,11 @@
 import { existsSync } from 'node:fs'
 import { join, normalize, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, ipcMain, nativeTheme, net, protocol, session, systemPreferences, type WebContents } from 'electron'
-import type { PluginViewInit, UiNode } from '@shared/types'
-import { userDataPath } from '../../paths'
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, screen, session, systemPreferences, type WebContents } from 'electron'
+import type { PluginViewAppState, PluginViewInit, UiNode } from '@shared/types'
+import { iconPath, userDataPath } from '../../paths'
 import { appearance, chromeOptions, materialOptions, trackThemeForTitlebar } from '../../windows/load'
+import { aumidFor, commandLine, driftOf, fitBounds, pluginApps, withoutDrift, type AppBounds, type AppPanelHint } from '../apps'
 import { compilePanel, PanelCompileError, type CompiledPanel } from './compile'
 
 export const PANEL_SCHEME = 'llamarun-plugin'
@@ -48,9 +49,35 @@ interface PanelEntry {
   tsx?: string
   state?: Record<string, unknown>
   error?: string
+  /** This is the installed app's window: its own taskbar icon, remembered bounds. */
+  app?: boolean
+  /** The plugin action that opened it, if one did (so an app can open it again). */
+  openedBy?: string
+  /** The host took it for the app's window (it said so, or opened as the app) before the app was installed. */
+  candidate?: boolean
+  /** Stops saving its bounds (when it stops being the app's window). */
+  untrack?: () => void
+  /** How much bigger Windows made it than asked (its frame), taken off saved bounds so they don't creep. */
+  drift?: AppBounds
 }
 
 type EventSender = (pluginId: string, viewId: string, event: string, payload: unknown, handler?: string) => Promise<unknown>
+
+/** What a panel window's app menu does, supplied by the plugin host. */
+export interface PanelAppActions {
+  install(pluginId: string, hint: AppPanelHint): Promise<void>
+  remove(pluginId: string): Promise<void>
+  openPluginPage(pluginId: string): void
+  notify(pluginId: string, title: string, body: string): void
+}
+
+export interface OpenPanelOptions {
+  /** It opens as the app's window (when the app is installed). */
+  app?: boolean
+  /** The size the app asks for, used until the user moves or resizes it. */
+  appSize?: { width?: number; height?: number }
+  openedBy?: string
+}
 
 const panels = new Map<string, PanelEntry>()
 const byContents = new Map<number, PanelEntry>()
@@ -133,6 +160,12 @@ async function compileFor(entry: PanelEntry): Promise<void> {
   compiled.set(entry.plugin.id, forPlugin)
 }
 
+function appStateFor(entry: PanelEntry): PluginViewAppState {
+  const record = pluginApps.get(entry.plugin.id)
+  const canPin = !!entry.app && !!record?.granted.includes('always_on_top')
+  return { installed: !!record, isApp: !!entry.app, pinned: canPin && !!record?.pinned, canPin }
+}
+
 function initFor(entry: PanelEntry): PluginViewInit {
   return {
     viewId: entry.viewId,
@@ -144,32 +177,126 @@ function initFor(entry: PanelEntry): PluginViewInit {
     stylesheet: entry.tsx && !entry.error ? `${ORIGIN}/~panel/${entry.tsx}.css` : undefined,
     state: entry.state,
     appearance: appearance(),
-    error: entry.error
+    error: entry.error,
+    app: appStateFor(entry)
   }
 }
 
-export async function openPanel(plugin: PanelPlugin, params: Record<string, unknown>): Promise<void> {
+/** The app's window title: its own name, as its shortcut shows it. */
+function windowTitle(entry: { title: string; plugin: PanelPlugin; app?: boolean }): string {
+  const name = entry.app ? pluginApps.get(entry.plugin.id)?.name ?? entry.plugin.name : entry.plugin.name
+  return entry.title === name ? name : `${entry.title} - ${name}`
+}
+
+/** Gives a window the app's identity: its AppUserModelID, icon, pin and remembered bounds. */
+function dressAsApp(entry: PanelEntry): void {
+  const record = pluginApps.get(entry.plugin.id)
+  const win = entry.win
+  if (!record || win.isDestroyed()) return
+  entry.app = true
+  if (process.platform === 'win32') {
+    win.setAppDetails({
+      appId: aumidFor(record.id),
+      appIconPath: record.icon,
+      appIconIndex: 0,
+      relaunchCommand: commandLine(process.execPath, pluginApps.argsFor(record.id)),
+      relaunchDisplayName: record.name
+    })
+  }
+  const icon = nativeImage.createFromPath(record.icon)
+  if (!icon.isEmpty()) win.setIcon(icon)
+  win.setAlwaysOnTop(!!record.pinned && record.granted.includes('always_on_top'))
+  win.setTitle(windowTitle(entry))
+  pluginApps.setPanel(record.id, { tsx: entry.tsx, title: entry.tsx ? undefined : entry.title, ...(entry.openedBy ? { action: entry.openedBy } : {}) })
+
+  entry.untrack?.()
+  let timer: NodeJS.Timeout | null = null
+  const save = (): void => {
+    if (timer) clearTimeout(timer)
+    timer = null
+    if (win.isDestroyed() || win.isMinimized()) return
+    pluginApps.setBounds(record.id, { ...withoutDrift(win.getNormalBounds(), entry.drift), maximized: win.isMaximized() })
+  }
+  const later = (): void => {
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(save, 400)
+  }
+  win.on('move', later)
+  win.on('resize', later)
+  win.on('close', save)
+  entry.untrack = () => {
+    if (timer) clearTimeout(timer)
+    win.off('move', later)
+    win.off('resize', later)
+    win.off('close', save)
+  }
+}
+
+/** Back to an ordinary Llama Run window (its app was removed). */
+function undressApp(entry: PanelEntry): void {
+  entry.untrack?.()
+  entry.untrack = undefined
+  entry.app = false
+  if (entry.win.isDestroyed()) return
+  if (process.platform === 'win32') {
+    entry.win.setAppDetails({ appId: 'com.krishbaidya.llamarun', appIconPath: iconPath('icon.ico'), appIconIndex: 0, relaunchCommand: '', relaunchDisplayName: '' })
+  }
+  entry.win.setAlwaysOnTop(false)
+  entry.win.setTitle(windowTitle(entry))
+}
+
+/** After the app was installed, removed or its permissions changed: update its open windows. */
+export function refreshAppWindows(pluginId: string, hint?: { viewId: string }): void {
+  const installed = !!pluginApps.get(pluginId)
+  for (const entry of panels.values()) {
+    if (entry.plugin.id !== pluginId) continue
+    if (installed && (entry.app || entry.candidate || entry.viewId === hint?.viewId)) dressAsApp(entry)
+    else if (!installed && entry.app) undressApp(entry)
+    send(entry, 'pluginView:app', appStateFor(entry))
+  }
+}
+
+/** Whether the plugin's app window is open (so it can come back after the plugin restarts). */
+export function appWindowOpen(pluginId: string): boolean {
+  return [...panels.values()].some((e) => e.plugin.id === pluginId && e.app && !e.win.isDestroyed())
+}
+
+export async function openPanel(plugin: PanelPlugin, params: Record<string, unknown>, options: OpenPanelOptions = {}): Promise<void> {
   const viewId = String(params.id ?? '')
   const existing = panels.get(key(plugin.id, viewId))
   const title = String(params.title ?? plugin.name).slice(0, 200)
+  const asApp = !!options.app && !!pluginApps.get(plugin.id)
   if (existing && !existing.win.isDestroyed()) {
     existing.title = title
-    existing.win.setTitle(`${title} - ${plugin.name}`)
+    if (options.app) existing.candidate = true
+    if (asApp && !existing.app) dressAsApp(existing)
+    existing.win.setTitle(windowTitle(existing))
     if (existing.win.isMinimized()) existing.win.restore()
     existing.win.show()
     existing.win.focus()
     return
   }
 
-  const width = Math.max(280, Math.min(1600, Number(params.width) || 480))
-  const height = Math.max(200, Math.min(1200, Number(params.height) || 560))
+  let width = Math.max(280, Math.min(1600, Number(params.width) || 480))
+  let height = Math.max(200, Math.min(1200, Number(params.height) || 560))
+  let place: { x?: number; y?: number; maximized?: boolean } = {}
+  if (asApp) {
+    const fit = fitBounds(
+      pluginApps.get(plugin.id)?.bounds,
+      screen.getAllDisplays().map((d) => d.workArea),
+      { width: options.appSize?.width ?? width, height: options.appSize?.height ?? height }
+    )
+    ;({ width, height } = fit)
+    place = { x: fit.x, y: fit.y, maximized: fit.maximized }
+  }
   const win = new BrowserWindow({
     width,
     height,
+    ...(place.x !== undefined && place.y !== undefined ? { x: place.x, y: place.y } : {}),
     minWidth: 260,
     minHeight: 180,
     show: false,
-    title: `${title} - ${plugin.name}`,
+    title: windowTitle({ title, plugin, app: asApp }),
     ...chromeOptions(),
     ...materialOptions('mica'),
     webPreferences: {
@@ -197,13 +324,21 @@ export async function openPanel(plugin: PanelPlugin, params: Record<string, unkn
     win,
     tree: params.tree as UiNode | undefined,
     tsx: typeof params.tsx === 'string' ? params.tsx : undefined,
-    state: (params.state as Record<string, unknown>) ?? {}
+    state: (params.state as Record<string, unknown>) ?? {},
+    ...(options.openedBy ? { openedBy: options.openedBy } : {}),
+    ...(options.app ? { candidate: true } : {}),
+    ...(asApp ? { drift: driftOf({ x: place.x, y: place.y, width, height }, win.getBounds()) } : {})
   }
   panels.set(key(plugin.id, viewId), entry)
   byContents.set(win.webContents.id, entry)
   const contentsId = win.webContents.id
-  win.once('ready-to-show', () => win.show())
+  if (asApp) dressAsApp(entry)
+  win.once('ready-to-show', () => {
+    if (place.maximized) win.maximize()
+    win.show()
+  })
   win.on('closed', () => {
+    entry.untrack?.()
     byContents.delete(contentsId)
     if (panels.get(key(plugin.id, viewId)) === entry) {
       panels.delete(key(plugin.id, viewId))
@@ -243,8 +378,23 @@ export function setPanelTitle(pluginId: string, viewId: string, title: string): 
   const entry = panels.get(key(pluginId, viewId))
   if (!entry || entry.win.isDestroyed()) return
   entry.title = title
-  entry.win.setTitle(`${title} - ${entry.plugin.name}`)
+  entry.win.setTitle(windowTitle(entry))
   send(entry, 'pluginView:title', title)
+}
+
+/** Keeps the app's window above others, or stops (only with the always_on_top app permission). */
+export function setPanelOnTop(pluginId: string, viewId: string, on: boolean): void {
+  const entry = panels.get(key(pluginId, viewId))
+  if (entry) pinWindow(entry, on)
+}
+
+function pinWindow(entry: PanelEntry, on: boolean): void {
+  if (!entry.app || !pluginApps.allows(entry.plugin.id, 'always_on_top')) {
+    throw new Error(`${entry.plugin.name} needs the "always_on_top" app permission, and to be open as its installed app`)
+  }
+  pluginApps.setPinned(entry.plugin.id, on)
+  if (!entry.win.isDestroyed()) entry.win.setAlwaysOnTop(on)
+  send(entry, 'pluginView:app', appStateFor(entry))
 }
 
 export function closePanel(pluginId: string, viewId: string): void {
@@ -280,9 +430,50 @@ function entryFor(sender: WebContents): PanelEntry {
   return entry
 }
 
+/**
+ * The window's app menu. It is a native menu so that only the user can pick "Install as app": the panel's own
+ * code can open the menu (it shares the page with the title bar) but can't click it.
+ */
+function appMenu(entry: PanelEntry, actions: PanelAppActions, x: number, y: number): void {
+  const pluginId = entry.plugin.id
+  const record = pluginApps.get(pluginId)
+  const fail = (err: unknown): void => console.warn(`[apps] ${(err as Error).message}`)
+  const items: Electron.MenuItemConstructorOptions[] = record
+    ? [
+        ...(entry.app && record.granted.includes('always_on_top')
+          ? [{ label: 'Keep on top', type: 'checkbox' as const, checked: !!record.pinned, click: () => pinWindow(entry, !record.pinned) }, { type: 'separator' as const }]
+          : []),
+        { label: `App settings…`, click: () => actions.openPluginPage(pluginId) },
+        { label: 'Remove app', click: () => void actions.remove(pluginId).catch(fail) }
+      ]
+    : [
+        {
+          label: 'Install as app',
+          sublabel: 'Start menu and desktop',
+          click: () =>
+            void actions
+              .install(pluginId, { tsx: entry.tsx, title: entry.tsx ? undefined : entry.title, ...(entry.openedBy ? { action: entry.openedBy } : {}) })
+              .then(() => refreshAppWindows(pluginId, { viewId: entry.viewId }))
+              .catch(fail)
+        },
+        { label: 'Plugin settings…', click: () => actions.openPluginPage(pluginId) }
+      ]
+  if (entry.win.isDestroyed()) return
+  Menu.buildFromTemplate(items).popup({ window: entry.win, x: Math.round(x), y: Math.round(y) })
+}
+
 /** IPC for panel pages (see src/preload/pluginView.ts). Every message is tied to the panel that sent it. */
-export function registerPanelIpc(onEvent: EventSender): void {
+export function registerPanelIpc(onEvent: EventSender, actions: PanelAppActions): void {
   sendEvent = onEvent
+  ipcMain.handle('pluginView:appMenu', (e, x: unknown, y: unknown) => appMenu(entryFor(e.sender), actions, Number(x) || 0, Number(y) || 0))
+  ipcMain.handle('pluginView:setAlwaysOnTop', (e, on: unknown) => pinWindow(entryFor(e.sender), on === true))
+  ipcMain.handle('pluginView:notify', (e, title: unknown, body: unknown) => {
+    const entry = entryFor(e.sender)
+    if (!entry.app || !pluginApps.allows(entry.plugin.id, 'notifications')) {
+      throw new Error(`${entry.plugin.name} needs the "notifications" app permission, and to be open as its installed app`)
+    }
+    actions.notify(entry.plugin.id, String(title ?? '').slice(0, 200), String(body ?? '').slice(0, 1000))
+  })
   ipcMain.handle('pluginView:init', (e) => initFor(entryFor(e.sender)))
   ipcMain.handle('pluginView:event', (e, event: unknown, payload: unknown, handler: unknown) => {
     const entry = entryFor(e.sender)

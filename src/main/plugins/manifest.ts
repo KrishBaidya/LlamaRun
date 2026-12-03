@@ -1,11 +1,17 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { PluginPermission } from '@shared/types'
+import type { PluginAppPermission, PluginPermission } from '@shared/types'
 import { isPermission } from './permissions'
 
 /** SDK version this app provides. Keep in sync with llamarun.__version__. */
-export const SDK_VERSION = '1.8'
+export const SDK_VERSION = '1.9'
+
+export const APP_PERMISSION_IDS = ['always_on_top', 'shortcut', 'notifications', 'tray'] as const satisfies readonly PluginAppPermission[]
+
+/** An Electron accelerator with at least one modifier, so an app can't take a plain key. */
+export const ACCELERATOR =
+  /^(?:(?:CommandOrControl|CmdOrCtrl|Command|Cmd|Control|Ctrl|Alt|Option|AltGr|Shift|Super|Meta)\+)+(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Space|Tab|Backspace|Delete|Insert|Enter|Return|Up|Down|Left|Right|Home|End|PageUp|PageDown|Esc|Escape|Plus|[-=[\];',./`\\])$/i
 
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/
 const versionRange = /^\s*(>=|>|<=|<|==|=|\^|~)?\s*\d+(\.\d+){0,2}\s*$/
@@ -67,6 +73,23 @@ const schema = z.object({
         .refine((t) => !t.autonomous || (t.type !== 'boolean' && t.step !== undefined && !!t.raise_on?.length), 'autonomous tunables need a "step" and "raise_on"')
     )
     .optional(),
+  /** Installable as an app of its own (SDK 1.9): Start menu and desktop shortcuts that open its window. */
+  app: z
+    .object({
+      name: z.string().trim().min(1).max(60).optional(),
+      icon: z
+        .string()
+        .regex(/\.(png|ico)$/i, '"app.icon" must be a .png or .ico file')
+        .refine((p) => !/^([a-zA-Z]:|[\\/])/.test(p) && !p.split(/[\\/]/).includes('..'), '"app.icon" must be a path inside the plugin folder')
+        .optional(),
+      width: z.number().int().min(280).max(1600).optional(),
+      height: z.number().int().min(200).max(1200).optional(),
+      action: z.string().min(1).optional(),
+      permissions: z.array(z.enum(APP_PERMISSION_IDS, { error: 'app permissions are "always_on_top", "shortcut", "notifications" and "tray"' })).optional(),
+      shortcut: z.string().regex(ACCELERATOR, '"app.shortcut" must be a key with at least one modifier, like "Ctrl+Alt+N"').optional()
+    })
+    .refine((a) => !a.permissions?.includes('shortcut') || !!a.shortcut, 'the "shortcut" app permission needs "app.shortcut"')
+    .optional(),
   ui: z
     .object({
       panels: z
@@ -95,6 +118,21 @@ export interface PluginManifest {
   contributes: Record<string, string[]>
   /** Declared settings (SDK 1.8). */
   tunables: Record<string, Tunable>
+  /** Its app (SDK 1.9), when it declares one. */
+  app?: PluginAppManifest
+}
+
+/** The "app" entry of plugin.json: how the plugin looks and behaves installed as an app. */
+export interface PluginAppManifest {
+  name?: string
+  /** Path of a .png or .ico inside the plugin folder. */
+  icon?: string
+  width?: number
+  height?: number
+  /** The action (a label in "actions") that opens its window, for plugins that create it there. */
+  action?: string
+  permissions: PluginAppPermission[]
+  shortcut?: string
 }
 
 export interface Tunable {
@@ -155,6 +193,9 @@ export function validateManifest(data: unknown): PluginManifest {
   if (legacy && m.sdk_version.split('.')[1] !== '0') {
     throw new ManifestError('plugin.json: "permissions" is required from SDK 1.1 (use [] if the plugin needs none)')
   }
+  if (m.app?.action && !(m.app.action in (m.actions ?? {}))) {
+    throw new ManifestError(`plugin.json: "app.action" must be one of "actions" (got "${m.app.action}")`)
+  }
   return {
     name: m.name,
     description: m.description,
@@ -175,7 +216,20 @@ export function validateManifest(data: unknown): PluginManifest {
         name,
         { type: t.type, default: t.default, min: t.min, max: t.max, step: t.step, label: t.label, description: t.description, autonomous: t.autonomous, raiseOn: t.raise_on ?? [] }
       ])
-    )
+    ),
+    ...(m.app
+      ? {
+          app: {
+            name: m.app.name,
+            icon: m.app.icon,
+            width: m.app.width,
+            height: m.app.height,
+            action: m.app.action,
+            permissions: [...new Set(m.app.permissions ?? [])],
+            shortcut: m.app.shortcut
+          }
+        }
+      : {})
   }
 }
 

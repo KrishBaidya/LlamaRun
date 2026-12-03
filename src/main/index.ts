@@ -21,6 +21,7 @@ import { pluginHost } from './plugins/host'
 import { startRoutines } from './routines/scheduler'
 import { hudHost } from './plugins/ui/hud'
 import { registerPanelScheme } from './plugins/ui/panels'
+import { pluginAppArg, profileArg } from './plugins/apps'
 import { settings } from './settings'
 import { createTray } from './tray'
 import { openOnboarding } from './windows/onboarding'
@@ -51,8 +52,16 @@ function logCrash(kind: string, err: unknown): void {
 process.on('uncaughtException', (err) => logCrash('uncaughtException', err))
 process.on('unhandledRejection', (err) => logCrash('unhandledRejection', err))
 
-// Separate profile for development/testing, e.g. LLAMARUN_USER_DATA=./.devdata
-if (process.env.LLAMARUN_USER_DATA) app.setPath('userData', resolve(process.env.LLAMARUN_USER_DATA))
+// Separate profile for development/testing, e.g. LLAMARUN_USER_DATA=./.devdata. App shortcuts made from
+// such a profile carry it as --llamarun-user-data, so they open that profile and not the user's own.
+const profile = process.env.LLAMARUN_USER_DATA || profileArg(process.argv)
+if (profile) {
+  process.env.LLAMARUN_USER_DATA = resolve(profile)
+  app.setPath('userData', resolve(profile))
+}
+
+/** `--plugin-app=<id>`: started from a plugin app's shortcut, to open just that app's window. */
+const launchApp = pluginAppArg(process.argv)
 
 // Plugin panels load from their own scheme; it must be registered before 'ready'.
 registerPanelScheme()
@@ -120,7 +129,9 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('second-instance', (_e, argv) => {
     const url = protocolUrlIn(argv)
-    if (url) handleProtocolUrl(url)
+    const pluginApp = pluginAppArg(argv)
+    if (pluginApp) void pluginHost.openApp(pluginApp).catch((err) => logCrash('plugin app', err))
+    else if (url) handleProtocolUrl(url)
     else if (settings.get('isFirstRun')) openOnboarding()
     else showOverlay('second-instance')
   })
@@ -169,9 +180,13 @@ if (!app.requestSingleInstanceLock()) {
     }
     later(1500, createOverlay)
     later(2500, () => mcp.ensureStarted())
-    later(3000, async () => {
+    // A plugin app's shortcut: its plugin starts right away and opens its window; nothing else is shown.
+    later(launchApp ? 0 : 3000, async () => {
       await installBundledPlugins()
       await pluginHost.start()
+      // Installed apps' keyboard shortcuts and tray icons (the ones the user allowed).
+      pluginHost.startApps()
+      if (launchApp) void pluginHost.openApp(launchApp)
       // Then keep them up to date with the marketplace.
       startPluginUpdates()
       // And repair the AI-built ones when they fail (and what failed before this version of Llama Run).
@@ -193,7 +208,9 @@ if (!app.requestSingleInstanceLock()) {
     if (pendingUrl) handleProtocolUrl(pendingUrl)
 
     const hidden = process.argv.includes('--hidden')
-    if (settings.get('isFirstRun')) openOnboarding()
+    if (launchApp) {
+      // Only the app's window; Llama Run stays in the tray.
+    } else if (settings.get('isFirstRun')) openOnboarding()
     else if (!hidden && !app.isPackaged) showOverlay('launch')
   }).catch((err) => {
     logCrash('startup', err)

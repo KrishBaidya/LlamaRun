@@ -18,6 +18,13 @@ contextBridge.exposeInMainWorld('llamarunView', {
   send: (event: string, payload?: unknown, handler?: string) => ipcRenderer.invoke('pluginView:event', event, payload, handler),
   close: () => ipcRenderer.invoke('pluginView:close'),
   setTitle: (title: string) => ipcRenderer.invoke('pluginView:setTitle', title),
+  /** The window's app menu (Install as app, Keep on top): a native menu, so only the user can pick from it. */
+  appMenu: (x: number, y: number) => ipcRenderer.invoke('pluginView:appMenu', x, y),
+  /** With the always_on_top app permission, in the installed app's window. */
+  setAlwaysOnTop: (on: boolean) => ipcRenderer.invoke('pluginView:setAlwaysOnTop', on),
+  /** With the notifications app permission, in the installed app's window. */
+  notify: (title: string, body: string) => ipcRenderer.invoke('pluginView:notify', title, body),
+  onApp: (listener: Listener) => subscribe('pluginView:app', listener),
   onTree: (listener: Listener) => subscribe('pluginView:tree', listener),
   onState: (listener: Listener) => subscribe('pluginView:state', listener),
   onTitle: (listener: Listener) => subscribe('pluginView:title', listener),
