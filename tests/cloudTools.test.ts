@@ -336,3 +336,24 @@ describe('turn instructions', () => {
     expect(history[2].content).toBe('time?')
   })
 })
+
+describe('images in one request', () => {
+  // Six images per message, then a text follow-up: the server takes six for the whole request and refused it.
+  it('keep the newest within what one request carries, and say older ones are gone', async () => {
+    const { fitRequestImages } = await import('../src/main/llm/conversation')
+    const img = { data: 'x', mediaType: 'image/png' }
+    const six = Array.from({ length: 6 }, () => img)
+    const turns: Turn[] = [
+      { role: 'user', content: 'first', images: [...six] },
+      { role: 'assistant', content: 'ok' },
+      { role: 'user', content: 'second', images: [...six] },
+      { role: 'assistant', content: 'ok' },
+      { role: 'user', content: 'and now?' }
+    ]
+    fitRequestImages(turns)
+    expect(turns.flatMap((t) => ('images' in t && t.images) || []).length).toBe(6)
+    expect(turns[2]).toMatchObject({ images: six })
+    expect(turns[0]).not.toHaveProperty('images')
+    expect(turns[0].content).toMatch(/no longer attached/)
+  })
+})

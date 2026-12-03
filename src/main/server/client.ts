@@ -77,13 +77,14 @@ export async function request(path: string, options: RequestOptions = {}): Promi
         signal: options.signal || timer ? controller.signal : undefined
       })
     } catch (err) {
+      options.signal?.removeEventListener('abort', stop)
       // A stop the caller asked for is theirs to handle, not "offline".
       if (options.signal?.aborted) throw err
       throw new ServerError(timedOut ? 'The LlamaRun server took too long to answer.' : `Could not reach the LlamaRun server: ${(err as Error)?.message ?? err}`, 'OFFLINE')
     } finally {
-      // The timeout covers getting an answer; a stream that follows is the caller's to stop.
+      // The timeout covers getting an answer. The caller's stop keeps reaching the body that follows
+      // (a stream), so Stop ends it there too and not only before the headers arrive.
       clearTimeout(timer)
-      options.signal?.removeEventListener('abort', stop)
     }
   }
   const first = auth === 'none' ? '' : (options.token ?? (await tokens?.token()) ?? '')

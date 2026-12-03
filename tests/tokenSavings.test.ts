@@ -93,6 +93,7 @@ describe('deferred MCP tools', () => {
     const tools = manyTools()
     expect(searchTools(tools, 'canva export')[0].name).toBe('canva-export-design')
     expect(searchTools(tools, 'select:notion-search,canva-generate-design').map((t) => t.name)).toEqual(['notion-search', 'canva-generate-design'])
+    expect(searchTools(tools, 'select:notion-search,notion-search,NOTION-SEARCH').map((t) => t.name)).toEqual(['notion-search'])
     expect(searchTools(tools, 'zzz')).toEqual([])
     expect(oneLine('Search pages.\n  More detail here.')).toBe('Search pages')
   })
@@ -116,6 +117,17 @@ describe('the frozen prompt', () => {
     expect(history[0].content).toBe('hi')
     expect(history[2].content).toBe('read this aloud\n\n<turn-instructions>\nReplies are read aloud.\n</turn-instructions>')
     expect(withTurnNote(history, undefined)).toBe(history)
+  })
+
+  // A plugin that cleared what it added kept going to the model in every later request of the chat.
+  it('drops what a plugin added once the plugin clears it', () => {
+    const spy = vi.spyOn(pluginHost, 'contextText').mockReturnValue('Now playing: a song')
+    expect(promptFor(undefined, false, false, false, 'cleared-chat').system).toContain('Now playing')
+    spy.mockReturnValue('')
+    const after = promptFor(undefined, false, false, false, 'cleared-chat')
+    expect(after.system).not.toContain('Now playing')
+    expect(after.note ?? '').not.toContain('Now playing')
+    spy.mockRestore()
   })
 })
 

@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { PluginPermission } from '@shared/types'
 import { isPermission } from './permissions'
 
-/** SDK version this app provides. Keep in sync with llamarun.__version__. */
+/** SDK version this app provides. Keep in sync with llamarun.__version__ and sdk/python/pyproject.toml. */
 export const SDK_VERSION = '1.8'
 
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/

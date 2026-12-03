@@ -84,7 +84,9 @@ export function searchTools(tools: McpToolInfo[], query: string, max = DEFAULT_M
   const select = /^\s*select:(.*)$/i.exec(query)
   if (select) {
     const names = select[1].split(',').map((n) => n.trim()).filter(Boolean)
-    return names.map((n) => tools.find((t) => t.name === n) ?? tools.find((t) => t.name.toLowerCase() === n.toLowerCase())).filter((t): t is McpToolInfo => !!t)
+    // Each tool once, and no more than any search returns: the loaded ones stay for the rest of the chat.
+    const found = names.map((n) => tools.find((t) => t.name === n) ?? tools.find((t) => t.name.toLowerCase() === n.toLowerCase())).filter((t): t is McpToolInfo => !!t)
+    return [...new Set(found)].slice(0, Math.max(limit, Math.min(MAX_MATCHES, found.length)))
   }
   const terms = words(query)
   if (!terms.length) return []

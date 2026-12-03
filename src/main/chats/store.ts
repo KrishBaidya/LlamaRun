@@ -16,6 +16,15 @@ export function titleFrom(text: string): string {
 /** Persists each chat as userData/chats/<id>.json, cached in memory. */
 class ChatStore extends EventEmitter<{ changed: [] }> {
   private chats: Map<string, Chat> | null = null
+  /** Chats deleted while something still held them (a reply finishing late): saving one again does nothing. */
+  private deleted = new WeakSet<Chat>()
+  /** Counts each chat's saves, so a reader can tell an unchanged chat without looking inside it. */
+  private revisions = new Map<string, number>()
+
+  /** Goes up every time the chat is saved (a change that isn't saved isn't kept either). */
+  revision(id: string): number {
+    return this.revisions.get(id) ?? 0
+  }
 
   private get dir(): string {
     return userDataPath('chats')
@@ -77,7 +86,9 @@ class ChatStore extends EventEmitter<{ changed: [] }> {
 
   /** Writes to disk. Empty chats are kept in memory only until they get a message. */
   save(chat: Chat, touch = true): void {
+    if (this.deleted.has(chat)) return
     if (touch) chat.updatedAt = Date.now()
+    this.revisions.set(chat.id, this.revision(chat.id) + 1)
     this.all().set(chat.id, chat)
     if (chat.ephemeral) return
     if (chat.messages.length) writeJson(join(this.dir, `${chat.id}.json`), chat)
@@ -101,7 +112,10 @@ class ChatStore extends EventEmitter<{ changed: [] }> {
       const dir = resolve(root, attachmentId)
       if (dirname(dir) === root) rmSync(dir, { recursive: true, force: true })
     }
+    const chat = this.all().get(id)
+    if (chat) this.deleted.add(chat)
     this.all().delete(id)
+    this.revisions.delete(id)
     rmSync(join(this.dir, `${id}.json`), { force: true })
     this.emit('changed')
   }

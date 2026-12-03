@@ -165,6 +165,11 @@ describe('the requirements ledger and rebuilding', () => {
     const l = ledger.ledgerOf('ledgered')
     expect(l.requirements.map((r) => r.source)).toEqual(['prompt', 'ask', 'failure'])
     expect(l.asks).toHaveLength(2)
+    // Made again with a new request: the original brief stays the prompt, the new one is an ask.
+    ledger.recordPrompt('ledgered', 'A clock with a seconds hand')
+    ledger.recordPrompt('ledgered', 'A clock that shows the time in big digits')
+    expect(ledger.ledgerOf('ledgered').prompt).toBe('A clock that shows the time in big digits')
+    expect(ledger.ledgerOf('ledgered').asks.map((a) => a.text)).toEqual(['make the digits bigger', 'Make the digits bigger', 'A clock with a seconds hand'])
     expect(ledger.shouldRegenerate(l)).toBeNull()
     for (let i = 0; i < 6; i++) ledger.recordPatch('ledgered', 1, 1000)
     expect(ledger.shouldRegenerate(ledger.ledgerOf('ledgered'))).toBe('6 patches')

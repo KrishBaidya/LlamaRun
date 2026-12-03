@@ -317,9 +317,15 @@ export interface TurnPrompt {
 }
 
 export function promptFor(turn?: string, shell = false, computerOn = false, install = false, chatId?: string): TurnPrompt {
-  const snap = snapshotFor(chatId, shell, computerOn)
-  const system = [snap.base, snap.plugins, snap.computer ? computerInstructions() : ''].filter(Boolean).join('\n\n')
+  let snap = snapshotFor(chatId, shell, computerOn)
   const plugins = pluginHost.contextText()
+  // A plugin that clears what it added means it to stop going to the model: the frozen prompt starts over
+  // without it (once), instead of keeping the old text in every request.
+  if (snap.plugins && !plugins) {
+    snap = { ...snap, plugins: '' }
+    if (chatId) promptSnapshots.set(chatId, snap)
+  }
+  const system = [snap.base, snap.plugins, snap.computer ? computerInstructions() : ''].filter(Boolean).join('\n\n')
   const note = [
     plugins !== snap.plugins && plugins ? `What plugins add now (in place of what the instructions say they added):\n${plugins}` : '',
     computerOn && !snap.computer ? computerInstructions() : '',

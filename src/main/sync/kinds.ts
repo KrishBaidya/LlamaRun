@@ -112,6 +112,8 @@ interface SkillPayload {
 /** Skills the user keeps in Llama Run's own folders (not Claude Code's, not plugins'). */
 const ownSkills = () => skillStore.list().filter((s) => s.location === 'shared' || s.location === 'app')
 
+const skillCache = new Map<string, { stamp: string; payload: SkillPayload }>()
+
 export const skillsAdapter: SyncAdapter = {
   kind: 'skills',
   list: () => {
@@ -121,18 +123,29 @@ export const skillsAdapter: SyncAdapter = {
       const id = idOf('skill', skill.id)
       let bytes = 0
       let updatedAt = 0
+      const stamps: string[] = []
       for (const rel of skill.files) {
         const stat = statSync(join(skill.folder, rel))
         bytes += stat.size
         updatedAt = Math.max(updatedAt, stat.mtimeMs)
+        stamps.push(`${rel}:${stat.size}:${stat.mtimeMs}`)
       }
       if (bytes > MAX_SKILL_BYTES) {
         out.push({ id, updatedAt: Math.floor(updatedAt), payload: null, tooLarge: true })
         continue
       }
+      // Files unchanged since the last round (same names, sizes and times) aren't read again.
+      const stamp = stamps.join('|')
+      const cached = skillCache.get(skill.folder)
+      if (cached?.stamp === stamp) {
+        out.push({ id, updatedAt: Math.floor(updatedAt), payload: cached.payload })
+        continue
+      }
       const files: Record<string, string> = {}
       for (const rel of skill.files) files[rel] = readFileSync(join(skill.folder, rel)).toString('base64')
-      out.push({ id, updatedAt: Math.floor(updatedAt), payload: { name: skill.id, files } satisfies SkillPayload })
+      const payload = { name: skill.id, files } satisfies SkillPayload
+      skillCache.set(skill.folder, { stamp, payload })
+      out.push({ id, updatedAt: Math.floor(updatedAt), payload })
     }
     return out
   },
@@ -235,6 +248,17 @@ export function chatSyncs(chat: Chat): boolean {
   return chat.synced === true || chat.messages.some((m) => !!m.model && isCloudModel(m.model))
 }
 
+/** Each chat's synced form as of its last save: an unchanged chat isn't copied (or hashed) again every round. */
+const syncedCache = new Map<string, { chat: Chat; revision: number; payload: Chat }>()
+function syncedPayload(c: Chat): Chat {
+  const revision = chatStore.revision(c.id)
+  const cached = syncedCache.get(c.id)
+  if (cached && cached.chat === c && cached.revision === revision) return cached.payload
+  const payload = syncedChat(c)
+  syncedCache.set(c.id, { chat: c, revision, payload })
+  return payload
+}
+
 const saved = (c: Chat): boolean => !c.ephemeral && c.messages.length > 0 && CHAT_ID.test(c.id)
 
 /** Chats here that only local models answered and the user hasn't synced. */
@@ -248,7 +272,7 @@ export const chatsAdapter: SyncAdapter = {
     chatStore
       .everyChat()
       .filter((c) => saved(c) && chatSyncs(c))
-      .map((c) => ({ id: c.id, updatedAt: c.updatedAt, payload: syncedChat(c) })),
+      .map((c) => ({ id: c.id, updatedAt: c.updatedAt, payload: syncedPayload(c) })),
   // A chat that stopped syncing (it can't, but just in case) isn't deleted elsewhere.
   exists: (id) => {
     const chat = chatStore.get(id)

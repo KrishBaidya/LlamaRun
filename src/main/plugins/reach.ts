@@ -113,18 +113,6 @@ export async function armVersion(id: string, version: string, previous: string, 
   save(id, o)
 }
 
-/** The user allowed an armed version to reach something: it's part of its baseline from now on. */
-export function allowReach(id: string, entry: ReachEntry): void {
-  const o = load(id)
-  if (o.armed && !o.armed.allowed.some((a) => a.kind === entry.kind && a.target === entry.target)) o.armed.allowed.push(entry)
-  apply(o, entry)
-  save(id, o)
-}
-
-export function armedVersion(id: string): string | null {
-  return load(id).armed?.version ?? null
-}
-
 export interface WatchConfig {
   armed: boolean
   home: string

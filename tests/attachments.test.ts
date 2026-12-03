@@ -27,4 +27,15 @@ describe('attached documents', () => {
     chatStore.delete(chat.id)
     expect(existsSync(doc.path!)).toBe(false)
   })
+
+  // A reply still running when its chat was deleted saved the chat again as it finished, bringing it back.
+  it('a deleted chat stays deleted when a reply that still holds it saves it', () => {
+    const chat = chatStore.create('model')
+    chat.messages.push({ id: 'm', role: 'user', content: 'hi', status: 'done', createdAt: 0 })
+    chatStore.save(chat)
+    chatStore.delete(chat.id)
+    chatStore.save(chat)
+    expect(chatStore.get(chat.id)).toBeUndefined()
+    expect(existsSync(join(userData, 'chats', `${chat.id}.json`))).toBe(false)
+  })
 })

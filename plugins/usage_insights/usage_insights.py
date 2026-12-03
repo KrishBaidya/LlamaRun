@@ -12,7 +12,7 @@ import llamarun
 from llamarun import chats, settings, ui, usage
 
 DEFAULT_DAYS = 30
-MAX_DAYS = 365
+MAX_DAYS = 90  # Llama Run keeps 90 days of usage; more would be labelled but not there.
 
 
 def setting_days() -> int:

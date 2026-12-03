@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { request, serverUrl } from '../server/client'
-import { clearOldResults, keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
+import { clearOldResults, fitRequestImages, keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
 import { JsonObjectStreamParser } from './streamParser'
 import { SupersededResults, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
@@ -207,6 +207,7 @@ export async function generateCloud(
   for (let round = 0; ; round++) {
     let structured = structuredSupported
     const bodyFor = (): Record<string, unknown> => {
+      fitRequestImages(turns)
       const body: Record<string, unknown> = { ...cloudBody(turns, system, structured), model: opts.model }
       // A level only: off/on are Ollama's, and the server takes levels.
       if (opts.thinking && opts.thinking !== 'off' && opts.thinking !== 'on') body.thinking = opts.thinking

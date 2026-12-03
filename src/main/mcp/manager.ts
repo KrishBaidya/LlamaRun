@@ -130,13 +130,31 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
   }
 
   /**
-   * Every connected server's tools, each name once: when two servers offer the
-   * same name (two copies of one server, say), the first keeps it. Models reject
-   * repeated names, and a call by name could only reach the first anyway.
+   * Every connected server's tools, each name once. When two servers offer the same name (two
+   * services with a `search`), the first keeps it and the others go by `<server>_<name>`, so the model
+   * can reach each one; models reject repeated names.
    */
   tools(): McpToolInfo[] {
+    return this.addressed().map((a) => (a.name === a.tool.name ? a.tool : { ...a.tool, name: a.name }))
+  }
+
+  /** Each model-facing tool name with its connection and the server's own name for the tool. */
+  private addressed(): { name: string; tool: McpToolInfo; conn: Connection }[] {
     const seen = new Set<string>()
-    return [...this.connections.values()].flatMap((c) => c.tools.filter((t) => !seen.has(t.name) && seen.add(t.name)))
+    const out: { name: string; tool: McpToolInfo; conn: Connection }[] = []
+    for (const conn of this.connections.values()) {
+      for (const tool of conn.tools) {
+        let name = tool.name
+        if (seen.has(name)) {
+          const base = `${conn.config.name.replace(/[^A-Za-z0-9_-]/g, '_')}_${tool.name}`.slice(0, 64)
+          name = base
+          for (let n = 2; seen.has(name); n++) name = `${base.slice(0, 64 - String(n).length - 1)}_${n}`
+        }
+        seen.add(name)
+        out.push({ name, tool, conn })
+      }
+    }
+    return out
   }
 
   /**
@@ -225,9 +243,11 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     await this.start()
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<McpToolResult> {
-    const conn = [...this.connections.values()].find((c) => c.tools.some((t) => t.name === name))
-    if (!conn?.client) throw new Error(`MCP tool not found: ${name}`)
+  async callTool(called: string, args: Record<string, unknown>): Promise<McpToolResult> {
+    const found = this.addressed().find((a) => a.name === called)
+    const conn = found?.conn
+    if (!found || !conn?.client) throw new Error(`MCP tool not found: ${called}`)
+    const name = found.tool.name
     const result = await conn.client.callTool({ name, arguments: args })
     const content = (result.content as unknown[]) ?? []
     const uri = conn.ui?.get(name)?.resourceUri
@@ -417,7 +437,20 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
           }
         }
       }
-      const listed = await client.listTools()
+      // Every page of tools and prompts, and tools only from a server that has them: a server with
+      // prompts only (slash commands) may not answer tools/list at all.
+      const caps = client.getServerCapabilities()
+      const listed: { tools: Awaited<ReturnType<typeof client.listTools>>['tools'] } = { tools: [] }
+      if (caps?.tools || !caps?.prompts) {
+        const cursors = new Set<string>()
+        let cursor: string | undefined
+        do {
+          const page = await client.listTools(cursor ? { cursor } : undefined)
+          listed.tools.push(...page.tools)
+          cursor = page.nextCursor && !cursors.has(page.nextCursor) ? page.nextCursor : undefined
+          if (cursor) cursors.add(cursor)
+        } while (cursor)
+      }
       for (const t of listed.tools) {
         ui.set(t.name, toolUiMeta(t._meta))
         const schema = (t.inputSchema ?? {}) as Record<string, unknown>
@@ -439,9 +472,17 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
           inputSchema: t.inputSchema as Record<string, unknown>,
           ...(t.annotations?.readOnlyHint === true ? { readOnly: true } : {})
         }))
-      if (client.getServerCapabilities()?.prompts) {
-        const listed = await client.listPrompts().catch(() => null)
-        prompts = (listed?.prompts ?? []).map((p) => ({
+      if (caps?.prompts) {
+        const all: NonNullable<Awaited<ReturnType<typeof client.listPrompts>>>['prompts'] = []
+        const cursors = new Set<string>()
+        let cursor: string | undefined
+        do {
+          const page = await client.listPrompts(cursor ? { cursor } : undefined).catch(() => null)
+          all.push(...(page?.prompts ?? []))
+          cursor = page?.nextCursor && !cursors.has(page.nextCursor) ? page.nextCursor : undefined
+          if (cursor) cursors.add(cursor)
+        } while (cursor)
+        prompts = all.map((p) => ({
           name: p.name,
           description: p.description ?? '',
           args: (p.arguments ?? []).map((a) => ({ name: a.name, required: Boolean(a.required) }))

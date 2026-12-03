@@ -70,10 +70,15 @@ function update(id: string, fn: (l: Ledger) => void): Ledger {
 
 const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase()
 
-/** Plugin Creator said what the plugin was built from. */
+/**
+ * Plugin Creator said what the plugin was built from. The first request stays the prompt; a later,
+ * different one (the same plugin made again to change it) is one of the user's asks.
+ */
 export function recordPrompt(id: string, prompt: string): void {
   const text = prompt.trim().slice(0, 4000)
   if (!text) return
+  const current = ledgerOf(id).prompt
+  if (current) return same(current, text) ? undefined : recordAsk(id, text)
   update(id, (l) => {
     l.prompt = text
     if (!l.requirements.some((r) => r.source === 'prompt')) l.requirements.push({ at: Date.now(), text, source: 'prompt' })

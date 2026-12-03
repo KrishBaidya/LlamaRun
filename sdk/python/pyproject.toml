@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llamarun"
-version = "1.1.0"
+version = "1.8.0"  # llamarun.__version__ (the SDK API version) with a patch number; keep them together.
 description = "Python SDK for writing LlamaRun plugins"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -57,6 +57,33 @@ export function keepNewestImages(turns: Turn[], max = MAX_TURN_IMAGES): void {
   }
 }
 
+/** Most images the server takes in one request, the whole conversation's together. */
+export const MAX_REQUEST_IMAGES = 6
+const DROPPED_IMAGES = '[Images sent earlier in the chat are no longer attached.]'
+
+/**
+ * Keeps the newest images in the conversation within what one request may carry: messages that were
+ * each fine on their own (six images each, a screenshot) would otherwise make every later turn fail,
+ * even a text follow-up. Older messages lose their images and say so.
+ */
+export function fitRequestImages(turns: Turn[], max = MAX_REQUEST_IMAGES): void {
+  let kept = 0
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i]
+    if (turn.role === 'assistant') continue
+    const count = turn.images?.length ?? 0
+    if (!count) continue
+    if (kept + count <= max) {
+      kept += count
+      continue
+    }
+    delete turn.images
+    if (turn.role === 'user' && !turn.content.includes(DROPPED_IMAGES)) turn.content = `${turn.content}
+
+${DROPPED_IMAGES}`
+  }
+}
+
 /** The newest tool results a reply keeps in full; older ones become a one-line stub once enough piles up. */
 export const KEEP_RESULTS = 3
 /** Characters of older results that may pile up before they are cleared, all at once. */
