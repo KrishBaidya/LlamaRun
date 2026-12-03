@@ -75,9 +75,14 @@ interface PullPage {
 }
 
 export const ORDER: SyncKind[] = ['settings', 'mcp', 'skills', 'chats']
-/** Matches the server's limits (lib/sync.ts). */
-const MAX_RECORD_CHARS = 3_000_000
-const MAX_PUSH_CHARS = 3_300_000
+/**
+ * Matches the server's limits (lib/sync.ts), in UTF-8 bytes of the record as it goes in the request
+ * body (escaped into a JSON string), so a batch the engine builds is one the server takes.
+ */
+const MAX_RECORD_BYTES = 3_000_000
+const MAX_PUSH_BYTES = 3_300_000
+/** A record's size in the push body. */
+const wireBytes = (data: string): number => Buffer.byteLength(JSON.stringify(data), 'utf8')
 const MAX_PUSH_RECORDS = 50
 const CHANGE_DELAY_MS = 4_000
 const MIN_GAP_MS = 15_000
@@ -257,7 +262,7 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
       const k = known[local.id]
       if (k?.hash === hash && !(full && !seen.has(local.id))) continue
       const data = stableJson(local.payload)
-      if (data.length > MAX_RECORD_CHARS) {
+      if (wireBytes(data) > MAX_RECORD_BYTES) {
         this.skipped.add(`${kind}:${local.id}`)
         continue
       }
@@ -376,16 +381,16 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
 function batches<T extends { record: { data?: string } }>(items: T[]): T[][] {
   const out: T[][] = []
   let current: T[] = []
-  let chars = 0
+  let bytes = 0
   for (const item of items) {
-    const size = item.record.data?.length ?? 0
-    if (current.length && (current.length >= MAX_PUSH_RECORDS || chars + size > MAX_PUSH_CHARS)) {
+    const size = item.record.data === undefined ? 0 : wireBytes(item.record.data)
+    if (current.length && (current.length >= MAX_PUSH_RECORDS || bytes + size > MAX_PUSH_BYTES)) {
       out.push(current)
       current = []
-      chars = 0
+      bytes = 0
     }
     current.push(item)
-    chars += size
+    bytes += size
   }
   if (current.length) out.push(current)
   return out

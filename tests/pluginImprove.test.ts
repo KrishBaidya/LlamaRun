@@ -171,6 +171,10 @@ describe('the requirements ledger and rebuilding', () => {
     expect(ledger.ledgerOf('ledgered').prompt).toBe('A clock that shows the time in big digits')
     expect(ledger.ledgerOf('ledgered').asks.map((a) => a.text)).toEqual(['make the digits bigger', 'Make the digits bigger', 'A clock with a seconds hand'])
     expect(ledger.shouldRegenerate(l)).toBeNull()
+    // A long brief is kept whole: a rebuild works from every word the user wrote.
+    const brief = `A dashboard. ${'Show the weather for each city I add. '.repeat(200)}End with a summary.`
+    ledger.recordPrompt('long_brief', brief)
+    expect(ledger.ledgerOf('long_brief').prompt).toBe(brief.trim())
     for (let i = 0; i < 6; i++) ledger.recordPatch('ledgered', 1, 1000)
     expect(ledger.shouldRegenerate(ledger.ledgerOf('ledgered'))).toBe('6 patches')
     ledger.recordPatch('churned', 400, 1000)

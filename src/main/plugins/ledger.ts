@@ -75,7 +75,8 @@ const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.tri
  * different one (the same plugin made again to change it) is one of the user's asks.
  */
 export function recordPrompt(id: string, prompt: string): void {
-  const text = prompt.trim().slice(0, 4000)
+  // Word for word: later constraints in a long request matter as much as the first lines.
+  const text = prompt.trim()
   if (!text) return
   const current = ledgerOf(id).prompt
   if (current) return same(current, text) ? undefined : recordAsk(id, text)

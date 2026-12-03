@@ -155,6 +155,21 @@ describe('sync with the account', () => {
     expect(a.engine.status()).toMatchObject({ state: 'idle' })
   })
 
+  it('measures records in bytes the way the server does, so non-English chats don’t overflow a request', async () => {
+    const server = fakeServer()
+    vi.stubGlobal('fetch', server.fetch)
+    const a = make()
+    // 1.2 million characters but 3.6 MB: over the server's per-record limit.
+    a.chats.set('big', { id: 'big', title: 'Too big', updatedAt: 1000, text: 'あ'.repeat(1_200_000) })
+    // 0.9 million characters each, 1.8 MB: fine alone, but two don't fit in one request.
+    a.chats.set('h1', { id: 'h1', title: 'One', updatedAt: 1000, text: 'é'.repeat(900_000) })
+    a.chats.set('h2', { id: 'h2', title: 'Two', updatedAt: 1000, text: 'é'.repeat(900_000) })
+    await a.engine.syncNow()
+    expect(server.stored('chats').map((r) => r.id).sort()).toEqual(['h1', 'h2'])
+    const chatPushes = server.fetch.mock.calls.filter(([url, init]) => String(url).endsWith('/chats') && init?.method === 'POST')
+    expect(chatPushes.length).toBe(2)
+  })
+
   it('does nothing while signed out', async () => {
     const server = fakeServer()
     vi.stubGlobal('fetch', server.fetch)
