@@ -89,6 +89,8 @@ export interface ChatPort {
   requestNotice(channel: string, name: string): void
 }
 
+/** How often a queued channel message checks whether the running reply has finished. */
+const QUEUE_POLL_MS = 400
 const IDS: ChannelId[] = ['telegram', 'discord']
 const LABEL: Record<ChannelId, string> = { telegram: 'Telegram', discord: 'Discord' }
 /** Requests waiting at once per channel; more strangers are ignored, so nobody can flood the list. */
@@ -289,6 +291,8 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
   private port: ChatPort | null = null
   /** Chat id -> where its approvals go. */
   private routes = new Map<string, { id: ChannelId; peer: string }>()
+  /** Per chat: messages from a channel waiting for the running reply, one after another. */
+  private lanes = new Map<string, Promise<void>>()
   /** The last menu each person was sent, so it's only sent again when it changes. */
   private menus = new Map<string, string>()
   /** What happened to each channel's menus, for Settings. */
@@ -707,10 +711,24 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
       approvals.reply(open.id, message)
       return
     }
+    // A reply is running: this message waits its turn here, then goes in the same way as any other (as a
+    // remote message, with its files, and answered in this chat), not as if it had been typed on the desktop.
+    // Blocked, removed or disconnected while this waited or ran: nothing more goes in from them, and
+    // nothing more goes back to them.
+    const allowed = (): boolean => this.live.get(id) === channel && this.record(id).paired.includes(paired)
+    let release = (): void => {}
     if (paired.chatId && port.busy(paired.chatId)) {
-      port.queue(paired.chatId, message)
-      return reply('Queued: it goes in when the current reply finishes. /stop stops the reply.')
+      const chatId = paired.chatId
+      void reply('Queued: it goes in when the current reply finishes. /stop stops the reply.')
+      const before = this.lanes.get(chatId) ?? Promise.resolve()
+      const mine = new Promise<void>((resolve) => (release = resolve))
+      const lane = before.then(() => mine)
+      this.lanes.set(chatId, lane)
+      void lane.then(() => this.lanes.get(chatId) === lane && this.lanes.delete(chatId))
+      await before
+      while (port.busy(chatId) && allowed()) await new Promise((r) => setTimeout(r, QUEUE_POLL_MS))
     }
+    if (!allowed()) return release()
     const typing = setInterval(() => void channel.typing(from.peer), 4500)
     void channel.typing(from.peer)
     let unwatch = (): void => {}
@@ -725,6 +743,7 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
       }
       unwatch =
         port.watch?.(run.chatId, (event) => {
+          if (!allowed()) return
           if (event.type === 'delta') stream?.add(event.text)
           else if (event.type === 'tool') stream?.tool(`Using ${event.tool.name}…`)
           else if (event.type === 'tool-done') {
@@ -735,7 +754,7 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
         }) ?? unwatch
       const done = await run.done
       unwatch()
-      if (done.status === 'cancelled') return void (await stream?.abandon())
+      if (done.status === 'cancelled' || !allowed()) return void (await stream?.abandon())
       if (done.status === 'error') {
         await stream?.abandon()
         return reply(`Something went wrong: ${done.error ?? 'the reply failed'}`)
@@ -750,9 +769,10 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
     } catch (err) {
       unwatch()
       await stream?.abandon()
-      await reply(`Couldn't send that to Llama Run: ${(err as Error).message}`)
+      if (allowed()) await reply(`Couldn't send that to Llama Run: ${(err as Error).message}`)
     } finally {
       clearInterval(typing)
+      release()
     }
   }
 

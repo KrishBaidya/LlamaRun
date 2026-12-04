@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, readdirSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { Chat, ChatSummary } from '@shared/types'
 import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
@@ -16,6 +16,15 @@ export function titleFrom(text: string): string {
 /** Persists each chat as userData/chats/<id>.json, cached in memory. */
 class ChatStore extends EventEmitter<{ changed: [] }> {
   private chats: Map<string, Chat> | null = null
+  /** Chats deleted while something still held them (a reply finishing late): saving one again does nothing. */
+  private deleted = new WeakSet<Chat>()
+  /** Counts each chat's saves, so a reader can tell an unchanged chat without looking inside it. */
+  private revisions = new Map<string, number>()
+
+  /** Goes up every time the chat is saved (a change that isn't saved isn't kept either). */
+  revision(id: string): number {
+    return this.revisions.get(id) ?? 0
+  }
 
   private get dir(): string {
     return userDataPath('chats')
@@ -77,7 +86,9 @@ class ChatStore extends EventEmitter<{ changed: [] }> {
 
   /** Writes to disk. Empty chats are kept in memory only until they get a message. */
   save(chat: Chat, touch = true): void {
+    if (this.deleted.has(chat)) return
     if (touch) chat.updatedAt = Date.now()
+    this.revisions.set(chat.id, this.revision(chat.id) + 1)
     this.all().set(chat.id, chat)
     if (chat.ephemeral) return
     if (chat.messages.length) writeJson(join(this.dir, `${chat.id}.json`), chat)
@@ -85,9 +96,26 @@ class ChatStore extends EventEmitter<{ changed: [] }> {
   }
 
   delete(id: string): void {
-    // The attached files kept for the model go with the chat.
-    for (const m of this.all().get(id)?.messages ?? []) for (const a of m.attachments ?? []) if (a.path) rmSync(userDataPath('Attachments', a.id), { recursive: true, force: true })
+    // The attached files kept for the model go with the chat, edited versions' too. Only plain ids:
+    // an id is a folder name under Attachments, never a path (synced chats come from elsewhere).
+    const pending = [...(this.all().get(id)?.messages ?? [])]
+    const attachmentIds = new Set<string>()
+    while (pending.length) {
+      const message = pending.pop()!
+      for (const item of [message, ...(message.versions ?? [])]) {
+        for (const a of item.attachments ?? []) if (a.path && /^[\w-]{1,128}$/.test(a.id)) attachmentIds.add(a.id)
+      }
+      for (const version of message.versions ?? []) pending.push(...(version.tail ?? []))
+    }
+    const root = resolve(userDataPath('Attachments'))
+    for (const attachmentId of attachmentIds) {
+      const dir = resolve(root, attachmentId)
+      if (dirname(dir) === root) rmSync(dir, { recursive: true, force: true })
+    }
+    const chat = this.all().get(id)
+    if (chat) this.deleted.add(chat)
     this.all().delete(id)
+    this.revisions.delete(id)
     rmSync(join(this.dir, `${id}.json`), { force: true })
     this.emit('changed')
   }

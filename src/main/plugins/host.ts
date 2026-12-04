@@ -1,11 +1,11 @@
 import { EventEmitter } from 'node:events'
-import { attachArgs, recentFailures, recordHealth, reduceMessage, signatureFromText } from './health'
+import { attachArgs, recentFailures, recordHealth, reduceExceptionMessage, reduceMessage, signatureFromText } from './health'
 import { isEvolved } from './versions'
 import { recordReach, writeWatchFile, type ReachEntry } from './reach'
 import { recordCall } from './minedTests'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
-import { app, globalShortcut, Notification, shell } from 'electron'
+import { app, dialog, globalShortcut, Notification, shell } from 'electron'
 import type {
   PluginAppPermission,
   ChatAttachment,
@@ -33,7 +33,7 @@ import { iconPath, logsDir, pluginDataDir, pluginsDir, pythonExecutable } from '
 import { settings } from '../settings'
 import { openChatWindow } from '../windows/chat'
 import { Broker, type BrokerPeer } from './broker'
-import { installPlugin, removePluginFolder } from './install'
+import { installPlugin, installRequirements, removePluginFolder } from './install'
 import { confirmPluginInstall, directoryServer, listServers, requestMcpServer, searchDirectory } from './installRequests'
 import { searchMarketplace } from './marketplace'
 import { orderPlugins, readManifest, type PluginManifest } from './manifest'
@@ -60,6 +60,7 @@ import { openSettings } from '../windows/settings'
 import { pluginSettings } from './ui/settingsForms'
 import { attachmentFiles, renderedHtml, SurfaceRegistry } from './surfaces'
 import { usageStore } from '../usage'
+import { forgetStorePlugin } from './storeOrigin'
 
 export interface BeforeGenerationResult {
   input_text: string
@@ -410,6 +411,8 @@ class PluginHost extends EventEmitter<{
     record.starting = run().finally(() => {
       record.starting = null
       this.emitChanged()
+      // An app on the user's other computer: asked once, now that it runs here.
+      if (record.state === 'running') void this.offerSyncedApp(record.id)
     })
     return record.starting
   }
@@ -690,7 +693,19 @@ class PluginHost extends EventEmitter<{
    * Replaces a plugin's files while it's stopped (an update, a rollback, an improvement),
    * then starts it again. Returns how it came back.
    */
-  async swap(id: string, replace: () => void | Promise<void>): Promise<PluginInfo | undefined> {
+  swap(id: string, replace: () => void | Promise<void>): Promise<PluginInfo | undefined> {
+    // One swap per plugin at a time: an update, a rollback and a repair never stop, copy or restart over each other.
+    const before = this.swaps.get(id) ?? Promise.resolve()
+    const mine = before.catch(() => undefined).then(() => this.swapNow(id, replace))
+    const tail = mine.catch(() => undefined)
+    this.swaps.set(id, tail)
+    void tail.then(() => this.swaps.get(id) === tail && this.swaps.delete(id))
+    return mine
+  }
+
+  private swaps = new Map<string, Promise<unknown>>()
+
+  private async swapNow(id: string, replace: () => void | Promise<void>): Promise<PluginInfo | undefined> {
     await this.start()
     const record = this.records.get(id)
     // An update, repair or change reaches the installed app as it is: its window comes back on the new version.
@@ -740,6 +755,9 @@ class PluginHost extends EventEmitter<{
     const record = this.records.get(id)
     if (!record?.manifest) throw new Error(`Unknown plugin: ${id}`)
     const allowed = effectiveGrants(record.manifest.permissions, grants)
+    // A plugin installed without a review (synced from the user's other computer) gets its packages
+    // only now that it's approved.
+    if (!record.linked && existsSync(join(record.folder, 'requirements.txt')) && !existsSync(join(record.folder, '.deps'))) await installRequirements(record.folder)
     settings.set({ pluginGrants: { ...settings.get('pluginGrants'), [id]: allowed } })
     await this.restartPlugin(record)
     return this.list
@@ -755,6 +773,7 @@ class PluginHost extends EventEmitter<{
     // Its app goes with it: shortcuts, icon, keyboard shortcut and tray icon.
     if (pluginApps.remove(id)) this.extras?.sync()
     pluginApps.forgetWindows(id)
+    ;(await import('../sync/appOffers')).forgetAppOffers(id)
     if (record?.linked) {
       const links = { ...settings.get('pluginLinks') }
       delete links[id]
@@ -767,6 +786,7 @@ class PluginHost extends EventEmitter<{
     delete enabled[id]
     delete grants[id]
     settings.set({ pluginsEnabled: enabled, pluginGrants: grants })
+    forgetStorePlugin(id)
     this.forget(id)
     return this.reload()
   }
@@ -797,6 +817,33 @@ class PluginHost extends EventEmitter<{
   }
 
   /** Sets up installed apps' keyboard shortcuts and tray icons (with those app permissions) and their jump lists (their actions). */
+  /** "Install it as an app here too?" for a store plugin the account has as an app (sync/appOffers.ts). */
+  private async offerSyncedApp(id: string): Promise<void> {
+    const { offerSyncedApp } = await import('../sync/appOffers')
+    await offerSyncedApp(id, {
+      candidate: (pluginId) => {
+        const record = this.records.get(pluginId)
+        const spec = record?.state === 'running' ? this.appSpecOf(record) : null
+        return spec && !pluginApps.get(pluginId) ? spec.name : null
+      },
+      ask: async (name) => {
+        const { response } = await dialog.showMessageBox({
+          type: 'question',
+          title: 'Llama Run',
+          message: `Install ${name} as an app here too?`,
+          detail: "It's installed as an app on your other computer. As an app it gets its own Start menu and desktop shortcuts and opens in its own window.",
+          buttons: ['Install as app', 'No thanks'],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true
+        })
+        return response === 0
+      },
+      install: async (pluginId) => void (await this.installApp(pluginId)),
+      log: (message) => this.log('warning', message)
+    })
+  }
+
   startApps(): void {
     this.extras ??= new AppExtras(
       pluginApps,
@@ -943,6 +990,9 @@ class PluginHost extends EventEmitter<{
     this.extras?.sync()
     refreshAppWindows(id)
     this.emitChanged()
+    // Installed here however it was asked for: the offer from the other computer is answered.
+    const offers = await import('../sync/appOffers')
+    if (offers.offerPending(id)) offers.answerOffer(id, true)
     hudHost.toast('Llama Run', { message: `${spec.name} is installed as an app`, description: 'Open it from the Start menu or the desktop.', kind: 'success' })
     return this.list
   }
@@ -1636,7 +1686,7 @@ class PluginHost extends EventEmitter<{
           sig && typeof sig.type === 'string' && Array.isArray(sig.frames)
             ? {
                 type: reduceMessage(sig.type),
-                message: reduceMessage(String(sig.message ?? '')),
+                message: reduceExceptionMessage(String(sig.message ?? '')),
                 ...(typeof sig.package === 'string' && sig.package ? { package: reduceMessage(sig.package) } : {}),
                 frames: (sig.frames as { file?: unknown; line?: unknown; function?: unknown }[]).slice(-8).map((f) => ({
                   file: String(f.file ?? '').replace(/[^A-Za-z0-9_./-]/g, '_'),

@@ -38,7 +38,7 @@ from pathlib import Path  # noqa: E402
 from typing import Any, Callable, Dict, List, Optional  # noqa: E402
 
 import llamarun  # noqa: E402
-from llamarun import _rpc, _sandbox, app, chats, events, settings, tools, ui  # noqa: E402
+from llamarun import _rpc, _sandbox, app, chats, events, plugins, settings, tools, ui  # noqa: E402
 from llamarun.types import SessionContext, StopContext, TextGenerationContext, TextGenerationResult, ToolCallContext, ToolCallResult  # noqa: E402
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -222,9 +222,40 @@ def reduce_message(text: str) -> str:
     return _UNSAFE.sub("_", text or "").strip("_")[:40].rstrip("_")
 
 
+_URL = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I)
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_QUOTED = re.compile(r"""(['"`])([^'"`\n]{0,400})\1""")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,39}")
+_PATH = re.compile(r"""(?:[A-Za-z]:)?(?:[\\/][^\s\\/:'"]+){2,}[\\/]?""")
+_TOKEN_PREFIX = re.compile(r"(gh[pousr]_|github_pat_|glpat-|sk-|sk_live_|rk_live_|xox[abprs]-|AKIA|AIza|ya29\.|eyJ[\w-]+\.[\w-]+\.)")
+_TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_-]{32,}")
+_LONG_NUMBER = re.compile(r"\d{4,}")
+
+
+def _looks_like_token(value: str) -> bool:
+    """A credential's shape, whatever it's called (as the app's sync/secrets.ts reads it)."""
+    v = value.strip()
+    if _TOKEN_PREFIX.match(v):
+        return True
+    return bool(_TOKEN_SHAPE.fullmatch(v)) and any(c.isdigit() for c in v) and any(c.isalpha() for c in v)
+
+
+def reduce_exception_message(text: str) -> str:
+    """An exception message reduced to its wording, without the data it failed on (as the app's health.ts
+    does it). Gone first: URLs, email addresses, file paths, anything shaped like a key or token, numbers
+    of 4+ digits, and quoted text that isn't a plain name. Each leaves a placeholder word."""
+    s = _URL.sub(" url ", text or "")
+    s = _EMAIL.sub(" email ", s)
+    s = _QUOTED.sub(lambda m: f" {m.group(2)} " if _NAME.fullmatch(m.group(2)) and not _looks_like_token(m.group(2)) else " value ", s)
+    s = _PATH.sub(" path ", s)
+    s = re.sub(r"\S+", lambda m: "value" if _looks_like_token(m.group()) else m.group(), s)
+    s = _LONG_NUMBER.sub(" number ", s)
+    return _UNSAFE.sub("_", s).strip("_")[:160].rstrip("_")
+
+
 def failure_signature(exc: Optional[BaseException], folder: Path) -> dict:
     """What failed, without the data it failed on: the exception type, the frames in the plugin's own
-    files (installed packages in .deps left out) and the reduced message. Sent in every build."""
+    files (installed packages in .deps left out) and the reduced message without its values. Sent in every build."""
     frames = []
     package = ""
     root = folder.resolve()
@@ -244,7 +275,7 @@ def failure_signature(exc: Optional[BaseException], folder: Path) -> dict:
         frames.append({"file": path.relative_to(root).as_posix(), "line": fr.lineno or 0,
                        "function": reduce_message(fr.name or "")})
     out = {"type": reduce_message(type(exc).__name__) if exc is not None else "Error", "frames": frames[-8:],
-           "message": reduce_message(str(exc or ""))}
+           "message": reduce_exception_message(str(exc or ""))}
     if package:
         out["package"] = package
     return out
@@ -258,6 +289,8 @@ class PluginRunner:
         #: Where failures go with their signature (the app keeps them in the plugin's health log).
         self._failure = failure
         self.folder = folder
+        #: Folders of installed packages besides the plugin's own .deps (a staged copy being tested uses the installed one's).
+        self.extra_paths: list = []
         self.data_dir = data_dir
         self.grants = frozenset(grants)
         self.debug = debug
@@ -326,7 +359,7 @@ class PluginRunner:
                 self.error = str(exc)
                 return self.info()
             _rpc.set_default_plugin(self.context())
-            for extra in (self.folder / ".deps", self.folder):
+            for extra in (self.folder / ".deps", *self.extra_paths, self.folder):
                 if extra.is_dir() and str(extra) not in sys.path:
                     sys.path.insert(0, str(extra))
             try:
@@ -534,13 +567,18 @@ class PluginRunner:
             f"on_app_open(), or name the action that opens it as \"app\": {{\"action\": ...}} in plugin.json."
         )
 
-    def call_service(self, method: str, args: List[Any], kwargs: Dict[str, Any]) -> Any:
+    def call_service(self, method: str, args: List[Any], kwargs: Dict[str, Any], caller: str = "") -> Any:
         if self.instance is None:
             raise RpcError(f"{self.name} is not loaded")
         attr = self.services.get(method)
         if attr is None:
             raise RpcError(f'{self.module} does not expose "{method}" (mark it with @llamarun.expose)')
-        return getattr(self.instance, attr)(*args, **kwargs)
+        # Who asked (Llama Run's "app" or a dependent plugin's module): llamarun.plugins.caller().
+        token = plugins._caller.set(caller)
+        try:
+            return getattr(self.instance, attr)(*args, **kwargs)
+        finally:
+            plugins._caller.reset(token)
 
     def _tool_specs(self) -> List[dict]:
         if self.instance is None:
@@ -626,6 +664,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--grants", default="unrestricted", help="comma-separated granted permissions")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--watch", default="", help="JSON file: where the plugin has reached before, and whether this version is armed")
+    parser.add_argument("--deps", default="", help="installed packages to use when the plugin folder has none (a staged copy being tested)")
     args = parser.parse_args(argv)
 
     folder = Path(args.plugin).resolve()
@@ -652,6 +691,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"[error] {report['message']}", file=sys.stderr)
 
     runner = PluginRunner(folder, data_dir, grants, debug=args.debug, log=log, failure=failure)
+    deps_dir = Path(args.deps).resolve() if args.deps else None
+    if deps_dir is not None and deps_dir.is_dir() and not (folder / ".deps").is_dir():
+        runner.extra_paths = [deps_dir]
     _rpc.set_default_plugin(runner.context())
 
     handlers: Dict[str, Callable[[dict], Any]] = {
@@ -671,7 +713,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "events.stop": lambda p: runner.stop(str(p.get("chat_id", "")), str(p.get("cwd", "")), str(p.get("response_text", "")), bool(p.get("again"))),
         "events.custom": lambda p: runner.custom(p["action"]),
         "events.deliver": lambda p: events._deliver(p["topic"], p.get("data"), p.get("source", "")),
-        "services.call": lambda p: runner.call_service(p["method"], p.get("args") or [], p.get("kwargs") or {}),
+        "services.call": lambda p: runner.call_service(p["method"], p.get("args") or [], p.get("kwargs") or {},
+                                                       str(p.get("caller") or "")),
         "tools.call": lambda p: runner.call_tool(str(p.get("name", "")), p.get("arguments") or {}),
         "settings.changed": lambda p: list(settings._apply(p.get("values") or {})),
         "ui.event": runner.ui_event,
@@ -714,7 +757,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # From here on the plugin's permissions apply, to the plugin and to the host alike.
     _sandbox.install(
         grants,
-        read_roots=[folder, _HERE, data_dir],
+        read_roots=[folder, _HERE, data_dir, *runner.extra_paths],
         write_roots=[data_dir, tmp],
         on_blocked=lambda permission, what: peer.notify(
             "sandbox.blocked", {"permission": permission, "detail": what}

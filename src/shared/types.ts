@@ -283,6 +283,8 @@ export interface ChatMessage {
   prompt?: string
   status: MessageStatus
   model?: string
+  /** Assistant messages: a cloud server took the request, so this conversation left this computer. */
+  reachedCloud?: boolean
   error?: string
   errorCode?: GenerationErrorCode
   /** Assistant messages: why generation was cancelled. */
@@ -374,6 +376,10 @@ export interface BundleInfo {
   mcpServers: string[]
   /** False when turned off: its skills, hooks and MCP servers are off too. Absent means on. */
   enabled?: boolean
+  /** While turned off: its skills and MCP servers the user had already turned off, which turning it on leaves off. */
+  offBefore?: { skills: string[]; mcpServers: string[] }
+  /** The hooks it added to hooks.json, exactly as added: what turning it off or removing it takes out. */
+  hooks?: HookConfig
 }
 
 export type HookEvent = 'SessionStart' | 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Stop'
@@ -420,6 +426,8 @@ export interface Chat {
   synced?: boolean
   /** MCP tools the model loaded with tool_search, in load order; sent with every later request of this chat. */
   loadedTools?: string[]
+  /** Loaded tools sent in short form: the ones loaded before a compaction (tool_search restores one in full). */
+  shortTools?: string[]
 }
 
 /** Chosen in the chat box before a chat exists; goes with its first message. */
@@ -489,7 +497,7 @@ export interface UpdateStatus {
 }
 
 /** What syncs with the account. */
-export type SyncKind = 'settings' | 'chats' | 'mcp' | 'skills'
+export type SyncKind = 'settings' | 'chats' | 'mcp' | 'skills' | 'plugins'
 
 /** Where sync stands on this computer (Settings > General). Signed in means synced. */
 export interface SyncStatus {
@@ -503,6 +511,11 @@ export interface SyncStatus {
   conflicts?: number
   /** Chats only local models answered, kept on this computer until the user syncs them. */
   localChats?: number
+  /**
+   * After syncing chosen records (one chat, or every local chat): how many the account now has as
+   * they are here, how many still wait (offline, a reply running, an error) and how many are too large.
+   */
+  requested?: { synced: number; waiting: number; tooLarge: number }
 }
 
 /** A chat whose messages match a search, with the best matching bit. */
@@ -653,7 +666,7 @@ export interface PlanInfo {
   currentPeriodEnd: string | null
 }
 
-/** Cloud messages used in the current billing period. */
+/** Cloud model requests made in the current billing period (each request to a cloud model counts, tool rounds included). */
 export interface UsageInfo {
   used: number
   limit: number
@@ -723,6 +736,8 @@ export interface SkillInfo {
   enabled: boolean
   /** Its scripts run without asking first. */
   trusted: boolean
+  /** Synced from the user's other computer and not opened here yet: its scripts don't run until it is. */
+  unopenedFromSync?: boolean
   folder: string
   location: SkillLocation
   /** The plugin it comes with (location "plugin"); it goes when the plugin is turned off or removed. */
@@ -787,8 +802,10 @@ export interface McpToolInfo {
   description: string
   server: string
   inputSchema: Record<string, unknown>
-  /** The server says the tool only reads (MCP readOnlyHint), so plan mode keeps it. */
+  /** Llama Run knows the tool only reads (its own reading tools), so plan mode keeps it. */
   readOnly?: boolean
+  /** The server says the tool only reads (MCP readOnlyHint): it may run while a plan waits for the user's OK. */
+  readOnlyHint?: boolean
 }
 
 export interface McpDirectoryServer {
@@ -1048,6 +1065,8 @@ export interface PluginRepairState {
   enabled: boolean
   /** It can be changed by Llama Run at all (AI-built, not bundled, not linked). */
   eligible: boolean
+  /** "Keep this plugin on this computer": its repairs, changes and rebuilds run on a local model only. */
+  local: boolean
   changes: PluginChange[]
   fixes: PluginFix[]
   /** "A fix for <plugin> is N days old · Update now". */

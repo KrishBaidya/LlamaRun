@@ -1,5 +1,5 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import type { PluginVersionInfo } from '@shared/types'
 import { readJson, writeJson } from '../jsonFile'
 import { pluginsDir, userDataPath } from '../paths'
@@ -36,8 +36,18 @@ function sizeOf(dir: string, limit: number): number {
 export function hasDeps(folder: string): boolean {
   return existsSync(join(folder, '.deps'))
 }
-const safe = (s: string): string => s.replace(/[^A-Za-z0-9_.+-]/g, '_')
-const rootOf = (id: string): string => userDataPath('PluginVersions', safe(id))
+/** One folder name: never empty, never `.` or `..`, never hidden. */
+const safe = (s: string): string => {
+  const name = s.replace(/[^A-Za-z0-9_.+-]/g, '_').slice(0, 100)
+  return !name || name.startsWith('.') ? `_${name}` : name
+}
+/** `parent/name`, refusing anything that isn't a folder directly inside `parent`. */
+function childOf(parent: string, name: string): string {
+  const full = resolve(parent, name)
+  if (dirname(full) !== resolve(parent)) throw new Error(`Refusing to use ${full}: it isn't inside ${parent}`)
+  return full
+}
+const rootOf = (id: string): string => childOf(userDataPath('PluginVersions'), safe(id))
 
 /** Notes on how the installed version came to be (the model improved it, say). */
 interface Origin {
@@ -56,7 +66,7 @@ export function backupVersion(id: string, folder = join(pluginsDir(), id)): stri
   } catch {
     return null
   }
-  const dest = join(rootOf(id), safe(version))
+  const dest = childOf(rootOf(id), safe(version))
   rmSync(dest, { recursive: true, force: true })
   mkdirSync(rootOf(id), { recursive: true })
   cpSync(folder, dest, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
@@ -86,13 +96,13 @@ export function listVersions(id: string): PluginVersionInfo[] {
 
 /** The folder a kept version lives in. */
 export function versionFolder(id: string, version: string): string {
-  const folder = join(rootOf(id), safe(version))
+  const folder = childOf(rootOf(id), safe(version))
   if (!existsSync(join(folder, 'plugin.json'))) throw new Error(`No saved copy of ${id} ${version}`)
   return folder
 }
 
 function prune(id: string): void {
-  for (const old of listVersions(id).slice(KEEP)) rmSync(join(rootOf(id), safe(old.version)), { recursive: true, force: true })
+  for (const old of listVersions(id).slice(KEEP)) rmSync(childOf(rootOf(id), safe(old.version)), { recursive: true, force: true })
 }
 
 /**

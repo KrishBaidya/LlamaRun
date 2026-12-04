@@ -92,7 +92,7 @@ function AccountCard({ profile }: { profile: UserProfile }) {
         <CardHeader>
           <CardTitle>Account</CardTitle>
           <CardDescription>
-            Sign in to use cloud models like Gemini and OpenAI. The free plan includes 200 messages a month.
+            Sign in to use cloud models like Gemini and OpenAI. The free plan includes 200 cloud model requests a month.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -130,7 +130,7 @@ function AccountCard({ profile }: { profile: UserProfile }) {
         {usage ? (
           <div className="flex flex-col gap-1.5">
             <div className="flex items-baseline justify-between gap-3 text-xs">
-              <span className="font-medium">Cloud messages this month</span>
+              <span className="font-medium">Cloud model requests this month</span>
               <span className="text-muted-foreground tabular-nums">
                 {usage.used.toLocaleString()} / {usage.limit.toLocaleString()}
               </span>
@@ -138,7 +138,7 @@ function AccountCard({ profile }: { profile: UserProfile }) {
             <div
               className="relative h-1.5 overflow-hidden rounded-full bg-muted"
               role="progressbar"
-              aria-label="Cloud messages used"
+              aria-label="Cloud model requests used"
               aria-valuemin={0}
               aria-valuemax={usage.limit}
               aria-valuenow={usage.used}

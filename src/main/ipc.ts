@@ -30,7 +30,7 @@ import { channelHub } from './channels'
 import { claudeCodeHooks, loadHooks, saveHooks } from './assistant/hooks'
 import { pluginDataDir, pluginsDir } from './paths'
 import { pluginHost } from './plugins/host'
-import { inspectPlugin, installPlugin } from './plugins/install'
+import { discardReview, inspectPlugin, installPlugin } from './plugins/install'
 import { isPermission, PERMISSIONS } from './plugins/permissions'
 import { getDialog, resolveDialog, sizeDialog } from './plugins/ui/dialogs'
 import { hudHost } from './plugins/ui/hud'
@@ -150,7 +150,10 @@ export function registerIpc(): void {
       'computerAllowedApps',
       'computerBlockedApps',
       'telemetryEnabled',
-      'tintedGlass'
+      'tintedGlass',
+      // Settings > Plugins "Update verified plugins automatically", and an MCP app's "Always allow".
+      'pluginAutoUpdate',
+      'mcpAppsTrusted'
     ]
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k as keyof Settings)))
     return settings.set(clean)
@@ -272,6 +275,7 @@ export function registerIpc(): void {
   handle('skills:openFolder', (_e, id) => {
     const folder = id ? skillStore.list().find((s) => s.id === id)?.folder : skillsDir()
     if (!folder) return
+    if (id) skillStore.markOpened(id)
     mkdirSync(folder, { recursive: true })
     void shell.openPath(folder)
   })
@@ -293,13 +297,20 @@ export function registerIpc(): void {
     repair.setRepairEnabled(String(id), Boolean(enabled))
     return repair.repairState(findPlugin(String(id)))
   })
+  handle('plugins:setRepairLocal', async (_e, id, local) => {
+    const repair = await import('./plugins/selfRepair')
+    repair.setRepairLocal(String(id), Boolean(local))
+    return repair.repairState(findPlugin(String(id)))
+  })
   handle('plugins:applyFix', async (_e, id, fixId) => {
     const repair = await import('./plugins/selfRepair')
-    const fix = repair.takeFix(String(id), String(fixId))
+    // Kept in the list until it's in: a fix that fails to apply can still be tried again or dismissed.
+    const fix = repair.peekFix(String(id), String(fixId))
     if (!fix) throw new Error('That fix is gone')
     const { evolvePlugin } = await import('./plugins/evolve')
-    const result = await evolvePlugin({ plugin: String(id), goal: fix.what, files: fix.files, remove: fix.remove, mode: 'you', allow: fix.allow })
+    const result = await evolvePlugin({ plugin: String(id), goal: fix.what, files: fix.files, remove: fix.remove, mode: 'you', allow: fix.allow, baseVersion: fix.version })
     if (!result.startsWith('Applied')) throw new Error(result.split('. Read')[0])
+    repair.takeFix(String(id), String(fixId))
     return repair.repairState(findPlugin(String(id)))
   })
   handle('plugins:dismissFix', async (_e, id, fixId) => {
@@ -324,14 +335,8 @@ export function registerIpc(): void {
   handle('updates:install', () => updates.install())
   handle('sync:status', () => sync.status())
   handle('sync:now', () => sync.syncNow())
-  handle('sync:localChats', async () => {
-    await syncLocalChats()
-    return sync.status()
-  })
-  handle('sync:chat', (_e, chatId) => {
-    chatService.setSynced(String(chatId))
-    return sync.syncNow()
-  })
+  handle('sync:localChats', () => syncLocalChats())
+  handle('sync:chat', (_e, chatId) => syncLocalChats(String(chatId)))
   handle('tray:resize', (_e, height) => resizeTrayFlyout(Number(height)))
   handle('overlay:holdOpen', (e) => holdOverlayOpen(e.sender))
   handle('overlay:resize', (_e, height) => resizeOverlay(Number(height)))
@@ -431,6 +436,7 @@ export function registerIpc(): void {
     analytics.track('plugin_installed', { plugin: pluginLabel(id), kind: String(kind), permissions: approved.length })
     return pluginHost.reload()
   })
+  handle('plugins:discard', (_e, source, kind) => discardReview(String(source), kind))
   handle('plugins:setGrants', (_e, id, grants) => pluginHost.setGrants(id, (grants ?? []).filter(isPermission)))
   handle('plugins:permissionCatalog', () => Object.values(PERMISSIONS))
   handle('plugins:settings', (_e, id) => pluginHost.settingsView(id))
@@ -523,9 +529,8 @@ export function registerIpc(): void {
   pluginSettings.on('changed', (id) => broadcast('plugins:settingsChanged', id))
   chatService.on('event', (event) => broadcast('chat:event', event))
   chatService.on('changed', (list) => broadcast('chats:changed', list))
-  if (process.platform === 'win32') {
-    systemPreferences.on('accent-color-changed', () => broadcast('settings:changed', settings.all))
-    updates.on('changed', (status) => broadcast('updates:changed', status))
+  updates.on('changed', (status) => broadcast('updates:changed', status))
   sync.on('changed', (status) => broadcast('sync:changed', status))
-  }
+  // Only the accent color is a Windows thing.
+  if (process.platform === 'win32') systemPreferences.on('accent-color-changed', () => broadcast('settings:changed', settings.all))
 }

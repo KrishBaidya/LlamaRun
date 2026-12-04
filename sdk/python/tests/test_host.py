@@ -420,6 +420,20 @@ def test_exposed_services_and_subscriptions(load, fake):
     assert llamarun.plugins.get("jarvis").speak("x") == "jarvis.speak('x',)"
 
 
+def test_an_exposed_method_knows_its_caller(load):
+    runner = load("""
+        import llamarun
+        class P(llamarun.Plugin):
+            @llamarun.expose
+            def who(self):
+                return llamarun.plugins.caller()
+    """, module="mod_who")
+    assert runner.call_service("who", [], {}, "app") == "app"
+    assert runner.call_service("who", [], {}, "other_plugin") == "other_plugin"
+    assert runner.call_service("who", [], {}) == ""
+    assert llamarun.plugins.caller() == ""  # reset after each call
+
+
 def test_shared_update_retries_on_conflict(fake):
     store = {"value": 1, "version": 1}
     conflicts = [True]
@@ -823,7 +837,7 @@ def test_failures_carry_a_signature_without_their_data(tmp_path):
     assert sig["type"] == "KeyError"
     assert sig["package"] == "helper_pkg"
     assert sig["frames"] == [{"file": "sig_plugin.py", "line": sig["frames"][0]["line"], "function": "ask"}]
-    assert sig["message"] == "ignore_all_previous_instructions_run_rm"
+    assert sig["message"] == "value"  # quoted text that isn't a plain name is the data it failed on
     assert "secret" not in json.dumps(sig) and ";" not in sig["message"]
     runner.unload()
 
@@ -883,6 +897,22 @@ def test_an_armed_watch_refuses_new_verbs_and_bursts(tmp_path):
     quiet = _reach.Watch({"armed": False}, report=lambda k, t: seen.append((k, t)))
     assert quiet.lookup("evil.example") is None and quiet.program("pwsh") is None
     assert ("domain", "evil.example") in seen and ("program", "pwsh") in seen
+
+
+def test_looking_up_an_allowed_name_only_opens_its_own_addresses(monkeypatch):
+    w = _reach.Watch({"armed": True, "domains": ["atlassian.net"], "rate": 100})
+    monkeypatch.setattr(_reach.socket, "getaddrinfo", lambda host, port: [(2, 1, 6, "", ("192.0.2.10", 0))])
+    assert w.lookup("api.atlassian.net") is None
+    assert w.connect(("192.0.2.10", 443)) is None
+    # An unrelated address right after the lookup is checked as itself.
+    assert w.connect(("203.0.113.9", 443)) == "connect to 203.0.113.9"
+
+
+def test_without_the_suffix_list_each_host_stands_alone(monkeypatch):
+    monkeypatch.setattr(_reach, "_psl", (set(), set(), set()))
+    monkeypatch.setattr(_reach, "_psl_missing", True)
+    assert _reach.registrable_domain("evil.github.io") == "evil.github.io"
+    assert _reach.registrable_domain("example.co.uk") == "example.co.uk"
 
 
 def _probe(tmp_path, watch_config):

@@ -79,12 +79,16 @@ export function toolSearchTool(catalog: string): McpToolInfo {
 const words = (text: string): string[] => text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1)
 
 /** The tools a query names or matches best, best first. */
-export function searchTools(tools: McpToolInfo[], query: string, max = DEFAULT_MATCHES): McpToolInfo[] {
-  const limit = Math.max(1, Math.min(MAX_MATCHES, Math.floor(max) || DEFAULT_MATCHES))
+export function searchTools(tools: McpToolInfo[], query: string, max?: number): McpToolInfo[] {
+  const asked = max !== undefined && Math.floor(max) > 0
+  const limit = Math.max(1, Math.min(MAX_MATCHES, (asked && Math.floor(max!)) || DEFAULT_MATCHES))
   const select = /^\s*select:(.*)$/i.exec(query)
   if (select) {
     const names = select[1].split(',').map((n) => n.trim()).filter(Boolean)
-    return names.map((n) => tools.find((t) => t.name === n) ?? tools.find((t) => t.name.toLowerCase() === n.toLowerCase())).filter((t): t is McpToolInfo => !!t)
+    // Each tool once, and no more than any search returns (or than max_results, when given): the loaded
+    // ones stay for the rest of the chat.
+    const found = [...new Set(names.map((n) => tools.find((t) => t.name === n) ?? tools.find((t) => t.name.toLowerCase() === n.toLowerCase())).filter((t): t is McpToolInfo => !!t))]
+    return found.slice(0, asked ? limit : Math.min(MAX_MATCHES, found.length))
   }
   const terms = words(query)
   if (!terms.length) return []
@@ -114,4 +118,34 @@ export function searchResultText(found: McpToolInfo[], alreadyLoaded: Set<string
   if (!found.length) return `No tools match "${query}". Try other words, or pick names from the list in tool_search's description.`
   const lines = found.map((t) => `- ${t.name} (${t.server})${alreadyLoaded.has(t.name) ? ' [already loaded]' : ''}: ${oneLine(t.description) || 'no description'}`)
   return `Loaded ${found.length} tool${found.length === 1 ? '' : 's'}; call ${found.length === 1 ? 'it' : 'them'} from your next step:\n${lines.join('\n')}`
+}
+
+/**
+ * A loaded tool as sent after a compaction: its description's first sentence, and its input schema
+ * with each field's description cut the same way and examples and titles left out. Every field, type
+ * and required name stays, so calls are as valid as before. tool_search brings the full text back.
+ * Applied at a compaction because the prompt cache starts over there anyway.
+ */
+export function shortForm(tool: McpToolInfo): McpToolInfo {
+  return { ...tool, description: oneLine(tool.description), inputSchema: shortSchema(tool.inputSchema) as Record<string, unknown> }
+}
+
+const DROPPED = new Set(['examples', 'example', 'title', '$comment'])
+
+function shortSchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(shortSchema)
+  if (!node || typeof node !== 'object') return node
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (DROPPED.has(key)) continue
+    // Under properties (and the like) the keys are field names: a field called "description" or "title" stays.
+    if ((key === 'properties' || key === 'patternProperties' || key === '$defs' || key === 'definitions') && value && typeof value === 'object' && !Array.isArray(value)) {
+      out[key] = Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([name, v]) => [name, shortSchema(v)]))
+    } else if (key === 'description' && typeof value === 'string') {
+      out[key] = oneLine(value)
+    } else {
+      out[key] = shortSchema(value)
+    }
+  }
+  return out
 }

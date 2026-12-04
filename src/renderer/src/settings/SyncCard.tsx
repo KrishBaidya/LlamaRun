@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { CloudUpload, LoaderCircle, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
+import { syncOutcome } from '@shared/syncOutcome'
 import type { SyncStatus } from '@shared/types'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -33,11 +34,16 @@ export function SyncCard() {
   useIpcEvent('sync:changed', setStatus)
   if (!status || status.state === 'off') return null
 
-  const run = async (task: () => Promise<SyncStatus>, done?: string): Promise<void> => {
+  const run = async (task: () => Promise<SyncStatus>, report = false): Promise<void> => {
     setBusy(true)
     try {
-      setStatus(await task())
-      if (done) toast.success(done)
+      const next = await task()
+      setStatus(next)
+      if (report) {
+        const outcome = syncOutcome(next)
+        if (outcome.ok) toast.success(outcome.message)
+        else toast.error(outcome.message)
+      }
     } catch (err) {
       toast.error(errorMessage(err))
     } finally {
@@ -50,8 +56,10 @@ export function SyncCard() {
       <CardHeader className="pb-2">
         <CardTitle>Sync</CardTitle>
         <CardDescription>
-          Your settings, chats, MCP servers and skills are saved to your account, so every computer you sign in on has them. Keys, tokens and what may run without
-          asking stay on each computer.
+          Your settings, chats, skills, MCP servers you reach at a web address, and plugins from the store are saved to your account, so every computer you sign in
+          on has them. Local MCP servers (ones that run a command) and plugins built on this computer stay on this computer. Keys, tokens, plugin data and what
+          may run without asking stay on each computer too; a store plugin asks for its permissions on each computer, and a synced skill's scripts don't run until
+          you open the skill there.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col">
@@ -65,7 +73,7 @@ export function SyncCard() {
             title={`${status.localChats} chat${status.localChats === 1 ? '' : 's'} on this computer only`}
             description="Only local models answered in them, so they weren’t uploaded. Sync them to have them everywhere."
           >
-            <Button disabled={busy} onClick={() => void run(() => api.sync.localChats(), 'Local chats synced')}>
+            <Button disabled={busy} onClick={() => void run(() => api.sync.localChats(), true)}>
               <CloudUpload /> Sync them
             </Button>
           </SettingRow>

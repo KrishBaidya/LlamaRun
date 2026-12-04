@@ -168,7 +168,7 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
     const older = results.slice(0, Math.max(0, results.length - KEEP_RESULTS)).filter((r) => !r.cleared)
     if (older.reduce((n, r) => n + r.message.content.length, 0) >= CLEAR_RESULTS_AT) {
       for (const r of older) {
-        r.message.content = resultStub(r.name, r.message.content)
+        r.message.content = resultStub(r.name, r.message.content, bridge?.tools.some((t) => t.name === r.name && (t.readOnly === true || t.readOnlyHint === true)) === true)
         delete r.message.images
         r.cleared = true
       }

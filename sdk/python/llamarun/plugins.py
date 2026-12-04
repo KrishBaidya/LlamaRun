@@ -19,10 +19,13 @@ provider come back as :class:`~llamarun.PluginError`.
 
 from __future__ import annotations
 
+import contextvars
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, TypeVar, overload
 
 from . import _rpc
+
+_caller: contextvars.ContextVar[str] = contextvars.ContextVar("llamarun_service_caller", default="")
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -41,6 +44,12 @@ def expose(fn: Optional[F] = None, *, name: Optional[str] = None):
         return f
 
     return mark(fn) if fn is not None else mark
+
+
+def caller() -> str:
+    """Inside an exposed method: who called it, ``"app"`` for Llama Run itself or the calling plugin's
+    module. Empty outside a call, and from a Llama Run that doesn't say."""
+    return _caller.get()
 
 
 class ServiceProxy:

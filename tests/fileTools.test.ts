@@ -107,6 +107,21 @@ describe('file tools', () => {
     expect(asked).toEqual([])
   })
 
+  // Saved tool results sat in the workspace, so any chat could read or search another chat's mail and documents.
+  it("read a chat's own saved tool results without asking, but ask for another chat's, and never search them", async () => {
+    const results = join(userData, 'SkillWorkspace', '.llamarun-results')
+    for (const chat of ['mine', 'theirs']) {
+      mkdirSync(join(results, chat), { recursive: true })
+      writeFileSync(join(results, chat, 'r.txt'), `secret of ${chat}`)
+    }
+    const asked = answerWith('deny')
+    expect(text(await callBuiltinTool('read_file', { path: join(results, 'mine', 'r.txt') }, { chatId: 'mine' }))).toContain('secret of mine')
+    expect(asked).toEqual([])
+    expect((await callBuiltinTool('read_file', { path: join(results, 'theirs', 'r.txt') }, { chatId: 'mine' })).isError).toBe(true)
+    expect(asked).toHaveLength(1)
+    expect(text(await callBuiltinTool('file_grep', { pattern: 'secret of' }, { chatId: 'mine' }))).toMatch(/^Nothing matches/)
+  })
+
   it("ask before touching the user's other files, and remember a folder they allow for the chat", async () => {
     const target = join(elsewhere, 'report.txt')
     let asked = answerWith('deny')

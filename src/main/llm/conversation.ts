@@ -57,6 +57,37 @@ export function keepNewestImages(turns: Turn[], max = MAX_TURN_IMAGES): void {
   }
 }
 
+/** Most images the server takes in one request, the whole conversation's together. */
+export const MAX_REQUEST_IMAGES = 6
+const DROPPED_IMAGES = '[Images sent earlier in the chat are no longer attached.]'
+
+/**
+ * The conversation as one request sends it: the newest images within what a request may carry, image by
+ * image, so messages that were each fine on their own (six images each, a screenshot) don't make every
+ * later turn fail. A message keeps as many of its own (its last ones) as there is room for, and says when
+ * some are gone. Only the request is trimmed: the turns keep their images for the rounds after it.
+ */
+export function fitRequestImages(turns: Turn[], max = MAX_REQUEST_IMAGES): Turn[] {
+  let left = max
+  const out = [...turns]
+  for (let i = out.length - 1; i >= 0; i--) {
+    const turn = out[i]
+    if (turn.role === 'assistant') continue
+    const count = turn.images?.length ?? 0
+    if (!count) continue
+    if (count <= left) {
+      left -= count
+      continue
+    }
+    const kept = left ? turn.images!.slice(count - left) : []
+    left = 0
+    const { images: _all, ...rest } = turn
+    const note = turn.role === 'user' && !turn.content.includes(DROPPED_IMAGES) ? { content: `${turn.content}\n\n${DROPPED_IMAGES}` } : {}
+    out[i] = { ...rest, ...(kept.length ? { images: kept } : {}), ...note } as Turn
+  }
+  return out
+}
+
 /** The newest tool results a reply keeps in full; older ones become a one-line stub once enough piles up. */
 export const KEEP_RESULTS = 3
 /** Characters of older results that may pile up before they are cleared, all at once. */
@@ -64,9 +95,14 @@ export const CLEAR_RESULTS_AT = 24_000
 const STUB_CHARS = 160
 
 /** An older tool result as one line: its tool, its start, and that the model can run it again. */
-export function resultStub(toolName: string, content: string): string {
+export function resultStub(toolName: string, content: string, readOnly = false): string {
   const start = content.replace(/\s+/g, ' ').trim().slice(0, STUB_CHARS)
-  return `[${toolName} result cleared to save space (${content.length} characters). It began: ${start}${content.length > STUB_CHARS ? '…' : ''} Call the tool again if you need it.]`
+  // Only a tool that just reads may be run again for its result: running one that acts (sends, creates,
+  // buys) again would do it twice.
+  const again = readOnly
+    ? 'Call the tool again if you need it.'
+    : "It already ran and did what it does: don't call it again to see this result. Ask the user if you need what it returned."
+  return `[${toolName} result cleared to save space (${content.length} characters). It began: ${start}${content.length > STUB_CHARS ? '…' : ''} ${again}]`
 }
 
 /**
@@ -76,13 +112,13 @@ export function resultStub(toolName: string, content: string): string {
  * one go. Clearing in batches, not one result per round, changes the request's
  * start rarely, so the provider's prompt cache still covers most rounds.
  */
-export function clearOldResults(turns: Turn[], keep = KEEP_RESULTS, at = CLEAR_RESULTS_AT): number {
+export function clearOldResults(turns: Turn[], keep = KEEP_RESULTS, at = CLEAR_RESULTS_AT, readOnly: (toolName: string) => boolean = () => false): number {
   const results = turns.filter((t): t is Extract<Turn, { role: 'tool' }> => t.role === 'tool')
   const older = results.slice(0, Math.max(0, results.length - keep)).filter((t) => !t.cleared)
   const size = older.reduce((n, t) => n + t.content.length, 0)
   if (size < at) return 0
   for (const t of older) {
-    t.content = resultStub(t.toolName, t.content)
+    t.content = resultStub(t.toolName, t.content, readOnly(t.toolName))
     t.cleared = true
     delete t.images
   }

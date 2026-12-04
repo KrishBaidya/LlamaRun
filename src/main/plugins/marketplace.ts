@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, verify } from 'node:crypto'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MarketplacePlugin, MarketplaceVersion, PluginInspection } from '@shared/types'
@@ -49,6 +49,12 @@ export function sha256(bytes: Uint8Array): string {
 const ED25519_SPKI = Buffer.from('302a300506032b6570032100', 'hex')
 const publishersPath = (): string => userDataPath('plugin-publishers.json')
 
+/** The publisher key remembered when the plugin was installed from the marketplace (undefined for any other plugin). */
+export function pinnedPublisher(id: string): string | undefined {
+  const key = readJson<Record<string, unknown>>(publishersPath(), {})[id]
+  return typeof key === 'string' ? key : undefined
+}
+
 const floorsPath = (): string => userDataPath('plugin-floors.json')
 
 /**
@@ -78,7 +84,7 @@ export interface PublisherCheck {
  * raise the plugin's floor: nothing below a signed minimum version installs again. Returns whether
  * the download was signed.
  */
-export function verifyPublisher(c: PublisherCheck): { signed: boolean } {
+export function verifyPublisher(c: PublisherCheck, persist = true): { signed: boolean; commit: () => void; recheck: () => void } {
   const pinned = readJson<Record<string, string>>(publishersPath(), {})
   const floors = readJson<Record<string, string>>(floorsPath(), {})
   const known = pinned[c.id]
@@ -86,9 +92,18 @@ export function verifyPublisher(c: PublisherCheck): { signed: boolean } {
   if (floors[c.id] && isNewer(floors[c.id], c.version))
     throw new Error(`${c.id} ${c.version} is older than ${floors[c.id]}, the lowest version its publisher still allows, so it wasn't installed.`)
   const key = known ?? c.listedKey
+  // Read again when the download is about to replace the installed version: another version may have
+  // installed since (pinning a key, or raising the floor) while this one's review was open.
+  const recheck = (): void => {
+    const pinNow = readJson<Record<string, string>>(publishersPath(), {})[c.id]
+    if (pinNow && pinNow !== key) throw new Error(`${c.id}'s publisher key changed since this version was reviewed, so it wasn't installed.`)
+    const floorNow = readJson<Record<string, string>>(floorsPath(), {})[c.id]
+    if (floorNow && isNewer(floorNow, c.version))
+      throw new Error(`${c.id} ${c.version} is older than ${floorNow}, the lowest version its publisher allows since it was reviewed, so it wasn't installed.`)
+  }
   if (!key) {
     if (c.required) throw new Error(`${c.id} ${c.version} isn't signed by its publisher, so it can't update by itself.`)
-    return { signed: false }
+    return { signed: false, commit: () => undefined, recheck }
   }
   if (!c.signature) throw new Error(`${c.id} ${c.version} isn't signed by its publisher, so it wasn't installed.`)
   const raw = Buffer.from(key, 'base64')
@@ -97,9 +112,41 @@ export function verifyPublisher(c: PublisherCheck): { signed: boolean } {
   const statement = Buffer.from(signedStatement(c.id, c.version, c.minVersion, c.sha256), 'utf8')
   if (!verify(null, statement, publicKey, Buffer.from(c.signature, 'base64')))
     throw new Error(`The signature on ${c.id} ${c.version} doesn't match its publisher's key, so it wasn't installed.`)
-  if (!known) writeJson(publishersPath(), { ...pinned, [c.id]: key })
-  if (c.minVersion && (!floors[c.id] || isNewer(c.minVersion, floors[c.id]))) writeJson(floorsPath(), { ...floors, [c.id]: c.minVersion })
-  return { signed: true }
+  // The key and the floor are remembered once the version is installed (not when it's merely looked at),
+  // read again at that moment so two downloads don't overwrite each other's entries.
+  const commit = (): void => {
+    const pinsNow = readJson<Record<string, string>>(publishersPath(), {})
+    if (!pinsNow[c.id]) writeJson(publishersPath(), { ...pinsNow, [c.id]: key })
+    const floorsNow = readJson<Record<string, string>>(floorsPath(), {})
+    if (c.minVersion && (!floorsNow[c.id] || isNewer(c.minVersion, floorsNow[c.id]))) writeJson(floorsPath(), { ...floorsNow, [c.id]: c.minVersion })
+  }
+  if (persist) commit()
+  return { signed: true, commit, recheck }
+}
+
+/** Reads a response body, giving up as soon as it passes `limit` bytes (a missing or wrong Content-Length can't make it buffer more). */
+async function readLimited(res: Response, limit: number, what: string): Promise<Uint8Array> {
+  const reader = res.body?.getReader()
+  if (!reader) return new Uint8Array(await res.arrayBuffer())
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined)
+      throw new Error(`${what} is too large to install.`)
+    }
+    chunks.push(value)
+  }
+  const out = new Uint8Array(total)
+  let at = 0
+  for (const c of chunks) {
+    out.set(c, at)
+    at += c.byteLength
+  }
+  return out
 }
 
 /**
@@ -117,14 +164,23 @@ export async function downloadPlugin(id: string, version = 'latest', requireSign
   if (!res.ok) throw await errorOf(res)
   const declared = Number(res.headers.get('content-length') ?? 0)
   if (declared > MAX_ZIP_BYTES) throw new Error(`${id} is too large to install (${Math.round(declared / 1024 / 1024)} MB).`)
-  const bytes = new Uint8Array(await res.arrayBuffer())
-  if (bytes.byteLength > MAX_ZIP_BYTES) throw new Error(`${id} is too large to install.`)
+  const bytes = await readLimited(res, MAX_ZIP_BYTES, id)
   // Whatever the download host served, only the exact bytes the marketplace listed are installed.
   if (sha256(bytes) !== wanted.sha256) throw new Error(`The download of ${id} ${wanted.version} doesn't match the marketplace's checksum, so it wasn't installed.`)
-  const { signed } = verifyPublisher({ id, version: wanted.version, minVersion: wanted.minVersion, listedKey: listing.publisherKey, signature: wanted.signature, sha256: wanted.sha256, required: requireSigned })
-  const file = join(mkdtempSync(join(tmpdir(), 'llamarun-plugin-')), `${id}.zip`)
+  const { signed, commit, recheck } = verifyPublisher(
+    { id, version: wanted.version, minVersion: wanted.minVersion, listedKey: listing.publisherKey, signature: wanted.signature, sha256: wanted.sha256, required: requireSigned },
+    false
+  )
+  const temp = mkdtempSync(join(tmpdir(), 'llamarun-plugin-'))
+  const file = join(temp, `${id}.zip`)
   writeFileSync(file, bytes)
-  return inspectPlugin(file, 'zip', { bytes, signed })
+  try {
+    // The temp folder goes once the plugin installs or the review is dismissed (install.ts discardReview).
+    return await inspectPlugin(file, 'zip', { bytes, signed, onInstalled: commit, recheck, temp })
+  } catch (err) {
+    rmSync(temp, { recursive: true, force: true })
+    throw err
+  }
 }
 
 export { isNewer }

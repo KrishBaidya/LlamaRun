@@ -45,6 +45,19 @@ def test_late_and_empty_answers_are_told_apart(tmp_path):
         server.close()
 
 
+def test_a_late_answer_does_not_bring_back_the_previous_edits_errors(tmp_path):
+    (tmp_path / "package.json").write_text("{}")
+    f = tmp_path / "a.ts"
+    f.write_text("let y = oops\n")
+    server = L.Server([sys.executable, str(HERE / "fake_ls.py")], tmp_path)
+    try:
+        assert server.check(f, "typescript", wait=5)
+        f.write_text("// SILENT\n")
+        assert server.check(f, "typescript", wait=0.5) == [] and server.last == "timeout"
+    finally:
+        server.close()
+
+
 def test_wait_comes_from_the_declared_setting():
     from llamarun import settings
 

@@ -60,5 +60,11 @@ describe('plugin marketplace', () => {
     expect(isNewer('1.5.0', '1.5.0-beta.1')).toBe(true)
     expect(isNewer('1.5.0', '1.5.0')).toBe(false)
     expect(isNewer('1.4.9', '1.5.0')).toBe(false)
+    expect(isNewer('1.0.0-beta.10', '1.0.0-beta.2')).toBe(true)
+    expect(isNewer('1.0.0-beta', '1.0.0-alpha.9')).toBe(true)
+    expect(isNewer('1.0.0-alpha.1', '1.0.0-alpha')).toBe(true)
+    // Build metadata isn't a pre-release and doesn't order anything.
+    expect(isNewer('1.0.0', '1.0.0+build.5')).toBe(false)
+    expect(isNewer('1.0.0+build.5', '1.0.0-rc.1')).toBe(true)
   })
 })

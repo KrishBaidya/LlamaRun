@@ -154,6 +154,10 @@ class Server:
                 self.last = "empty" if self.empty.get(uri) else "ok"
                 break
             time.sleep(0.1)
+        # Nothing came back for this edit: what the server said about the previous one may already be
+        # fixed, and reporting it would send the model after errors that are gone.
+        if self.last == "timeout":
+            return []
         return self.diagnostics.get(uri, [])
 
     def close(self) -> None:

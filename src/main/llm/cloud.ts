@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
-import { request, serverUrl } from '../server/client'
-import { clearOldResults, keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
+import { request, serverUrl, SessionChangedError } from '../server/client'
+import { clearOldResults, fitRequestImages, keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
 import { JsonObjectStreamParser } from './streamParser'
 import { SupersededResults, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
@@ -34,7 +34,7 @@ async function responseError(res: Response): Promise<GenerationError> {
     return new GenerationError(detail || 'This model needs LlamaRun Pro.', 'PLAN_REQUIRED')
   }
   if (res.status === 429 || code === 'QUOTA_EXCEEDED') {
-    return new GenerationError(detail || 'You have used all of this month’s cloud messages.', 'QUOTA_EXCEEDED')
+    return new GenerationError(detail || 'You have used all of this month’s cloud model requests.', 'QUOTA_EXCEEDED')
   }
   return new GenerationError(`LlamaRun server returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`)
 }
@@ -171,7 +171,7 @@ export function cloudBody(turns: Turn[], system: string | undefined, structured:
  */
 export async function generateCloud(
   input: GenerateInput,
-  opts: GenerateOptions & { token: string }
+  opts: GenerateOptions & { token: string; session?: number }
 ): Promise<string> {
   if (!opts.token) {
     throw new GenerationError('Not Authenticated. Try Signing In Again!!', 'NOT_AUTHENTICATED')
@@ -197,7 +197,7 @@ export async function generateCloud(
       turns.push(turn)
     })
     keepNewestImages(turns)
-    clearOldResults(turns)
+    clearOldResults(turns, undefined, undefined, (name) => bridge?.tools.some((t) => t.name === name && (t.readOnly === true || t.readOnlyHint === true)) === true)
   }
 
   let output = ''
@@ -207,7 +207,7 @@ export async function generateCloud(
   for (let round = 0; ; round++) {
     let structured = structuredSupported
     const bodyFor = (): Record<string, unknown> => {
-      const body: Record<string, unknown> = { ...cloudBody(turns, system, structured), model: opts.model }
+      const body: Record<string, unknown> = { ...cloudBody(fitRequestImages(turns), system, structured), model: opts.model }
       // A level only: off/on are Ollama's, and the server takes levels.
       if (opts.thinking && opts.thinking !== 'off' && opts.thinking !== 'on') body.thinking = opts.thinking
       if (opts.source) body.source = opts.source
@@ -222,7 +222,10 @@ export async function generateCloud(
     let res: Response
     try {
       // Through the server client: a 401 refreshes the access token once and retries.
-      const send = (): Promise<Response> => request(GENERATE_PATH, { body: bodyFor(), auth: 'optional', token: opts.token, signal: opts.signal })
+      // The first round sends the token the reply started with; later rounds read the current one (a
+      // refreshed token, not the rejected one again). Every send checks the sign-in is still the same.
+      const send = (): Promise<Response> =>
+        request(GENERATE_PATH, { body: bodyFor(), auth: 'optional', token: round === 0 ? opts.token : undefined, session: opts.session, signal: opts.signal })
       res = await send()
       if (structured && (await wantsPrompt(res))) {
         // A server from before structured messages: send prompts from now on.
@@ -231,6 +234,7 @@ export async function generateCloud(
       }
     } catch (err) {
       if (opts.signal?.aborted) return output
+      if (err instanceof SessionChangedError) throw new GenerationError(err.message, 'NOT_AUTHENTICATED')
       throw new GenerationError((err as Error).message.startsWith('Could not reach') ? (err as Error).message : `Could not reach LlamaRun server: ${(err as Error).message}`)
     }
     if (!res.ok || !res.body) {
@@ -238,6 +242,7 @@ export async function generateCloud(
       if (error.code === 'PLAN_REQUIRED' || error.code === 'QUOTA_EXCEEDED') cloudUsage.emit('changed')
       throw error
     }
+    opts.onAccepted?.()
     cloudUsage.emit('changed')
 
     // A model can ask for several tools in one step; run them all.

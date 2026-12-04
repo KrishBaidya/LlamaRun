@@ -44,13 +44,42 @@ interface Observed {
 const safe = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, '_')
 const pathOf = (id: string): string => userDataPath('PluginReach', `${safe(id)}.json`)
 
+/** Each plugin's record, read once; the sandbox reports many things in a burst, so writes are batched. */
+const cache = new Map<string, Observed>()
+const dirty = new Set<string>()
+let flushTimer: NodeJS.Timeout | undefined
+
 function load(id: string): Observed {
-  return { folders: [], domains: [], programs: [], verbs: {}, created: [], ...readJson<Partial<Observed>>(pathOf(id), {}) }
+  let o = cache.get(id)
+  if (!o) {
+    o = { folders: [], domains: [], programs: [], verbs: {}, created: [], ...readJson<Partial<Observed>>(pathOf(id), {}) }
+    cache.set(id, o)
+  }
+  return o
 }
 
-function save(id: string, o: Observed): void {
-  mkdirSync(dirname(pathOf(id)), { recursive: true })
-  writeJson(pathOf(id), o)
+/** Writes what changed since the last write (also on its own a moment after a change). */
+export function flushReach(): void {
+  if (flushTimer) clearTimeout(flushTimer)
+  flushTimer = undefined
+  for (const id of dirty) {
+    const o = cache.get(id)
+    if (!o) continue
+    mkdirSync(dirname(pathOf(id)), { recursive: true })
+    writeJson(pathOf(id), o)
+  }
+  dirty.clear()
+}
+
+/** `now`: written before returning (arming a version must survive a crash); otherwise within a second. */
+function save(id: string, o: Observed, now = false): void {
+  cache.set(id, o)
+  dirty.add(id)
+  if (now) return flushReach()
+  if (!flushTimer) {
+    flushTimer = setTimeout(flushReach, 1000)
+    flushTimer.unref?.()
+  }
 }
 
 const add = (list: string[], value: string): string[] => (list.includes(value) ? list : [...list, value].slice(-MAX))
@@ -110,19 +139,7 @@ export async function armVersion(id: string, version: string, previous: string, 
   const o = load(id)
   const carried = o.armed && o.armed.previous === previous ? o.armed.allowed : []
   o.armed = { version, previous, code, allowed: [...carried, ...allowed] }
-  save(id, o)
-}
-
-/** The user allowed an armed version to reach something: it's part of its baseline from now on. */
-export function allowReach(id: string, entry: ReachEntry): void {
-  const o = load(id)
-  if (o.armed && !o.armed.allowed.some((a) => a.kind === entry.kind && a.target === entry.target)) o.armed.allowed.push(entry)
-  apply(o, entry)
-  save(id, o)
-}
-
-export function armedVersion(id: string): string | null {
-  return load(id).armed?.version ?? null
+  save(id, o, true)
 }
 
 export interface WatchConfig {

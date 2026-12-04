@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -165,12 +166,15 @@ describe('desktop sign-in', () => {
   })
 
   /** The state the app put in the sign-in page's address. */
+  let challenge = ''
   async function startSignIn(): Promise<string> {
     const { shell } = await import('electron')
     vi.mocked(shell.openExternal).mockClear()
     auth.openLogin()
     const url = new URL(String(vi.mocked(shell.openExternal).mock.calls[0][0]))
     expect(url.pathname).toBe('/login')
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256')
+    challenge = url.searchParams.get('code_challenge')!
     return url.searchParams.get('state')!
   }
 
@@ -179,7 +183,10 @@ describe('desktop sign-in', () => {
     expect(state).toMatch(/^[A-Za-z0-9_-]{32}$/)
     const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
       if (url.endsWith('/api/v1/auth/exchange')) {
-        expect(JSON.parse(String(init.body))).toEqual({ code: 'c1', state })
+        const body = JSON.parse(String(init.body))
+        expect(body).toMatchObject({ code: 'c1', state })
+        // PKCE: the verifier sent at the exchange is the one the challenge in the page's address was made from.
+        expect(createHash('sha256').update(body.codeVerifier).digest('base64url')).toBe(challenge)
         return json(200, { token: 'access-1', refreshToken: 'refresh-1', expiresIn: 3600 })
       }
       return json(200, ME)
@@ -201,11 +208,52 @@ describe('desktop sign-in', () => {
     expect(auth.token).toBe('')
   })
 
-  it('still accepts a token link from an older server, but only for a sign-in started here', async () => {
+  it('never takes a bare token link, even while a sign-in started here is pending', async () => {
     await startSignIn()
     vi.stubGlobal('fetch', vi.fn(async () => json(200, ME)))
     await auth.handleProtocolUrl('llama-run://auth?token=legacy-token')
-    expect(auth.token).toBe('legacy-token')
+    expect(auth.token).toBe('')
+  })
+
+  it('drops tokens whose code was still being traded when the user signed out or started another sign-in', async () => {
+    for (const interrupt of [() => auth.signOut(), () => auth.openLogin()]) {
+      const state = await startSignIn()
+      let answer!: () => void
+      const traded = new Promise<void>((resolve) => (answer = resolve))
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          if (url.endsWith('/api/v1/auth/exchange')) {
+            await traded
+            return json(200, { token: 'late', refreshToken: 'late-r', expiresIn: 3600 })
+          }
+          return json(200, ME)
+        })
+      )
+      const done = auth.handleProtocolUrl(`llama-run://auth?code=c1&state=${state}`)
+      await Promise.resolve()
+      interrupt()
+      answer()
+      await done
+      expect(auth.token).toBe('')
+    }
+  })
+
+  it('shows nobody as signed in for sync until the new account has been read', async () => {
+    let read!: () => void
+    const gate = new Promise<void>((resolve) => (read = resolve))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        await gate
+        return json(200, ME)
+      })
+    )
+    const signing = auth.setTokens({ token: 'access-2', refreshToken: 'r', expiresIn: 3600 })
+    expect(auth.accountId()).toBeNull()
+    read()
+    await signing
+    expect(auth.accountId()).toBe(ME.profile.email)
   })
 
   it('refreshes the access token once after a 401 and retries the request', async () => {
@@ -228,6 +276,27 @@ describe('desktop sign-in', () => {
     vi.stubGlobal('fetch', fetchMock)
     await auth.setTokens({ token: 'stale', refreshToken: 'r1', expiresIn: 30 })
     expect(await auth.validToken()).toBe('fresh')
+  })
+
+  it('drops a refresh that finishes after sign-out, and keeps the refresh token when only the access token is renewed', async () => {
+    let answer: (r: Response) => void = () => undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => (url.endsWith('/api/v1/auth/refresh') ? new Promise<Response>((r) => (answer = r)) : json(200, ME)))
+    )
+    await auth.setTokens({ token: 'old', refreshToken: 'r1', expiresIn: 3600 })
+    const pending = auth.refresh()
+    await new Promise((r) => setTimeout(r, 0))
+    auth.signOut()
+    answer(json(200, { token: 'resurrected', refreshToken: 'r2', expiresIn: 3600 }))
+    expect(await pending).toBe(false)
+    expect(auth.token).toBe('')
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (url.endsWith('/api/v1/auth/refresh') ? json(200, { token: 'new', expiresIn: 3600 }) : json(200, ME))))
+    await auth.setTokens({ token: 'a', refreshToken: 'keep-me', expiresIn: 3600 })
+    expect(await auth.refresh()).toBe(true)
+    expect(auth.token).toBe('new')
+    expect(await auth.refresh()).toBe(true) // still has a refresh token to send
   })
 
   it('signs out when the server refuses the refresh token', async () => {

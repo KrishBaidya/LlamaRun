@@ -257,6 +257,7 @@ export interface InvokeChannels {
   /** Llama Run's own changes to a plugin: its Changes and Fix lists and the "Let Llama Run improve this plugin" switch. */
   'plugins:repairs': (id: string) => PluginRepairState
   'plugins:setRepairEnabled': (id: string, enabled: boolean) => PluginRepairState
+  'plugins:setRepairLocal': (id: string, local: boolean) => PluginRepairState
   'plugins:applyFix': (id: string, fixId: string) => PluginRepairState
   'plugins:dismissFix': (id: string, fixId: string) => PluginRepairState
   'plugins:undoChange': (id: string, version: string) => PluginInfo[]
@@ -266,6 +267,8 @@ export interface InvokeChannels {
   'plugins:inspect': (kind: PluginInspection['kind']) => PluginInspection | null
   /** Install a plugin returned by plugins:inspect with the permissions the user approved. */
   'plugins:install': (source: string, kind: PluginInspection['kind'], grants: PluginPermission[]) => PluginInfo[]
+  /** The user dismissed a plugin's review: its download (bytes and temp file) is dropped. */
+  'plugins:discard': (source: string, kind: PluginInspection['kind']) => void
   'plugins:setGrants': (id: string, grants: PluginPermission[]) => PluginInfo[]
   'plugins:permissionCatalog': () => PermissionInfo[]
   'plugins:settings': (id: string) => PluginSettingsView
@@ -495,12 +498,14 @@ export const INVOKE_CHANNELS = [
   'plugins:health',
   'plugins:repairs',
   'plugins:setRepairEnabled',
+  'plugins:setRepairLocal',
   'plugins:applyFix',
   'plugins:dismissFix',
   'plugins:undoChange',
   'plugins:upgradeNow',
   'plugins:inspect',
   'plugins:install',
+  'plugins:discard',
   'plugins:setGrants',
   'plugins:permissionCatalog',
   'plugins:settings',

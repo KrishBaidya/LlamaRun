@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import type { PluginInfo } from '@shared/types'
 import { isNewer } from '@shared/semver'
 import { askApproval } from '../assistant/approval'
+import { isCloudModel } from '../llm/models'
 import { pythonExecutable, userDataPath } from '../paths'
 import { randomUUID } from 'node:crypto'
 import { checkChange } from './changeCheck'
@@ -48,10 +49,11 @@ function walk(root: string): string[] {
   const out: string[] = []
   const visit = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (SKIP.has(entry.name)) continue
+      // Links (and junctions) are skipped: what they point at isn't the plugin's, and mustn't be read for the model.
+      if (SKIP.has(entry.name) || entry.isSymbolicLink()) continue
       const full = join(dir, entry.name)
       if (entry.isDirectory()) visit(full)
-      else out.push(relative(root, full).split(sep).join('/'))
+      else if (entry.isFile()) out.push(relative(root, full).split(sep).join('/'))
     }
   }
   visit(root)
@@ -99,7 +101,8 @@ export function bumpPatch(version: string): string {
 export function unifiedDiff(before: string, after: string, context = 3): string {
   const a = before.split('\n')
   const b = after.split('\n')
-  if (a.length * b.length > 2_500_000) return `@@ too long to compare line by line: ${a.length} → ${b.length} lines @@`
+  // Too big to compare quickly on the main process: every old line out and every new one in, so nothing is hidden.
+  if (a.length * b.length > 1_000_000) return [`@@ -1,${a.length} +1,${b.length} @@`, ...a.map((l) => `-${l}`), ...b.map((l) => `+${l}`)].join('\n')
   // Longest common subsequence, then walk it into -, + and unchanged lines.
   const n = a.length
   const m = b.length
@@ -194,7 +197,12 @@ export interface EvolveArgs {
   verb?: 'fixed' | 'changed'
   /** auto: a whole new version Plugin Creator rebuilt from the plugin's requirements. */
   regenerate?: boolean
+  /** The version the files were written against (a fix waiting in the plugin's Fix list): another version isn't overwritten with them. */
+  baseVersion?: string
 }
+
+/** The plugin changed (an update, another fix) between reading it and replacing it: nothing was replaced. */
+class MovedOn extends Error {}
 
 interface Change {
   rel: string
@@ -202,27 +210,33 @@ interface Change {
   after: string | null
 }
 
-function review(p: PluginInfo, args: EvolveArgs, version: string, changes: Change[], added: string[], removed: string[], checks: string): string {
+/**
+ * The card the user approves: every line that changes. Null when that is more than the card shows
+ * (MAX_DIFF_CHARS): the user is never asked to approve code they can't see, so such a change has to
+ * come in smaller pieces. Diffs stop being computed as soon as the card is full.
+ */
+function review(p: PluginInfo, args: EvolveArgs, version: string, changes: Change[], added: string[], removed: string[], checks: string): string | null {
   const parts = [`**${args.goal.trim()}**`, '', `${p.name} ${p.version} → ${version}. ${checks}`]
   if (added.length) parts.push('', `It would ask for new permissions: **${added.join(', ')}**. They stay off until you turn them on in Settings › Plugins.`)
   if (removed.length) parts.push('', `It no longer asks for: ${removed.join(', ')}.`)
   let budget = MAX_DIFF_CHARS
   for (const c of changes) {
     const title = c.before === null ? `${c.rel} (new)` : c.after === null ? `${c.rel} (deleted)` : c.rel
-    const diff = c.after === null ? `-${(c.before ?? '').split('\n').length} lines` : c.before === null ? c.after.split('\n').map((l) => `+${l}`).join('\n') : unifiedDiff(c.before, c.after)
-    const shown = diff.length > budget ? `${diff.slice(0, Math.max(0, budget))}\n… (cut short)` : diff
-    budget -= shown.length
-    parts.push('', `#### ${title}`, '```diff', shown, '```')
+    const diff = changeDiff(c)
+    if (diff.length > budget) return null
+    budget -= diff.length
+    parts.push('', `#### ${title}`, '```diff', diff, '```')
   }
   return parts.join('\n')
 }
 
-/** The diff of every changed file, for the Fix list. */
+function changeDiff(c: Change): string {
+  return c.after === null ? `-${(c.before ?? '').split('\n').length} lines` : c.before === null ? c.after.split('\n').map((l) => `+${l}`).join('\n') : unifiedDiff(c.before, c.after)
+}
+
+/** The diff of every changed file, for the Fix list: all of it, since Apply installs all of it. */
 function diffOf(changes: Change[]): string {
-  return changes
-    .map((c) => `--- ${c.rel}\n` + (c.after === null ? `(deleted)` : c.before === null ? c.after.split('\n').map((l) => `+${l}`).join('\n') : unifiedDiff(c.before, c.after)))
-    .join('\n')
-    .slice(0, MAX_DIFF_CHARS)
+  return changes.map((c) => `--- ${c.rel}\n` + (c.after === null ? `(deleted)` : changeDiff(c))).join('\n')
 }
 
 /** A tool's text reply that is a real result, not nothing. */
@@ -240,14 +254,23 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
   if (!entries.length && !remove.length) throw new Error('Give the new contents of at least one file (files), or files to delete (remove).')
   if (entries.length + remove.length > MAX_FILES) throw new Error(`Change at most ${MAX_FILES} files at a time.`)
   const before = readManifest(p.folder)
+  if (args.baseVersion && before.version !== args.baseVersion) {
+    throw new Error(`This change was written for ${p.name} ${args.baseVersion}, and it's ${before.version} now, so it wasn't applied: its files would replace the newer code. Dismiss it; Llama Run writes a new one if it's still needed.`)
+  }
 
   mkdirSync(userDataPath('PluginStaging'), { recursive: true })
   const staging = mkdtempSync(join(userDataPath('PluginStaging'), `${safe(p.id)}-`))
   try {
-    cpSync(p.folder, staging, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
+    // No links in the copy: writing through one would change a file outside the plugin.
+    cpSync(p.folder, staging, { recursive: true, filter: (src) => !SKIP.has(basename(src)) && !lstatSync(src).isSymbolicLink() })
+    const realStaging = realpathSync(staging)
     const inside = (rel: string): string => {
       const full = resolve(staging, rel)
       if (!full.startsWith(staging + sep) || rel.split(/[\\/]/).some((part) => SKIP.has(part) || part === '..')) throw new Error(`${rel} isn't a path inside the plugin`)
+      // What's already there must really be inside the copy too, and the file itself not a link.
+      let at = dirname(full)
+      while (!existsSync(at)) at = dirname(at)
+      if (!(realpathSync(at) + sep).startsWith(realStaging + sep) || (existsSync(full) && lstatSync(full).isSymbolicLink())) throw new Error(`${rel} isn't a path inside the plugin`)
       return full
     }
     const changes: Change[] = []
@@ -287,10 +310,13 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
     const mode = args.mode ?? 'chat'
     const { chatIsClean, isEligible, addFix, repairChat } = await import('./selfRepair')
     // What the change would add: a new kind of power, somewhere new to reach, a new permission.
-    const flags = mode === 'you' ? [] : (await checkChange(p.folder, staging, mode === 'auto' && args.narrow)).flags
+    // Code a cloud model wrote goes in by itself only when the edit is narrow, whether Llama Run asked for it (auto) or a chat did.
+    const chat = mode === 'chat' && chatId ? repairChat()?.get(chatId) : null
+    const narrow = mode === 'auto' ? args.narrow === true : mode === 'chat' && !!chat && isCloudModel(chat.model)
+    const flags = mode === 'you' ? [] : (await checkChange(p.folder, staging, narrow)).flags
     if (added.length) flags.push(`asks for new permissions: ${added.join(', ')}`)
-    const clean = mode === 'auto' ? args.cleanContext === true : mode === 'chat' && chatIsClean(chatId ? repairChat()?.get(chatId) : null)
-    const onItsOwn = mode === 'you' || (isEligible(p) && clean && !flags.length)
+    const clean = mode === 'auto' ? args.cleanContext === true : mode === 'chat' && chatIsClean(chat ?? null)
+    let onItsOwn = mode === 'you' || (isEligible(p) && clean && !flags.length)
     if (!onItsOwn && mode === 'auto') {
       addFix(p.id, {
         id: randomUUID(),
@@ -304,27 +330,37 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
       })
       return `Waiting in ${p.name}'s Fix list for the user: ${flags.join('; ') || 'context not clean'}.`
     }
-    // A change that goes in by itself must pass the tests mined from the plugin's own successful calls.
-    if (onItsOwn && mode === 'auto') {
+    // A change that goes in without anyone reviewing it (Llama Run's own, or a clean chat's) must pass the
+    // tests mined from the plugin's own successful calls, run with the installed plugin's packages.
+    if (onItsOwn && mode !== 'you') {
       const { minedTests, runMinedTests } = await import('./minedTests')
       const tests = await minedTests(p.id, p.folder)
       const { pluginSettings } = await import('./ui/settingsForms')
-      const run = tests.length ? await runMinedTests(staging, tests, p.granted, { ...pluginSettings.values(before.module), ...pluginSettings.effective(before.module, after.tunables) }) : { passed: 0, failed: [] }
+      const run = tests.length
+        ? await runMinedTests(staging, tests, p.granted, { ...pluginSettings.values(before.module), ...pluginSettings.effective(before.module, after.tunables) }, join(p.folder, '.deps'))
+        : { passed: 0, failed: [] }
       if (run.failed.length) {
         const { recordGateFailure } = await import('./ledger')
         recordGateFailure(p.id, args.signatureKeys?.[0] ?? args.goal.trim())
         const reasons = run.failed.map((f) => `${f.tool}: ${f.why}`)
-        addFix(p.id, { id: randomUUID(), at: Date.now(), version: before.version, what: args.goal.trim(), reasons, diff: diffOf(changes), files: Object.fromEntries(entries), remove })
-        return `Waiting in ${p.name}'s Fix list for the user: it fails ${run.failed.length} of ${tests.length} checks from earlier calls (${reasons.join('; ')}).`
+        if (mode === 'auto') {
+          addFix(p.id, { id: randomUUID(), at: Date.now(), version: before.version, what: args.goal.trim(), reasons, diff: diffOf(changes), files: Object.fromEntries(entries), remove })
+          return `Waiting in ${p.name}'s Fix list for the user: it fails ${run.failed.length} of ${tests.length} checks from earlier calls (${reasons.join('; ')}).`
+        }
+        // In a chat: the user sees the change and why it didn't go in by itself.
+        onItsOwn = false
+        flags.push(`it fails ${run.failed.length} of ${tests.length} checks from earlier calls (${reasons.join('; ')})`)
       }
     }
     if (!onItsOwn) {
+      const card = review(p, args, version, changes, added, removed, checks.summary)
+      if (card === null) return `This change is too big to show the user in full, so nothing was changed. Split it into smaller plugin_evolve calls (a few files, or a part of a file, at a time).`
       const why = flags.length && isEligible(p) ? `\n\nWhy you're asked: ${flags.join('; ')}.` : ''
       const answer = await askApproval(chatId, {
         kind: 'change',
         title: `Update ${p.name} to ${version}?`,
         command: '',
-        detail: review(p, args, version, changes, added, removed, checks.summary) + why,
+        detail: card + why,
         alwaysLabel: ''
       })
       if (answer === 'deny') return 'The user chose not to apply this change, so the plugin is as it was. Ask them what they would like instead.'
@@ -334,17 +370,27 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
     const previous = before.version
     // The new version is watched for its whole life: the first time it reaches past what the old one could, it's stopped.
     await armVersion(p.id, version, previous, p.folder, args.allow ?? [])
-    let info = await pluginHost.swap(p.id, async () => {
-      backupVersion(p.id, p.folder)
-      replaceFolder(p.folder, staging)
-      if (requirementsChanged) await installRequirements(p.folder)
-    })
-    if (!failed(info)) {
+    let info: PluginInfo | undefined
+    let installError: string | undefined
+    try {
+      info = await pluginHost.swap(p.id, async () => {
+        // Still the version the copy was made from: an update that landed meanwhile isn't overwritten.
+        if (readManifest(p.folder).version !== before.version) throw new MovedOn(`${p.name} changed to ${readManifest(p.folder).version} while this change was being checked, so it wasn't applied.`)
+        backupVersion(p.id, p.folder)
+        replaceFolder(p.folder, staging)
+        if (requirementsChanged) await installRequirements(p.folder)
+      })
+    } catch (err) {
+      if (err instanceof MovedOn) throw err
+      // Its packages didn't install (say): the version it replaced comes back below.
+      installError = (err as Error).message
+    }
+    if (!installError && !failed(info)) {
       await new Promise((r) => setTimeout(r, SETTLE_MS))
       info = pluginHost.list.find((x) => x.id === p.id)
     }
-    if (failed(info)) {
-      const why = info?.error ?? info?.state ?? 'it disappeared'
+    if (installError || failed(info)) {
+      const why = installError ?? info?.error ?? info?.state ?? 'it disappeared'
       await pluginHost.swap(p.id, async () => {
         replaceFolder(p.folder, versionFolder(p.id, previous))
         if (requirementsChanged) await installRequirements(p.folder)
@@ -410,6 +456,9 @@ export async function rollbackPlugin(id: string, version: string): Promise<Plugi
       // A kept copy with its packages brings them back as they were; otherwise they're installed again.
       if (!hasDeps(staging)) await installRequirements(p.folder)
       setOrigin(p.id, { version })
+      // A store plugin put back to an earlier store release syncs as that release, not the one it replaced.
+      const { markFromStore, storePlugins } = await import('./storeOrigin')
+      if (storePlugins()[p.id]) markFromStore(p.id, version)
     })
   } finally {
     rmSync(staging, { recursive: true, force: true })

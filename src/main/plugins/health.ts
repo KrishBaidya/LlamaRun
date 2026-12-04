@@ -1,3 +1,4 @@
+import { looksLikeToken } from '../sync/secrets'
 import { rmSync } from 'node:fs'
 import type { FailureSignature, PluginHealth, PluginHealthEvent } from '@shared/types'
 import { readJson, writeJson } from '../jsonFile'
@@ -49,6 +50,23 @@ export function reduceMessage(text: string): string {
 }
 
 /**
+ * An exception message reduced to its wording, without the data it failed on. Gone first: URLs, email
+ * addresses, file paths, anything shaped like a key or token, numbers of 4+ digits, and quoted text
+ * that isn't a plain name (a quoted 'lower' or 'NoneType' says what broke; 'buy milk at 5' is the user's).
+ * Each leaves a placeholder word, so the model still reads the sentence.
+ */
+export function reduceExceptionMessage(text: string): string {
+  const scrubbed = text
+    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' url ')
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, ' email ')
+    .replace(/(['"`])([^'"`\n]{0,400})\1/g, (_m, _q, inner: string) => (/^[A-Za-z_][A-Za-z0-9_.]{0,39}$/.test(inner) && !looksLikeToken(inner) ? ` ${inner} ` : ' value '))
+    .replace(/(?:[A-Za-z]:)?(?:[\\/][^\s\\/:'"]+){2,}[\\/]?/g, ' path ')
+    .replace(/\S+/g, (w) => (looksLikeToken(w) ? 'value' : w))
+    .replace(/\d{4,}/g, ' number ')
+  return scrubbed.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+/, '').slice(0, 160).replace(/_+$/, '')
+}
+
+/**
  * The same failure across versions: its type, the functions it went through and its reduced
  * message. Line numbers are left out so a fix that moves code still matches.
  */
@@ -76,7 +94,7 @@ export function signatureFromText(text: string, folder?: string): FailureSignatu
   const last = [...lines].reverse().find((l) => /^[A-Za-z_][\w.]*(Error|Exception|Warning|Exit|Interrupt)\b/.test(l.trim()))?.trim()
   if (!last && !frames.length) return undefined
   const [type, ...rest] = (last ?? 'Error').split(':')
-  return { type: reduceMessage(type.split('.').pop() ?? type), frames: frames.slice(-8), message: reduceMessage(rest.join(':')) }
+  return { type: reduceMessage(type.split('.').pop() ?? type), frames: frames.slice(-8), message: reduceExceptionMessage(rest.join(':')) }
 }
 
 /** Adds a failure. A new version starts with a clean slate. */

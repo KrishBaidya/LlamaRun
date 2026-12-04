@@ -23,6 +23,7 @@ const tool = (name: string, server: string) => ({ name, server, description: '',
 describe('chatTools', () => {
   it('offers MCP and plugin tools together and calls each where it lives', async () => {
     vi.spyOn(mcp, 'tools').mockReturnValue([tool('search', 'github')])
+    vi.spyOn(mcp, 'binding').mockReturnValue({ server: 'github', tool: 'search' })
     const modelTools = vi.spyOn(pluginHost, 'modelTools').mockReturnValue([tool('create_plugin', 'Plugin Creator')])
     const callMcp = vi.spyOn(mcp, 'callTool').mockResolvedValue({ content: [{ type: 'text', text: 'mcp' }] })
     const callPlugin = vi.spyOn(pluginHost, 'callModelTool').mockResolvedValue({ content: [{ type: 'text', text: 'plugin' }] })
@@ -30,12 +31,17 @@ describe('chatTools', () => {
     const bridge = chatTools()!
     expect(bridge.tools.map((t) => t.name)).toEqual(['search', 'create_plugin'])
     // Plugins can't take a name an MCP server already uses.
-    expect(modelTools).toHaveBeenCalledWith(new Set(['search']))
+    expect(modelTools).toHaveBeenCalledWith(new Set(['search', 'tool_search']))
     await bridge.call('search', { q: 1 })
     await bridge.call('create_plugin', { name: 'x' })
-    expect(callMcp).toHaveBeenCalledWith('search', { q: 1 })
+    // Bound to the server it was offered from, for the whole reply.
+    expect(callMcp).toHaveBeenCalledWith('search', { q: 1 }, { server: 'github', tool: 'search' })
     expect(callPlugin).toHaveBeenCalledWith('create_plugin', { name: 'x' })
     vi.restoreAllMocks()
+  })
+
+  it('never sends a call to another server when the one a tool was offered from is gone', async () => {
+    await expect(mcp.callTool('search', { q: 1 }, { server: 'github', tool: 'search' })).rejects.toThrow(/isn't available anymore: github/)
   })
 
   it("puts Llama Run's own tools first, keeps their names, and calls them itself", async () => {
@@ -46,7 +52,7 @@ describe('chatTools', () => {
 
     const bridge = chatTools()!
     expect(bridge.tools.map((t) => `${t.server}:${t.name}`)).toEqual(['Llama Run:memory_save', 'github:search'])
-    expect(modelTools).toHaveBeenCalledWith(new Set(['memory_save', 'search']))
+    expect(modelTools).toHaveBeenCalledWith(new Set(['memory_save', 'search', 'tool_search']))
     expect(await bridge.call('memory_save', { text: 'x' })).toEqual({ content: [{ type: 'text', text: 'own memory_save' }] })
     expect(callMcp).not.toHaveBeenCalled()
     ownTools.list = []
@@ -92,14 +98,14 @@ describe('chatTools', () => {
 })
 
 describe('MCP tools across servers', () => {
-  it('lists each tool name once, from the first server that has it', () => {
+  it('lists each tool name once: the first server keeps it, a later one goes by <server>_<name>', () => {
     const connections = (mcp as unknown as { connections: Map<string, { tools: ReturnType<typeof tool>[] }> }).connections
     const before = new Map(connections)
     connections.clear()
     connections.set('KiCad', { tools: [tool('place_part', 'KiCad'), tool('route', 'KiCad')] })
     connections.set('KiCad copy', { tools: [tool('place_part', 'KiCad copy'), tool('export_gerbers', 'KiCad copy')] })
     try {
-      expect(mcp.tools().map((t) => `${t.server}:${t.name}`)).toEqual(['KiCad:place_part', 'KiCad:route', 'KiCad copy:export_gerbers'])
+      expect(mcp.tools().map((t) => `${t.server}:${t.name}`)).toEqual(['KiCad:place_part', 'KiCad:route', 'KiCad copy:KiCad_copy_place_part', 'KiCad copy:export_gerbers'])
     } finally {
       connections.clear()
       for (const [k, v] of before) connections.set(k, v)

@@ -121,6 +121,20 @@ describe('tests mined from successful calls', () => {
     expect(() => readFileSync(join(saves, 'names.txt'))).toThrow()
   }, 90_000)
 
+  // A save tool that stopped saving (or vanished) left no effects behind, and passed.
+  it('catch a tool that no longer does what it did, or is gone', async () => {
+    const folder = install('names_noop')
+    recordHistory('names_noop')
+    const tests = (await mined.minedTests('names_noop', folder)).filter((t) => t.kind === 'effects')
+    const noop = join(scratch, 'noop')
+    mkdirSync(join(noop, 'names_noop'), { recursive: true })
+    writeFileSync(join(noop, 'plugin.json'), readFileSync(join(folder, 'plugin.json')))
+    writeFileSync(join(noop, 'names_noop', '__init__.py'), PLUGIN(GOOD_LOOKUP, saves).replace(/        with open\(.*\n.*fh\.write\(name\)\n/, ''))
+    expect((await mined.runMinedTests(noop, tests, ['tools', 'filesystem'])).failed).toEqual([{ tool: 'save', why: expect.stringMatching(/^it no longer reaches write /) }])
+    const gone = await mined.runMinedTests(noop, [{ ...tests[0], tool: 'missing' }], ['tools', 'filesystem'])
+    expect(gone.failed).toEqual([{ tool: 'missing', why: expect.stringMatching(/^it fails/) }])
+  }, 90_000)
+
   it('catch a version that returns a different shape or writes somewhere new', async () => {
     const folder = install('names_broken')
     recordHistory('names_broken')
@@ -165,7 +179,16 @@ describe('the requirements ledger and rebuilding', () => {
     const l = ledger.ledgerOf('ledgered')
     expect(l.requirements.map((r) => r.source)).toEqual(['prompt', 'ask', 'failure'])
     expect(l.asks).toHaveLength(2)
+    // Made again with a new request: the original brief stays the prompt, the new one is an ask.
+    ledger.recordPrompt('ledgered', 'A clock with a seconds hand')
+    ledger.recordPrompt('ledgered', 'A clock that shows the time in big digits')
+    expect(ledger.ledgerOf('ledgered').prompt).toBe('A clock that shows the time in big digits')
+    expect(ledger.ledgerOf('ledgered').asks.map((a) => a.text)).toEqual(['make the digits bigger', 'Make the digits bigger', 'A clock with a seconds hand'])
     expect(ledger.shouldRegenerate(l)).toBeNull()
+    // A long brief is kept whole: a rebuild works from every word the user wrote.
+    const brief = `A dashboard. ${'Show the weather for each city I add. '.repeat(200)}End with a summary.`
+    ledger.recordPrompt('long_brief', brief)
+    expect(ledger.ledgerOf('long_brief').prompt).toBe(brief.trim())
     for (let i = 0; i < 6; i++) ledger.recordPatch('ledgered', 1, 1000)
     expect(ledger.shouldRegenerate(ledger.ledgerOf('ledgered'))).toBe('6 patches')
     ledger.recordPatch('churned', 400, 1000)
@@ -195,6 +218,18 @@ describe('the requirements ledger and rebuilding', () => {
     expect(() => readFileSync(join(folder, 'names_regen', 'old_helper.py'))).toThrow()
     expect(ledger.ledgerOf('names_regen').patches).toBe(0)
   }, 120_000)
+
+  it('reports a declined rebuild as skipped, so the repair patches instead', async () => {
+    install('names_declined')
+    host.services['plugin_creator.regenerate'] = () => {
+      throw new Error('Plugin Creator needs the llm permission to rebuild plugins')
+    }
+    expect(await repair.regeneratePlugin('names_declined', '6 patches')).toEqual({
+      status: 'skipped',
+      detail: "Plugin Creator didn't rebuild it: Plugin Creator needs the llm permission to rebuild plugins"
+    })
+    delete host.services['plugin_creator.regenerate']
+  })
 
   it('says so when Plugin Creator can’t rebuild yet', async () => {
     install('names_noregen')
