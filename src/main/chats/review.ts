@@ -1,6 +1,6 @@
 import type { Chat, ChatMessage, TaskSuggestions } from '@shared/types'
-import { generate, modelCatalog } from '../llm'
-import { isCloudModel } from '../llm/models'
+import { generate } from '../llm'
+import { sideModel } from './sideModel'
 import { memoryStore } from '../memory/store'
 import { skillStore } from '../skills/store'
 import { replyForModel } from './parts'
@@ -15,7 +15,7 @@ import { replyForModel } from './parts'
 /** Most characters of the task the reviewer reads. */
 const MAX_TRANSCRIPT = 12_000
 
-export const REVIEW_SYSTEM = [
+const REVIEW_SYSTEM = [
   "You review a finished task from a desktop assistant's chat and decide whether anything should be kept for later chats.",
   'Reply with JSON only, no prose: {"skill": null or {"name": string, "description": string, "body": string}, "memories": [{"text": string, "kind": "user" or "note"}]}.',
   'Propose a skill only when the task took several steps and a reusable procedure came out of it: "description" says in one line what it does and when to use it; "body" is Markdown with the steps that worked, the pitfalls that were hit, and how to check the result. Skip it when an existing skill already covers the task.',
@@ -24,7 +24,7 @@ export const REVIEW_SYSTEM = [
 ].join('\n')
 
 /** The user's request and what the reply did, tool calls included, cut to fit. */
-export function taskTranscript(chat: Chat, assistant: ChatMessage): string {
+function taskTranscript(chat: Chat, assistant: ChatMessage): string {
   const index = chat.messages.indexOf(assistant)
   const user = [...chat.messages.slice(0, index)].reverse().find((m) => m.role === 'user')
   const text = `User asked:\n${user?.skill ? `${user.content}\n${user.skill.instructions}` : (user?.content ?? '')}\n\nAssistant did:\n${replyForModel(assistant, true)}`
@@ -56,14 +56,6 @@ export function parseSuggestions(reply: string): TaskSuggestions | null {
   return { ...(skill ? { skill } : {}), ...(memories.length ? { memories } : {}) }
 }
 
-/** A cheap cloud model for the review when the chat runs in the cloud; the chat's own model otherwise. */
-async function reviewModel(chatModel: string): Promise<string> {
-  if (!isCloudModel(chatModel)) return chatModel
-  const catalog = await modelCatalog().catch(() => null)
-  const fast = catalog?.groups.flatMap((g) => g.models).find((m) => m.cloud && m.capabilities?.includes('fast'))
-  return fast?.id ?? chatModel
-}
-
 /** Runs the review; null when there is nothing to propose. */
 export async function reviewTask(chat: Chat, assistant: ChatMessage, chatModel: string): Promise<TaskSuggestions | null> {
   const skills = skillStore.list().map((s) => `- ${s.name}: ${s.description.slice(0, 120)}`)
@@ -73,7 +65,7 @@ export async function reviewTask(chat: Chat, assistant: ChatMessage, chatModel: 
     `\nExisting skills:\n${skills.join('\n') || '(none)'}`,
     `\nAlready remembered:\n${memories.join('\n') || '(nothing)'}`
   ].join('\n')
-  const reply = await generate(prompt, { model: await reviewModel(chatModel), system: REVIEW_SYSTEM })
+  const reply = await generate(prompt, { model: await sideModel(chatModel), system: REVIEW_SYSTEM })
   const suggestions = parseSuggestions(reply)
   if (!suggestions?.memories) return suggestions
   // The reviewer sometimes repeats what's already kept.

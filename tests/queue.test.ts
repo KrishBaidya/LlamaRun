@@ -1,20 +1,4 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-queue-'))
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  globalShortcut: { register: () => true, unregister: () => {} },
-  BrowserWindow: class {},
-  dialog: {},
-  Notification: class {},
-  safeStorage: {},
-  screen: {},
-  shell: {},
-  utilityProcess: {}
-}))
 
 /** Each reply the fake model gives: what it sees, and a script. */
 const model = vi.hoisted(() => ({ calls: [] as { input: unknown; steered: string[] }[], gate: null as null | Promise<void> }))
@@ -70,5 +54,28 @@ describe('queued and steered messages', () => {
       ['assistant', 'second reply']
     ])
     expect(chatService.queuedFor(chatId)).toEqual([])
+  })
+
+  it('queues a message sent while a reply runs, instead of refusing it, and sends it when the reply ends', async () => {
+    vi.spyOn(pluginHost, 'beforeTextGeneration').mockImplementation(async (text: string) => ({ cancel: false, input_text: text, model: '' }) as never)
+    vi.spyOn(pluginHost, 'afterTextGeneration').mockImplementation(async (_i, response) => ({ response_text: response }) as never)
+    model.calls.length = 0
+    let open!: () => void
+    model.gate = new Promise<void>((r) => (open = r))
+    const chatId = await chatService.send(null, 'draft the email', 'm')
+    await new Promise((r) => setTimeout(r, 20))
+
+    await expect(chatService.send(chatId, 'make it shorter', 'm')).resolves.toBe(chatId)
+    expect(chatService.queuedFor(chatId).map((i) => i.text)).toEqual(['make it shorter'])
+    open()
+
+    await vi.waitFor(() =>
+      expect(chatService.get(chatId)!.messages.map((m) => [m.role, m.content])).toEqual([
+        ['user', 'draft the email'],
+        ['assistant', 'first reply'],
+        ['user', 'make it shorter'],
+        ['assistant', 'second reply']
+      ])
+    )
   })
 })

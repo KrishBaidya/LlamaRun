@@ -9,7 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode
 } from 'react'
-import { ArrowUp, LoaderCircle, Maximize2, Settings2, Sparkles, SquarePen, Square } from 'lucide-react'
+import { ArrowUp, LoaderCircle, Maximize2, MessageSquare, Settings2, SquarePen } from 'lucide-react'
 import type { ChatAttachment, ChatSummary } from '@shared/types'
 import { AttachButton, AttachmentStrip, useAttachments } from '@/components/chat/attachments'
 import { MessageList } from '@/components/chat/MessageList'
@@ -160,7 +160,7 @@ export function OverlayApp() {
 
   return (
     <TooltipProvider>
-      <div ref={root} className="relative isolate flex flex-col overflow-hidden" style={{ minHeight }}>
+      <div ref={root} className="relative isolate flex flex-col overflow-hidden bg-(--glass-raised)" style={{ minHeight }}>
         {/* While a reply is generating, the brand gradient glows in from the top edge.
             Its strength is the "Animation Opacity" setting. */}
         <div
@@ -180,21 +180,22 @@ export function OverlayApp() {
           onStop={stop}
           onEscape={() => void api.overlay.hide()}
           onKeyDown={onInputKey}
+          onExpand={openInChats}
           model={
             <ModelButton
               ref={modelButton}
               value={model}
               aria-haspopup="listbox"
               aria-expanded={menuOpen}
-              className={cn(menuOpen && 'bg-accent text-foreground')}
+              className={cn('h-7 rounded-[10px] px-2.5 text-[13px] font-medium text-foreground', menuOpen && 'bg-accent')}
               onClick={toggleModelMenu}
             />
           }
         />
-        {error && <p className="border-t px-5 py-2 text-xs text-destructive">{error}</p>}
+        {error && <p className="border-t border-border px-5 py-2 text-xs text-destructive">{error}</p>}
 
         {hasThread && (
-          <div className="flex min-h-0 flex-1 flex-col border-t" style={{ maxHeight: Math.max(120, maxHeight - CHROME_HEIGHT) }}>
+          <div className="flex min-h-0 flex-1 flex-col border-t border-border" style={{ maxHeight: Math.max(120, maxHeight - CHROME_HEIGHT) }}>
             <MessageList
               compact
               chatId={chat!.id}
@@ -211,18 +212,23 @@ export function OverlayApp() {
         )}
         {showRecent && <RecentChats chats={recent} picked={picked} onOpen={open} onHover={setPicked} />}
         {!hasThread && !showRecent && (
-          <p className="flex flex-1 items-center justify-center border-t px-5 text-sm text-muted-foreground">
+          <p className="flex flex-1 items-center justify-center border-t border-border px-5 text-sm text-muted-foreground">
             Your recent chats appear here.
           </p>
         )}
 
-        <footer className="flex h-10 shrink-0 items-center gap-1 border-t ps-5 pe-2 text-xs text-muted-foreground">
+        <footer className="flex h-10 shrink-0 items-center gap-1 border-t border-border ps-4 pe-2 text-xs text-muted-foreground">
           {hasThread ? (
-            <span className="min-w-0 flex-1 truncate">{chat!.title}</span>
+            <span className="flex min-w-0 flex-1 items-center gap-4">
+              <Hint keys={['↵']}>follow up</Hint>
+              <Hint keys={['Esc']}>close</Hint>
+              <span className="min-w-0 truncate opacity-80">{chat!.title}</span>
+            </span>
           ) : (
             <span className="flex min-w-0 flex-1 items-center gap-4">
-              <Hint keys={['↑', '↓']}>Recent chats</Hint>
-              <Hint keys={['Esc']}>Hide</Hint>
+              <Hint keys={['↵']}>ask</Hint>
+              <Hint keys={['↑↓']}>recent</Hint>
+              <Hint keys={['Esc']}>close</Hint>
             </span>
           )}
           {hasThread && (
@@ -264,8 +270,9 @@ const SpotlightInput = forwardRef<
     onStop: () => void
     onEscape: () => void
     onKeyDown: (e: ReactKeyboardEvent<HTMLTextAreaElement>) => void
+    onExpand: () => void
   }
->(function SpotlightInput({ busy, placeholder, model, onSend, onStop, onEscape, onKeyDown }, ref) {
+>(function SpotlightInput({ busy, placeholder, model, onSend, onStop, onEscape, onKeyDown, onExpand }, ref) {
   const [text, setText] = useState('')
   const area = useRef<HTMLTextAreaElement>(null)
   const files = useAttachments()
@@ -276,7 +283,7 @@ const SpotlightInput = forwardRef<
     files.clear()
     void onSend(value, attachments)
   }
-  const slash = useSlashMenu(text, setText, (command) => send(command, []))
+  const slash = useSlashMenu(text, setText)
   const canSend = (!!text.trim() || files.items.length > 0) && !files.pending
 
   const submit = (): void => {
@@ -287,9 +294,8 @@ const SpotlightInput = forwardRef<
   return (
     <div {...files.dropProps} className={cn('relative shrink-0', files.dragging && 'bg-primary/5')}>
     <SlashMenu menu={slash} className="absolute inset-x-3 top-full z-20 mt-1" />
-    <AttachmentStrip state={files} className="ps-12 pe-3 pt-3" />
-    <div className="flex min-h-16 shrink-0 items-start gap-3 ps-5 pe-3">
-      <Sparkles className={cn('mt-5.75 size-[18px] shrink-0 text-primary', busy && 'animate-pulse')} aria-hidden />
+    <AttachmentStrip state={files} className="px-4 pt-3" />
+    <div className="flex min-h-[60px] shrink-0 items-start gap-2 ps-5 pe-3">
       <textarea
         ref={area}
         value={text}
@@ -312,18 +318,22 @@ const SpotlightInput = forwardRef<
             else onEscape()
           }
         }}
-        className="block max-h-32 min-w-0 flex-1 resize-none bg-transparent py-5 text-[17px] leading-[26px] outline-none [field-sizing:content] placeholder:text-muted-foreground"
+        className="block max-h-32 min-w-0 flex-1 resize-none bg-transparent py-[17px] text-base leading-[26px] outline-none [field-sizing:content] placeholder:text-muted-foreground"
       />
-      <div className="mt-4.75 flex shrink-0 items-center gap-1.5">
+      <div className="mt-[14px] flex shrink-0 items-center gap-1">
         <AttachButton onFiles={files.add} />
         {model}
         {busy ? (
-          <Button size="icon-sm" className="rounded-full" title="Stop (Esc)" aria-label="Stop" onClick={onStop}>
-            <Square className="size-3 fill-current" />
-          </Button>
+          <button type="button" title="Stop (Esc)" aria-label="Stop" onClick={onStop} className="grid size-8 place-items-center rounded-[12px] bg-primary text-primary-foreground hover:opacity-90">
+            <span className="size-2.5 rounded-[2px] bg-current" />
+          </button>
+        ) : canSend ? (
+          <button type="button" title="Ask (Enter)" aria-label="Send" onClick={submit} className="grid size-8 place-items-center rounded-[12px] bg-primary text-primary-foreground hover:opacity-90">
+            <ArrowUp className="size-4" strokeWidth={2.2} />
+          </button>
         ) : (
-          <Button size="icon-sm" className="rounded-full" title="Send (Enter)" aria-label="Send" disabled={!canSend} onClick={submit}>
-            <ArrowUp className="size-4" />
+          <Button variant="ghost" size="icon-sm" className="size-8 rounded-[10px] text-muted-foreground" title="Open in Llama Run (Ctrl O)" aria-label="Open in Llama Run" onClick={onExpand}>
+            <Maximize2 className="size-4" />
           </Button>
         )}
       </div>
@@ -345,8 +355,8 @@ function RecentChats({
   onHover: (index: number) => void
 }) {
   return (
-    <section className="flex-1 border-t px-2.5 pt-2 pb-2" aria-label="Recent chats">
-      <h2 className="px-2.5 pb-1 text-2xs font-medium text-sidebar-muted-foreground">Recent</h2>
+    <section className="flex-1 border-t border-border p-1.5" aria-label="Recent chats">
+      <h2 className="px-2.5 pt-1.5 pb-0.5 text-[11.5px] font-semibold text-muted-foreground">Recent</h2>
       <div className="flex flex-col gap-px" role="listbox" onMouseLeave={() => onHover(-1)}>
         {chats.map((c, i) => (
           <button
@@ -355,11 +365,9 @@ function RecentChats({
             aria-selected={picked === i}
             onClick={() => onOpen(c.id)}
             onMouseEnter={() => onHover(i)}
-            className={cn(
-              'relative flex h-8 shrink-0 items-center gap-3 rounded-control px-2.5 text-left text-sm transition-colors',
-              picked === i && 'bg-sidebar-row-selected before:absolute before:top-2 before:bottom-2 before:left-0 before:w-[3px] before:rounded-full before:bg-primary'
-            )}
+            className={cn('relative flex h-9 shrink-0 items-center gap-2.5 rounded-[10px] px-2.5 text-left text-sm transition-colors', picked === i && 'bg-(--accent-soft)')}
           >
+            <MessageSquare className="size-4 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1 truncate">{c.title}</span>
             {c.generating ? (
               <LoaderCircle className="size-3 shrink-0 animate-spin text-muted-foreground" />
@@ -393,7 +401,7 @@ function Hint({ keys, children }: { keys: string[]; children: ReactNode }) {
     <span className="inline-flex items-center gap-1.5">
       <span className="inline-flex gap-0.5">
         {keys.map((k) => (
-          <kbd key={k} className="rounded-[3px] border bg-card px-1 font-sans text-2xs leading-4 text-foreground/80">
+          <kbd key={k} className="rounded-[5px] border border-border bg-(--glass-chip) px-1.5 font-mono text-[10.5px] leading-4 text-muted-foreground">
             {k}
           </kbd>
         ))}

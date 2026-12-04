@@ -1,11 +1,7 @@
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { HookConfig } from '../src/shared/types'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-hooks-'))
-vi.mock('electron', () => ({ app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.' } }))
 const { createCommandHooks, loadHooks, runHooks, saveHooks, setHookRunner, validateHooks } = await import('../src/main/assistant/hooks')
 
 afterEach(() => setHookRunner(null))

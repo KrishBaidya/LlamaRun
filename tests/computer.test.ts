@@ -1,18 +1,6 @@
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('electron', () => ({
-  app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  globalShortcut: { register: () => true, unregister: () => {} },
-  BrowserWindow: class {},
-  dialog: {},
-  Notification: class {},
-  safeStorage: {},
-  shell: {},
-  screen: {},
-  utilityProcess: {}
-}))
-
 const ui = vi.hoisted(() => ({
   answer: 'once' as 'once' | 'always' | 'deny',
   asked: [] as { title: string; command: string }[],

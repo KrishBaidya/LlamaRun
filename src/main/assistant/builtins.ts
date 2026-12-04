@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, delimiter, dirname, extname, join, resolve } from 'node:path'
 import { nativeImage, type NativeImage } from 'electron'
 import type { CommandRule, McpToolInfo, MemoryKind } from '@shared/types'
 import { analytics } from '../analytics'
@@ -12,12 +12,12 @@ import { MAX_TOOL_RESULT_CHARS } from '../llm/toolPayload'
 import { renderHtml } from './render'
 import * as processes from './processes'
 import { sandboxNote, sandboxOn, spawnSandboxed } from './sandbox'
-import { formatPage, globFiles, grepFiles, listDir } from './search'
+import { formatPage, globFiles, grepFiles, listDir, SPILLED } from './search'
 import { webSearch } from './webSearch'
 import { generateImage } from './imageGen'
 import type { McpToolResult } from '../mcp/manager'
 import { kindOf, MEMORY_BUDGET, memoryStore } from '../memory/store'
-import { pythonExecutable, userDataPath } from '../paths'
+import { isInside as inside, pythonExecutable, userDataPath } from '../paths'
 import { settings } from '../settings'
 import { cut, skillsDir, skillStore, skillWorkspace } from '../skills/store'
 import { approvals, askApproval } from './approval'
@@ -338,6 +338,27 @@ const CHAT_TOOLS: McpToolInfo[] = [
   )
 ]
 
+/** Plugins that improve themselves: read one, then propose a new version for the user to review. */
+const PLUGIN_TOOLS: McpToolInfo[] = [
+  tool(
+    'plugin_source',
+    "Read an installed plugin: its files, the permissions it has, and its recent failures (crashes, failed loads, hooks and tools that threw). Read it before changing it with plugin_evolve.",
+    { plugin: { type: 'string', description: 'The plugin id or name.' } },
+    ['plugin']
+  ),
+  tool(
+    'plugin_evolve',
+    "Propose a new version of an installed plugin, to fix what its failures show or add what the user asked for. Give the complete new contents of each file you change. Llama Run stages it, bumps the patch version, checks it parses and checks what it could reach (none of it runs first). For a plugin Plugin Creator made, a change that adds no new kind of power or place to reach applies at once, with a line in chat the user can undo; otherwise the user sees the diff to apply or reject. The version it replaces is kept, and put back automatically if the new one doesn't load. New permissions stay off until the user turns them on.",
+    {
+      plugin: { type: 'string', description: 'The plugin id or name.' },
+      goal: { type: 'string', description: 'What the change does, in a few plain words starting lowercase ("bigger digits"). Shown to the user in chat and with the diff.' },
+      files: { type: 'object', additionalProperties: { type: 'string' }, description: 'Relative path inside the plugin -> the complete new file contents.' },
+      remove: { type: 'array', items: { type: 'string' }, description: 'Relative paths to delete.' }
+    },
+    ['plugin', 'goal', 'files']
+  )
+]
+
 const INSTALL_TOOLS: McpToolInfo[] = [
   tool('skills_refresh', 'Rescan the Skills folder after installing or changing a skill, and list what is installed.', {}, [])
 ]
@@ -363,11 +384,12 @@ export function builtinTools(options: BuiltinOptions = {}): McpToolInfo[] {
     ...(options.shell && auth.profile().signedIn ? SEARCH_TOOLS : []),
     ...(options.shell && !options.routine ? ROUTINE_TOOLS : []),
     ...(options.routine ? NOTIFY_TOOLS : []),
-    ...(skillsOn() && options.shell ? INSTALL_TOOLS : [])
+    ...(skillsOn() && options.shell ? INSTALL_TOOLS : []),
+    ...(options.shell && !options.routine ? PLUGIN_TOOLS : [])
   ]
 }
 
-const NAMES = new Set([...NOTIFY_TOOLS, ...SEARCH_TOOLS, ...MEMORY_TOOLS, ...SKILL_TOOLS, ...SKILL_WRITE_TOOLS, ...SHELL_TOOLS, ...FILE_TOOLS, ...CHAT_TOOLS, ...TASK_TOOLS, ...ROUTINE_TOOLS, ...INSTALL_TOOLS].map((t) => t.name))
+const NAMES = new Set([...NOTIFY_TOOLS, ...SEARCH_TOOLS, ...MEMORY_TOOLS, ...SKILL_TOOLS, ...SKILL_WRITE_TOOLS, ...SHELL_TOOLS, ...FILE_TOOLS, ...CHAT_TOOLS, ...TASK_TOOLS, ...ROUTINE_TOOLS, ...INSTALL_TOOLS, ...PLUGIN_TOOLS].map((t) => t.name))
 
 export function isBuiltinTool(name: string): boolean {
   return NAMES.has(name)
@@ -419,11 +441,6 @@ const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'imag
 /** Folders the user let the model read or write in, per chat ("Allow this folder"). */
 const allowedFolders = new Map<string, Set<string>>()
 
-const inside = (path: string, folder: string): boolean => {
-  const rel = relative(folder, path)
-  return !rel.startsWith('..') && !isAbsolute(rel)
-}
-
 /**
  * Files in the skill workspace (where scripts and their output go) and, for
  * reading, the chat's attachments are the model's own; anything else is the
@@ -431,7 +448,11 @@ const inside = (path: string, folder: string): boolean => {
  */
 async function approveFile(path: string, write: boolean, chatId: string | undefined, folder = false, project?: string): Promise<void> {
   const own = [...(write ? [skillWorkspace()] : [skillWorkspace(), userDataPath('Attachments')]), ...(project ? [project] : [])]
-  if (own.some((folder) => inside(path, folder))) return
+  // Saved tool results are in the workspace too, but only this chat's are its own: other chats' may hold
+  // their mail or documents, so reaching them is asked like any of the user's files.
+  const spilled = join(skillWorkspace(), SPILLED)
+  const othersResults = inside(path, spilled) && !(chatId && inside(path, join(spilled, chatId.replace(/[^\w-]/g, '_'))))
+  if (!othersResults && own.some((folder) => inside(path, folder))) return
   const allowed = chatId ? allowedFolders.get(chatId) : undefined
   if (allowed && [...allowed].some((folder) => inside(path, folder))) return
   const answer = await askApproval(chatId, {
@@ -651,7 +672,7 @@ async function imageTool(args: Record<string, unknown>, context: ToolContext): P
   const outArg = typeof args.out === 'string' && args.out.trim() ? args.out.trim() : `image-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.png`
   const out = resolve(baseOf(context), extname(outArg) ? outArg : `${outArg}.png`)
   await approveFile(out, true, context.chatId, false, context.project)
-  const made = await generateImage(prompt, inputs, auth.token)
+  const made = await generateImage(prompt, inputs, await auth.validToken())
   const image = nativeImage.createFromBuffer(made.bytes)
   if (image.isEmpty()) throw new Error('The image that came back could not be read')
   mkdirSync(dirname(out), { recursive: true })
@@ -755,7 +776,7 @@ export interface ToolContext {
 }
 
 /** Where relative paths and commands start: the chat's project folder, else the skill workspace. */
-export const baseOf = (context: ToolContext): string => context.project ?? skillWorkspace()
+const baseOf = (context: ToolContext): string => context.project ?? skillWorkspace()
 
 export async function callBuiltinTool(name: string, args: Record<string, unknown>, context: ToolContext = {}): Promise<McpToolResult> {
   // The tool's fixed name only (memory_save, skill_load, web_fetch...), never its arguments.
@@ -841,7 +862,7 @@ export async function callBuiltinTool(name: string, args: Record<string, unknown
       case 'image_generate':
         return await imageTool(args, context)
       case 'web_search':
-        return result(await webSearch(str(args, 'query'), auth.token))
+        return result(await webSearch(str(args, 'query'), await auth.validToken()))
       case 'web_fetch':
         return result(await webFetch(str(args, 'url')))
       case 'read_file':
@@ -864,6 +885,16 @@ export async function callBuiltinTool(name: string, args: Record<string, unknown
         )
       case 'process_stop':
         return result(processes.stop(context.chatId, str(args, 'id')))
+      case 'plugin_source': {
+        const { pluginSource } = await import('../plugins/evolve')
+        return result(pluginSource(str(args, 'plugin')))
+      }
+      case 'plugin_evolve': {
+        const { evolvePlugin } = await import('../plugins/evolve')
+        const files = args.files && typeof args.files === 'object' && !Array.isArray(args.files) ? (args.files as Record<string, string>) : {}
+        const remove = Array.isArray(args.remove) ? args.remove.map(String) : []
+        return result(await evolvePlugin({ plugin: str(args, 'plugin'), goal: str(args, 'goal'), files, remove }, context.chatId))
+      }
       case 'skills_refresh': {
         skillStore.changed()
         const skills = skillStore.list()
@@ -891,8 +922,11 @@ function shorten(text: string): string {
 export function builtinInstructions(options: BuiltinOptions = {}): string {
   const parts: string[] = [
     [
-      '## Showing things',
-      'The chat draws some code blocks instead of printing them: ```mermaid as a diagram, ```svg as a picture, ```html as a live page.',
+      '## How replies look',
+      'The chat renders GitHub-flavored Markdown: headings, bold, links, lists, tables, `inline code` and fenced code blocks with syntax highlighting and a copy button.',
+      'Put code, commands, file contents and logs in fenced blocks with their language (```ts, ```powershell, ```json).',
+      'Use lists, tables and short headings when the content has several parts (steps, options, comparisons); answer simple questions and casual messages in plain prose. When the user asks for little or no formatting, use none.',
+      'The chat also draws some code blocks instead of printing them: ```mermaid as a diagram, ```svg as a picture, ```html as a live page.',
       'For flowcharts, sequence diagrams, timelines, mind maps and similar, use a ```mermaid block. Use ```html only for something interactive.'
     ].join('\n')
   ]

@@ -15,8 +15,11 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import weakref
 from typing import Callable, Iterable, Optional
+
+from . import _reach
 
 #: Every permission a plugin can request in ``plugin.json``.
 PERMISSIONS = (
@@ -63,8 +66,11 @@ _FS_WRITE_TWO = {"os.rename", "os.link", "os.symlink", "shutil.copyfile", "shuti
                  "shutil.move"}
 _REGISTRY_WRITE = {"winreg.CreateKey", "winreg.DeleteKey", "winreg.DeleteValue", "winreg.SetValue",
                    "winreg.SaveKey", "winreg.LoadKey"}
+#: What a request says about itself (its verb) and where it goes; only the watch looks at these.
+_HTTP = {"http.client.connect", "http.client.send"}
+_DELETES = {"os.remove", "os.rmdir", "shutil.rmtree", "os.truncate"}
 _WATCHED = frozenset({"open", "object.__setattr__"} | _NETWORK | _SUBPROCESS | _NATIVE | _FS_READ
-                     | _FS_WRITE_ONE | _FS_WRITE_TWO | _REGISTRY_WRITE)
+                     | _FS_WRITE_ONE | _FS_WRITE_TWO | _REGISTRY_WRITE | _HTTP)
 
 
 def _norm(path) -> Optional[str]:
@@ -109,11 +115,17 @@ def install(
     read_roots: Iterable = (),
     write_roots: Iterable = (),
     on_blocked: Optional[Callable[[str, str], None]] = None,
+    watch=None,
+    on_reach_blocked: Optional[Callable[[str], None]] = None,
 ) -> bool:
-    """Install the audit hook. Returns False (and does nothing) for unrestricted plugins."""
+    """Install the audit hook. Returns False (and does nothing) for unrestricted plugins that aren't watched.
+
+    ``watch`` (a :class:`llamarun._reach.Watch`) sees every write, connection and program start, even
+    those the plugin has the permission for, and refuses first-time reach when it is armed."""
     granted = frozenset(grants)
-    if UNRESTRICTED in granted:
+    if UNRESTRICTED in granted and watch is None:
         return False
+    unrestricted = UNRESTRICTED in granted
     write = _roots(write_roots)
     read = _roots([*read_roots, *system_read_roots()]) + write
 
@@ -124,16 +136,24 @@ def install(
         args: tuple,
         *,
         _granted=granted,
+        _unrestricted=unrestricted,
         _read=read,
         _write=write,
         _bound=weakref.WeakSet(),
         _reported=set(),
         _on_blocked=on_blocked,
+        _watch=watch,
+        _on_reach_blocked=on_reach_blocked,
+        _busy=threading.local(),
     ) -> None:
         if event not in _WATCHED:
             return
+        if getattr(_busy, "on", False):
+            return  # the watch's own work (reading the suffix list, reporting) isn't the plugin's
 
         def deny(permission: str, what: str) -> None:
+            if _unrestricted:
+                return
             if _on_blocked is not None and (permission, event) not in _reported:
                 _reported.add((permission, event))
                 try:
@@ -141,6 +161,25 @@ def install(
                 except Exception:
                     pass
             raise PermissionError(blocked_message(permission, what))
+
+        def watched(check, *a, **kw) -> None:
+            if _watch is None:
+                return
+            _busy.on = True
+            try:
+                reason = check(*a, **kw)
+            finally:
+                _busy.on = False
+            if reason:
+                if _on_reach_blocked is not None:
+                    _busy.on = True
+                    try:
+                        _on_reach_blocked(reason)
+                    except Exception:
+                        pass
+                    finally:
+                        _busy.on = False
+                raise PermissionError(f"LlamaRun stopped this plugin: it tried to {reason} for the first time. The user is asked before it can.")
 
         def under(path: Optional[str], roots: tuple) -> bool:
             if path is None:
@@ -160,13 +199,18 @@ def install(
         if event == "open":
             path, _mode, flags = args
             target = _norm(path)
-            if target is None or "filesystem" in _granted:
+            if target is None:
                 return
             writing = isinstance(flags, int) and bool(flags & _WRITE_FLAGS)
-            if writing and not under(target, _write):
-                deny("filesystem", f"writing {os.fsdecode(path)!r}")
-            if not writing and not under(target, _read):
-                deny("filesystem", f"reading {os.fsdecode(path)!r}")
+            if "filesystem" not in _granted:
+                if writing and not under(target, _write):
+                    deny("filesystem", f"writing {os.fsdecode(path)!r}")
+                if not writing and not under(target, _read):
+                    deny("filesystem", f"reading {os.fsdecode(path)!r}")
+            if writing and not (sys.platform == "win32" and target.endswith(_WIN_DEVICES)):
+                exists = os.path.exists(target)
+                replacing = exists and not (flags & os.O_APPEND)
+                watched(_watch.write if _watch else None, target, creating=not exists, replacing=replacing)
             return
 
         if event in _FS_READ:
@@ -175,53 +219,98 @@ def install(
             return
 
         if event in _FS_WRITE_ONE or event in _FS_WRITE_TWO:
-            if "filesystem" in _granted:
-                return
             paths = args[:2] if event in _FS_WRITE_TWO else args[:1]
-            for p in paths:
-                target = _norm(p)
-                if target is not None and not under(target, _write):
-                    deny("filesystem", f"{event} on {os.fsdecode(p)!r}")
+            if "filesystem" not in _granted:
+                for p in paths:
+                    target = _norm(p)
+                    if target is not None and not under(target, _write):
+                        deny("filesystem", f"{event} on {os.fsdecode(p)!r}")
+            if _watch is not None:
+                first = _norm(paths[0]) if paths else None
+                if event in _DELETES and first:
+                    watched(_watch.delete, first)
+                elif event in ("os.rename", "shutil.move") and first:
+                    watched(_watch.delete, first)
+                    if len(paths) > 1 and _norm(paths[1]):
+                        dest = _norm(paths[1])
+                        watched(_watch.write, dest, creating=not os.path.exists(dest), replacing=os.path.exists(dest))
+                elif event == "os.mkdir" and first:
+                    # Making a folder counts as writing in that folder (so making its own data folder is fine).
+                    watched(_watch.write, os.path.join(first, "__folder__"), creating=False)
+                elif event in ("shutil.copyfile", "os.link", "os.symlink") and len(paths) > 1 and _norm(paths[1]):
+                    dest = _norm(paths[1])
+                    watched(_watch.write, dest, creating=not os.path.exists(dest), replacing=os.path.exists(dest))
             return
 
         if event in _REGISTRY_WRITE:
             if "filesystem" not in _granted:
                 deny("filesystem", "changing the Windows registry")
+            if _watch is not None and _watch.armed:
+                watched(lambda: "change the Windows registry")
+            return
+
+        if event in _HTTP:
+            if _watch is not None:
+                conn = args[0]
+                host = getattr(conn, "host", None)
+                if event == "http.client.send" and host:
+                    data = args[1] if len(args) > 1 else b""
+                    head = bytes(data[:16]) if isinstance(data, (bytes, bytearray, memoryview)) else b""
+                    verb = head.split(b" ", 1)[0].decode("ascii", "replace")
+                    if verb.isalpha() and verb.isupper():
+                        watched(_watch.request, str(host), verb)
             return
 
         if event in _NETWORK:
-            if "network" in _granted:
-                return
-            if event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyname_ex"):
-                host = args[0]
-                if isinstance(host, bytes):
-                    host = host.decode("ascii", "replace")
-                if host is None or str(host).lower() in _LOOPBACK_HOSTS:
-                    return
-                deny("network", f"looking up {host!r}")
-            if event == "socket.bind":
-                sock, address = args
-                if isinstance(address, tuple) and str(address[0]).lower() in _LOOPBACK_HOSTS:
-                    _bound.add(sock)  # e.g. asyncio's socketpair() on Windows
-                    return
-                deny("network", f"listening on {address!r}")
-            if event in ("socket.connect", "socket.connect_ex", "socket.sendto"):
-                address = args[1]
-                if isinstance(address, tuple) and str(address[0]).lower() in _LOOPBACK_HOSTS:
-                    ports = set()
-                    for s in list(_bound):
-                        try:
-                            ports.add(s.getsockname()[1])
-                        except OSError:
-                            pass
-                    if address[1] in ports:
-                        return  # a socket this process itself is listening on
-                deny("network", f"connecting to {address!r}")
-            deny("network", event)
+            if "network" not in _granted:
+                if event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyname_ex"):
+                    host = args[0]
+                    if isinstance(host, bytes):
+                        host = host.decode("ascii", "replace")
+                    if not (host is None or str(host).lower() in _LOOPBACK_HOSTS):
+                        deny("network", f"looking up {host!r}")
+                elif event == "socket.bind":
+                    sock, address = args
+                    if isinstance(address, tuple) and str(address[0]).lower() in _LOOPBACK_HOSTS:
+                        _bound.add(sock)  # e.g. asyncio's socketpair() on Windows
+                        return
+                    deny("network", f"listening on {address!r}")
+                elif event in ("socket.connect", "socket.connect_ex", "socket.sendto"):
+                    address = args[1]
+                    local = False
+                    if isinstance(address, tuple) and str(address[0]).lower() in _LOOPBACK_HOSTS:
+                        ports = set()
+                        for s in list(_bound):
+                            try:
+                                ports.add(s.getsockname()[1])
+                            except OSError:
+                                pass
+                        local = address[1] in ports  # a socket this process itself is listening on
+                    if not local:
+                        deny("network", f"connecting to {address!r}")
+                else:
+                    deny("network", event)
+            if _watch is not None:
+                if event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyname_ex"):
+                    host = args[0]
+                    if host is not None and str(host).lower() not in _LOOPBACK_HOSTS:
+                        watched(_watch.lookup, host)
+                elif event in ("socket.connect", "socket.connect_ex", "socket.sendto") and len(args) > 1:
+                    address = args[1]
+                    if isinstance(address, tuple) and str(address[0]).lower() not in _LOOPBACK_HOSTS:
+                        watched(_watch.connect, address)
+            return
 
         if event in _SUBPROCESS:
             if "subprocess" not in _granted:
                 deny("subprocess", "starting or signalling another program")
+            if _watch is not None:
+                if event == "subprocess.Popen":
+                    executable, argv = args[0], args[1] if len(args) > 1 else None
+                    watched(_watch.program, executable or _reach.first_program(argv))
+                elif event in ("os.system", "os.startfile", "os.spawn", "os.exec", "os.posix_spawn"):
+                    target = args[0] if event in ("os.system", "os.startfile") else (args[1] if event == "os.spawn" and len(args) > 1 else args[0])
+                    watched(_watch.program, _reach.first_program(target) if event == "os.system" else target)
             return
 
         if event in _NATIVE:

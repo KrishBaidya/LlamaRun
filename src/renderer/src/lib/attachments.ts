@@ -1,5 +1,7 @@
 import type { ChatAttachment } from '@shared/types'
 import { api } from '@/hooks/use-llamarun'
+import { formatBytes } from '@shared/text'
+export { formatBytes }
 
 /** Longest side of an image sent to a model; bigger ones cost more and gain nothing. */
 const MAX_IMAGE_SIDE = 1568
@@ -53,8 +55,3 @@ export async function toAttachment(file: File): Promise<ChatAttachment> {
   return api.attachments.read(file.name, file.type, bytes)
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-}

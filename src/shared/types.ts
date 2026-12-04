@@ -62,6 +62,10 @@ export interface Settings {
   computerBlockedApps: string[]
   /** Send anonymous usage data (feature counts, never messages or files). */
   telemetryEnabled: boolean
+  /** Appearance: plum-tinted glass instead of the neutral grey (colours only). */
+  tintedGlass: boolean
+  /** Verified marketplace plugins update themselves when the new version asks for nothing more. */
+  pluginAutoUpdate: boolean
 }
 
 export interface ModelContextOverride {
@@ -99,6 +103,21 @@ export interface ContextBreakdown {
   /** Every tool definition sent with each request (built-in, MCP and plugin tools). */
   tools: number
   toolCount: number
+  /** Attached documents and images in the history (counted apart from the conversation). */
+  attachments?: number
+  /** MCP tools listed by name only behind tool_search, not sent in full. */
+  deferredTools?: number
+}
+
+/** One request as the provider counted it, next to the estimate of its parts. */
+export interface RequestUsage {
+  at: number
+  model: string
+  inputTokens: number
+  cachedInputTokens: number
+  outputTokens: number
+  /** The estimate of what the request carried, taken when the reply started. */
+  parts?: ContextBreakdown
 }
 
 export interface ContextUsage extends ModelContextInfo {
@@ -106,8 +125,12 @@ export interface ContextUsage extends ModelContextInfo {
   used: number
   percent: number
   breakdown?: ContextBreakdown
+  /** The request size that triggers auto-compaction (the smaller of its share of the window and a fixed cap). */
+  compactAtTokens?: number
   /** What the chat has used so far, as providers counted it. */
   spent?: TokenUsage
+  /** The chat's latest requests, newest last (this session only). */
+  requests?: RequestUsage[]
 }
 
 /** Tokens counted by the provider, summed over requests. */
@@ -260,6 +283,8 @@ export interface ChatMessage {
   prompt?: string
   status: MessageStatus
   model?: string
+  /** Assistant messages: a cloud server took the request, so this conversation left this computer. */
+  reachedCloud?: boolean
   error?: string
   errorCode?: GenerationErrorCode
   /** Assistant messages: why generation was cancelled. */
@@ -286,6 +311,8 @@ export interface ChatMessage {
   attachments?: ChatAttachment[]
   /** Assistant messages a plugin posted itself, not written by a model. */
   from?: { plugin: string }
+  /** "Llama Run fixed <plugin>: <what> · Undo": a line about a change Llama Run made to a plugin. */
+  repair?: { pluginId: string; plugin: string; version: string; previous: string; what: string; verb: 'fixed' | 'changed' | 'put back'; undone?: boolean }
   /** User messages that ran a skill as a /command: the model gets its instructions instead of the typed text. */
   skill?: { name: string; instructions: string }
   /** User messages a hook sent (a Stop hook's feedback), not typed. */
@@ -294,6 +321,10 @@ export interface ChatMessage {
   versions?: MessageVersion[]
   /** Which of `versions` is showing. */
   version?: number
+  /** Assistant messages: written while the chat was in plan mode (the label under it says so). */
+  plan?: boolean
+  /** Assistant messages: how long the reply took, start to finish (ms). */
+  durationMs?: number
   createdAt: number
 }
 
@@ -343,6 +374,12 @@ export interface BundleInfo {
   installedAt: number
   skills: string[]
   mcpServers: string[]
+  /** False when turned off: its skills, hooks and MCP servers are off too. Absent means on. */
+  enabled?: boolean
+  /** While turned off: its skills and MCP servers the user had already turned off, which turning it on leaves off. */
+  offBefore?: { skills: string[]; mcpServers: string[] }
+  /** The hooks it added to hooks.json, exactly as added: what turning it off or removing it takes out. */
+  hooks?: HookConfig
 }
 
 export type HookEvent = 'SessionStart' | 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Stop'
@@ -385,12 +422,111 @@ export interface Chat {
   plan?: boolean
   /** The folder this chat works in (see Project). */
   project?: string
+  /** Synced to the account even though only local models answered (the user chose to). Chats a cloud model answered always sync. */
+  synced?: boolean
+  /** MCP tools the model loaded with tool_search, in load order; sent with every later request of this chat. */
+  loadedTools?: string[]
+  /** Loaded tools sent in short form: the ones loaded before a compaction (tool_search restores one in full). */
+  shortTools?: string[]
 }
 
 /** Chosen in the chat box before a chat exists; goes with its first message. */
 export interface ChatSetup {
   plan?: boolean
   project?: string
+}
+
+/** One version of a marketplace plugin (GET /api/v1/plugins/{id}). */
+export interface MarketplaceVersion {
+  version: string
+  url: string
+  /** Hex SHA-256 of the .zip; a download that doesn't match is refused. */
+  sha256: string
+  size?: number
+  sdkVersion?: string
+  permissions: string[]
+  /** What it adds: commands, tools, MCP servers, skills, surfaces. */
+  contributes: Record<string, string[]>
+  /** Ed25519 signature by the publisher of the signed statement (id, version, minVersion, sha256). */
+  signature?: string
+  /** The lowest version that may be installed after this one (signed; protects against rollbacks). */
+  minVersion?: string
+  releasedAt?: string
+  notes?: string
+}
+
+/** A plugin in the marketplace, with its latest version (GET /api/v1/plugins). */
+export interface MarketplacePlugin {
+  id: string
+  name: string
+  description: string
+  publisher: string
+  /** Reviewed by LlamaRun: verified plugins may update themselves. */
+  verified: boolean
+  icon?: string
+  homepage?: string
+  tags: string[]
+  installs: number
+  latest: MarketplaceVersion
+  /** The publisher's Ed25519 public key (base64, 32 bytes). Remembered at first install; later versions must be signed with it. */
+  publisherKey?: string
+}
+
+/** What a plugin update check found and did. */
+export interface PluginUpdateCheck {
+  checkedAt: number
+  /** Verified plugins that updated themselves. */
+  updated: { id: string; name: string; version: string }[]
+  /** Newer versions waiting for the user (unverified, new permissions, or changed here). */
+  available: { id: string; name: string; version: string }[]
+  failed: { id: string; name: string; version: string; error: string }[]
+}
+
+/** Where updating the app stands (Settings > General, the tray menu). */
+export interface UpdateStatus {
+  /** unsupported: a development build, which never updates itself. */
+  state: 'unsupported' | 'idle' | 'checking' | 'downloading' | 'ready' | 'error'
+  /** The running version. */
+  version: string
+  /** The newer version being downloaded or ready to install. */
+  available?: string
+  /** Download progress, 0 to 100. */
+  progress?: number
+  checkedAt?: number
+  error?: string
+}
+
+/** What syncs with the account. */
+export type SyncKind = 'settings' | 'chats' | 'mcp' | 'skills' | 'plugins'
+
+/** Where sync stands on this computer (Settings > General). Signed in means synced. */
+export interface SyncStatus {
+  /** off: signed out. */
+  state: 'off' | 'idle' | 'syncing' | 'error'
+  lastSyncedAt?: number
+  error?: string
+  /** Chats or skills too big to sync. */
+  skipped?: number
+  /** Chats changed on two computers at once since launch; both versions were kept. */
+  conflicts?: number
+  /** Chats only local models answered, kept on this computer until the user syncs them. */
+  localChats?: number
+  /**
+   * After syncing chosen records (one chat, or every local chat): how many the account now has as
+   * they are here, how many still wait (offline, a reply running, an error) and how many are too large.
+   */
+  requested?: { synced: number; waiting: number; tooLarge: number }
+}
+
+/** A chat whose messages match a search, with the best matching bit. */
+export interface ChatSearchHit {
+  chatId: string
+  title: string
+  updatedAt: number
+  /** 1-based message number. */
+  message: number
+  role: ChatRole
+  snippet: string
 }
 
 export interface ChatSummary {
@@ -444,8 +580,10 @@ export interface ApprovalRequest {
   alwaysLabel: string
   /** Label of an "allow for the rest of this chat" button, when there is one. */
   chatLabel?: string
-  /** "question": the model asks the user (title) to pick one of `options`, or to type an answer when `other`. */
-  kind?: 'question'
+  /** "question": the model asks the user (title) to pick one of `options`, or to type an answer when `other`.
+   *  "plan": the model asks to leave plan mode; `detail` is its plan in Markdown.
+   *  "change": the model proposes a change to review (a plugin it improved); `detail` is Markdown with the diff. */
+  kind?: 'question' | 'plan' | 'change'
   options?: string[]
   other?: boolean
 }
@@ -528,7 +666,7 @@ export interface PlanInfo {
   currentPeriodEnd: string | null
 }
 
-/** Cloud messages used in the current billing period. */
+/** Cloud model requests made in the current billing period (each request to a cloud model counts, tool rounds included). */
 export interface UsageInfo {
   used: number
   limit: number
@@ -598,6 +736,8 @@ export interface SkillInfo {
   enabled: boolean
   /** Its scripts run without asking first. */
   trusted: boolean
+  /** Synced from the user's other computer and not opened here yet: its scripts don't run until it is. */
+  unopenedFromSync?: boolean
   folder: string
   location: SkillLocation
   /** The plugin it comes with (location "plugin"); it goes when the plugin is turned off or removed. */
@@ -639,6 +779,8 @@ export type McpType = 'STDIO' | 'SSE'
 export interface McpServerConfig {
   name: string
   mcpType: McpType
+  /** Turned off: kept in mcp.json, but not started, and its tools aren't offered. */
+  disabled?: boolean
   data: {
     Command?: string | null
     Arguments?: string[]
@@ -649,8 +791,8 @@ export interface McpServerConfig {
 
 export interface McpServerStatus {
   name: string
-  /** signin: it needs the user to sign in (error says what to do). */
-  state: 'connecting' | 'connected' | 'error' | 'disconnected' | 'signin'
+  /** signin: it needs the user to sign in (error says what to do). disabled: the user turned it off. */
+  state: 'connecting' | 'connected' | 'error' | 'disconnected' | 'signin' | 'disabled'
   error?: string
   toolCount: number
 }
@@ -660,6 +802,10 @@ export interface McpToolInfo {
   description: string
   server: string
   inputSchema: Record<string, unknown>
+  /** Llama Run knows the tool only reads (its own reading tools), so plan mode keeps it. */
+  readOnly?: boolean
+  /** The server says the tool only reads (MCP readOnlyHint): it may run while a plan waits for the user's OK. */
+  readOnlyHint?: boolean
 }
 
 export interface McpDirectoryServer {
@@ -777,6 +923,28 @@ export interface PermissionInfo {
 
 export type PluginState = 'stopped' | 'starting' | 'running' | 'crashed' | 'error' | 'needs-consent' | 'disabled'
 
+/** What a plugin installed as an app may do beyond its window, when the user allows it (SDK 1.9). */
+export type PluginAppPermission = 'always_on_top' | 'shortcut' | 'notifications' | 'tray'
+
+/** A plugin's app: what its manifest declares and whether it is installed (Start menu and desktop). */
+export interface PluginAppInfo {
+  /** Name of its shortcuts and window. */
+  name: string
+  /** Declared with "app" in plugin.json (otherwise any of its windows can still be installed). */
+  declared: boolean
+  /** The action that opens its window, when one does (otherwise the window it opens as it starts, or its app panel). */
+  opensWith?: string
+  installed: boolean
+  /** App permissions it declares, with what they mean. */
+  permissions: { id: PluginAppPermission; label: string; description: string }[]
+  /** The ones the user allowed. */
+  granted: PluginAppPermission[]
+  /** Its keyboard shortcut, when it declares one. */
+  shortcut?: string
+  /** Installed: the icon its shortcuts and window use (its app icon, icon.png or its initial), as a data: URL. */
+  icon?: string
+}
+
 export interface PluginInfo {
   /** Folder name inside the Plugins directory (or the link name). */
   id: string
@@ -813,6 +981,102 @@ export interface PluginInfo {
   linked: boolean
   /** Permissions the sandbox recently had to refuse (so the user can see why something failed). */
   blocked: PluginPermission[]
+  /** Failures in the last day (crashes, failed loads, hooks or tools that threw), when there were any. */
+  failures?: number
+  /** This version is one Llama Run's model changed here (plugin_evolve): updates don't replace it on their own. */
+  evolved?: boolean
+  /** Its app (SDK 1.9), when it declares one or is installed as one. */
+  app?: PluginAppInfo
+}
+
+/** One failure in a plugin's health log. */
+export interface PluginHealthEvent {
+  at: number
+  kind: 'crash' | 'load' | 'hook' | 'tool' | 'error'
+  message: string
+  /** What failed (e.g. "tool capture_screen", "on_load"), when the plugin said. */
+  part?: string
+  signature?: FailureSignature
+  /** The failing tool call's arguments (for trying it again; never shown to the model). */
+  args?: Record<string, unknown>
+}
+
+/**
+ * A failure without the data it failed on: the exception type, the frames in the plugin's
+ * own files, and the message cut to letters, digits and _ (at most 40).
+ */
+export interface FailureSignature {
+  type: string
+  frames: { file: string; line: number; function: string }[]
+  message: string
+  /** The installed package (top-level module in .deps) the failure went through last, if any. */
+  package?: string
+}
+
+/** A plugin's recent failures, for the version that's installed. */
+export interface PluginHealth {
+  version: string
+  events: PluginHealthEvent[]
+  /** Failures per part for this version (all of them, not only the kept events). */
+  counts?: Record<string, number>
+}
+
+/** A change Llama Run made to a plugin, for its Changes list. */
+export interface PluginChange {
+  at: number
+  version: string
+  previous: string
+  /** What it does, in a few words ("reads Ollama's new reply format"). */
+  what: string
+  /** Made on its own (a repair), or because you asked in chat. */
+  by: 'auto' | 'chat' | 'you'
+  /** Undone, put back because the same failure came back or it reached somewhere new, or not carried over by an update. */
+  undone?: 'you' | 'recurred' | 'reach' | 'update'
+  /** A declared setting Llama Run moved (no new version): Undo sets it back. */
+  setting?: { key: string; from: number | boolean; to: number | boolean }
+  /** Only a note ("Built in since 1.1"): nothing to undo. */
+  note?: boolean
+}
+
+/** A newer release of a library a plugin uses that would fix a failure, but is too new to install by itself. */
+export interface PluginUpgradeOffer {
+  package: string
+  from: string
+  to: string
+  /** When the release was published on PyPI. */
+  releasedAt: number
+}
+
+/** A change that waits for you on the plugin page (Fix). */
+export interface PluginFix {
+  id: string
+  at: number
+  /** The version it was written against. */
+  version: string
+  what: string
+  /** Why it waits, in plain words. */
+  reasons: string[]
+  diff: string
+}
+
+/** Self-repair state for one plugin (the plugin page's Changes and Fix lists, and its switch). */
+export interface PluginRepairState {
+  /** "Let Llama Run improve this plugin". */
+  enabled: boolean
+  /** It can be changed by Llama Run at all (AI-built, not bundled, not linked). */
+  eligible: boolean
+  /** "Keep this plugin on this computer": its repairs, changes and rebuilds run on a local model only. */
+  local: boolean
+  changes: PluginChange[]
+  fixes: PluginFix[]
+  /** "A fix for <plugin> is N days old · Update now". */
+  upgrades: PluginUpgradeOffer[]
+}
+
+/** An earlier version of a plugin kept for going back to. */
+export interface PluginVersionInfo {
+  version: string
+  savedAt: number
 }
 
 export interface PluginInspection {
@@ -829,6 +1093,12 @@ export interface PluginInspection {
   /** Already installed under the same id: its version and grants, to show what's new. */
   existing?: { version: string; granted: PluginPermission[] }
   hasRequirements: boolean
+  /** What it adds (SDK 1.7 "contributes"): commands, tools, MCP servers, skills, panels. */
+  contributes?: Record<string, string[]>
+  /** From the marketplace: signed by its publisher. */
+  signed?: boolean
+  /** It declares an app (SDK 1.9): its name and the app permissions it asks for. */
+  app?: { name: string; permissions: PluginAppPermission[] }
 }
 
 /** One node of a plugin UI tree (see llamarun.ui). Callback props are `{ $cb: id }`. */
@@ -896,6 +1166,18 @@ export interface PluginViewInit {
   state?: Record<string, unknown>
   appearance: AppearanceInfo & { dark: boolean }
   error?: string
+  /** This window as an app (SDK 1.9). */
+  app?: PluginViewAppState
+}
+
+/** What a panel window shows about its app: installed, and whether it is the app's window. */
+export interface PluginViewAppState {
+  installed: boolean
+  /** This window is the installed app's window (its own taskbar icon). */
+  isApp: boolean
+  /** Kept above other windows (needs the always_on_top app permission). */
+  pinned: boolean
+  canPin: boolean
 }
 
 export interface PluginRuntimeStatus {

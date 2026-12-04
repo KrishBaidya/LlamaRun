@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
-import { BadgeCheck, Globe, KeyRound, LoaderCircle, LogIn, Plug, Plus, RefreshCw, Search, Terminal, Trash2, Wrench } from 'lucide-react'
+import { BadgeCheck, Globe, KeyRound, LoaderCircle, LogIn, LogOut, Plug, Plus, RefreshCw, Search, Terminal, Trash2, Wrench } from 'lucide-react'
 import { toast } from 'sonner'
 import type { McpDirectoryServer, McpServerConfig, McpServerStatus } from '@shared/types'
 import { SEARCH_DEBOUNCE_MS } from '@shared/constants'
@@ -19,9 +19,10 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api, useDebounced, useIpcEvent, useSettings } from '@/hooks/use-llamarun'
-import { errorMessage, relativeTime } from '@/lib/utils'
+import { cn, errorMessage, relativeTime } from '@/lib/utils'
 import { EmptyState, Page, PageHeader } from '../components'
 import { EMPTY_SERVER, McpConfigDialog } from '../McpConfigDialog'
 
@@ -52,6 +53,8 @@ function StatusBadge({ status }: { status?: McpServerStatus }) {
           <LogIn /> Needs sign-in
         </Badge>
       )
+    case 'disabled':
+      return <Badge variant="outline">Off</Badge>
     default:
       return <Badge variant="outline">Disconnected</Badge>
   }
@@ -115,7 +118,7 @@ function InstalledServers({ onAdd }: { onAdd: () => void }) {
           const detail = s.mcpType === 'STDIO' ? [s.data.Command, ...(s.data.Arguments ?? [])].join(' ') : s.data.URL
           return (
             <Card key={s.name} className="flex-row items-center gap-4 px-5 py-4">
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-accent">
+              <div className={cn('flex size-10 shrink-0 items-center justify-center rounded-lg bg-accent', s.disabled && 'opacity-50')}>
                 {s.mcpType === 'STDIO' ? <Terminal className="size-5" /> : <Globe className="size-5" />}
               </div>
               <div className="min-w-0 flex-1">
@@ -138,6 +141,23 @@ function InstalledServers({ onAdd }: { onAdd: () => void }) {
                   <LogIn /> Sign in
                 </Button>
               )}
+              {/* Also when it failed or is off: an error may be the saved sign-in being refused, which signing out fixes. */}
+              {s.mcpType !== 'STDIO' && (status?.state === 'connected' || status?.state === 'error' || status?.state === 'disabled' || s.disabled) && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  title="Sign out (forgets this server’s sign-in)"
+                  onClick={() => void api.mcp.signOut(s.name).catch((err) => toast.error(errorMessage(err)))}
+                >
+                  <LogOut />
+                </Button>
+              )}
+              <Switch
+                checked={!s.disabled}
+                aria-label={`${s.name} on`}
+                title={s.disabled ? 'Off: not started, and its tools aren’t offered' : 'On'}
+                onCheckedChange={(on) => void api.mcp.setEnabled(s.name, on).catch((err) => toast.error(errorMessage(err)))}
+              />
               <Button variant="ghost" size="icon" title="Remove" onClick={() => setToRemove(s.name)}>
                 <Trash2 />
               </Button>

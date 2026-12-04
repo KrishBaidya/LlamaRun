@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { rmSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative } from 'node:path'
+import { dirname, join } from 'node:path'
+import { isInside as inside } from '../paths'
 import { fileURLToPath } from 'node:url'
 import { BrowserWindow, session, type NativeImage } from 'electron'
 
@@ -25,11 +26,6 @@ const LOAD_TIMEOUT_MS = 20_000
 /** webContents id -> folders its page may load files from. */
 const roots = new Map<number, string[]>()
 let sessionReady = false
-
-const inside = (path: string, folder: string): boolean => {
-  const rel = relative(folder, path)
-  return !rel.startsWith('..') && !isAbsolute(rel)
-}
 
 export function allowedRequest(url: string, method: string, folders: string[]): boolean {
   if (/^(data|blob|about):/i.test(url)) return true

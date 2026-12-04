@@ -1,24 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
-import type { ChatMessage } from '../src/shared/types'
-
-vi.mock('electron', () => ({
-  app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  Notification: class {},
-  safeStorage: {},
-  shell: {}
-}))
+import { describe, expect, it } from 'vitest'
+import type { ChatAttachment } from '../src/shared/types'
+import { msg } from './helpers'
 
 const { historyFor } = await import('../src/main/chats/service')
 const { titleFrom } = await import('../src/main/chats/store')
-
-const msg = (role: 'user' | 'assistant', content: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
-  id: Math.random().toString(36),
-  role,
-  content,
-  status: 'done',
-  createdAt: 0,
-  ...extra
-})
+const { documentBlock } = await import('../src/main/attachments/read')
 
 describe('historyFor', () => {
   it('sends plugin-rewritten prompts and skips failed or cancelled replies', () => {
@@ -46,5 +32,18 @@ describe('titleFrom', () => {
     expect(titleFrom('  hello   world \nsecond line')).toBe('hello world')
     expect(titleFrom('x'.repeat(80))).toHaveLength(60)
     expect(titleFrom('   ')).toBe('New chat')
+  })
+})
+
+describe('attachments in history', () => {
+  it('adds documents as text and passes images separately', () => {
+    const doc: ChatAttachment = { id: 'd', kind: 'document', name: 'notes.pdf', mimeType: 'application/pdf', size: 1, text: 'Hello', pages: 2 }
+    const image: ChatAttachment = { id: 'i', kind: 'image', name: 'a.png', mimeType: 'image/png', size: 1, dataUrl: 'data:image/png;base64,QUJD' }
+    const [turn] = historyFor([msg('user', 'Summarise', { attachments: [doc, image] })])
+    expect(turn.content).toBe(`Summarise\n\n${documentBlock(doc)}`)
+    expect(turn.content).toContain('<document name="notes.pdf" pages="2">')
+    expect(turn.images).toEqual([{ data: 'QUJD', mediaType: 'image/png' }])
+    // An image on its own still makes a valid turn.
+    expect(historyFor([msg('user', '', { attachments: [image] })])[0].content).toBe('See the attached image.')
   })
 })

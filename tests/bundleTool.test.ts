@@ -1,15 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { ApprovalRequest, McpServerConfig } from '../src/shared/types'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-bundletool-'))
 const home = mkdtempSync(join(tmpdir(), 'llamarun-bundletool-home-'))
 process.env.USERPROFILE = home
 process.env.HOME = home
 process.env.LLAMARUN_SKILLS_DIR = join(home, 'skills')
-vi.mock('electron', () => ({ app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' }, safeStorage: { isEncryptionAvailable: () => false }, shell: {} }))
 // The user already has this server.
 writeFileSync(join(userData, 'mcp.json'), JSON.stringify([{ name: 'Deploys', mcpType: 'SSE', data: { Command: null, Arguments: [], EnvironmentVariables: {}, URL: 'https://mcp.example.com/' } }]))
 

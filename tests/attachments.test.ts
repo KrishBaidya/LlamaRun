@@ -1,13 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-attachments-'))
-
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' }
-}))
 
 const { readDocument, documentBlock } = await import('../src/main/attachments/read')
 const { chatStore } = await import('../src/main/chats/store')
@@ -31,5 +26,16 @@ describe('attached documents', () => {
     chatStore.save(chat)
     chatStore.delete(chat.id)
     expect(existsSync(doc.path!)).toBe(false)
+  })
+
+  // A reply still running when its chat was deleted saved the chat again as it finished, bringing it back.
+  it('a deleted chat stays deleted when a reply that still holds it saves it', () => {
+    const chat = chatStore.create('model')
+    chat.messages.push({ id: 'm', role: 'user', content: 'hi', status: 'done', createdAt: 0 })
+    chatStore.save(chat)
+    chatStore.delete(chat.id)
+    chatStore.save(chat)
+    expect(chatStore.get(chat.id)).toBeUndefined()
+    expect(existsSync(join(userData, 'chats', `${chat.id}.json`))).toBe(false)
   })
 })

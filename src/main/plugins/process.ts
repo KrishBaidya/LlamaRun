@@ -31,13 +31,15 @@ export interface ProcessOptions {
   dataDir: string
   grants: PluginPermission[]
   debug: boolean
+  /** A JSON file with where the plugin has reached and whether this version is armed (reach.ts). */
+  watch?: string
   /** Host API for this plugin (already bound to it and permission-checked). */
   handlers: Record<string, Handler>
   onNotification: (method: string, params: Record<string, unknown>) => void
   log: (level: string, message: string) => void
 }
 
-export function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`${what} timed out after ${Math.round(ms / 1000)}s`)), ms)
     promise.then(
@@ -108,6 +110,7 @@ export class PluginProcess extends EventEmitter<{ exit: [number | null] }> {
     mkdirSync(o.dataDir, { recursive: true })
     const args = ['-I', '-X', 'utf8', '-B', '-u', join(sdkDir(), 'plugin_host.py'), '--plugin', o.folder, '--data', o.dataDir, '--grants', o.grants.join(',')]
     if (o.debug) args.push('--debug')
+    if (o.watch) args.push('--watch', o.watch)
     const proc = spawn(pythonExecutable(), args, { env: pluginEnv(o.grants, o.dataDir), cwd: o.dataDir, windowsHide: true })
     this.proc = proc
 

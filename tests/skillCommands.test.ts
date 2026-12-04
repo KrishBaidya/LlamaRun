@@ -1,15 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { ChatMessage } from '../src/shared/types'
-
-vi.mock('electron', () => ({
-  app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
-  dialog: {},
-  globalShortcut: {},
-  Notification: class {},
-  safeStorage: {},
-  shell: {}
-}))
 
 const { commandName, renderArguments, splitArguments } = await import('../src/main/skills/store')
 const { historyFor } = await import('../src/main/chats/service')

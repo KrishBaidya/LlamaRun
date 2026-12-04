@@ -1,16 +1,23 @@
 import { useEffect, useState } from 'react'
-import type { ContextUsage } from '@shared/types'
+import type { ContextBreakdown, ContextUsage } from '@shared/types'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { api } from '@/hooks/use-llamarun'
 import { cn } from '@/lib/utils'
+import { formatTokens } from '@shared/text'
 
-export const formatTokens = (n: number): string =>
-  n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n)
 
 const SOURCE: Record<ContextUsage['source'], string> = {
   model: "the model's own size",
   override: 'your override for this model',
   fallback: "the model doesn't report one, so 8K is assumed"
+}
+
+/** Where a request's tokens go: tools, instructions, conversation, attachments. */
+function partsText(p: ContextBreakdown): string {
+  const tools = `tools ${formatTokens(p.tools)} (${p.toolCount}${p.deferredTools ? `, ${p.deferredTools} more by name` : ''})`
+  return [tools, `instructions ${formatTokens(p.instructions)}`, `conversation ${formatTokens(p.conversation)}`, p.attachments ? `attachments ${formatTokens(p.attachments)}` : '']
+    .filter(Boolean)
+    .join(' · ')
 }
 
 /**
@@ -53,7 +60,8 @@ export function ContextRing({
   if (!usage) return null
   const r = 7
   const c = 2 * Math.PI * r
-  const near = usage.percent >= usage.compactAtPercent - 10
+  const near = usage.compactAtTokens ? usage.used >= usage.compactAtTokens * 0.85 : usage.percent >= usage.compactAtPercent - 10
+  const last = usage.requests?.[usage.requests.length - 1]
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -75,7 +83,7 @@ export function ContextRing({
               strokeLinecap="round"
               strokeDasharray={c}
               strokeDashoffset={c * (1 - Math.max(0.02, usage.percent / 100))}
-              className={near ? 'text-amber-500' : 'text-primary'}
+              className={near ? 'text-primary' : 'text-muted-foreground'}
             />
           </svg>
         </button>
@@ -86,8 +94,13 @@ export function ContextRing({
         </p>
         {usage.breakdown && (
           <p className="text-muted-foreground">
-            Conversation {formatTokens(usage.breakdown.conversation)} · Instructions {formatTokens(usage.breakdown.instructions)} · Tools{' '}
-            {formatTokens(usage.breakdown.tools)} ({usage.breakdown.toolCount})
+            Next message: {partsText(usage.breakdown)}
+          </p>
+        )}
+        {last && (
+          <p className="text-muted-foreground">
+            Last request: {formatTokens(last.inputTokens)} in{last.cachedInputTokens ? ` (${formatTokens(last.cachedInputTokens)} cached)` : ''}
+            {last.parts ? ` · ${partsText(last.parts)}` : ''}
           </p>
         )}
         {usage.spent && usage.spent.requests > 0 && (
@@ -96,7 +109,9 @@ export function ContextRing({
             {formatTokens(usage.spent.outputTokens)} out over {usage.spent.requests} request{usage.spent.requests === 1 ? '' : 's'}
           </p>
         )}
-        <p className="text-muted-foreground">Window: {SOURCE[usage.source]}. Auto-compacts at {usage.compactAtPercent}%.</p>
+        <p className="text-muted-foreground">
+          Window: {SOURCE[usage.source]}. Auto-compacts at {usage.compactAtTokens ? `${formatTokens(usage.compactAtTokens)} tokens` : `${usage.compactAtPercent}%`}.
+        </p>
         {chatId && <p className="text-muted-foreground">Click to compact now.</p>}
       </TooltipContent>
     </Tooltip>

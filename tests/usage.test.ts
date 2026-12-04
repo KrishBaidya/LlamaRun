@@ -1,11 +1,9 @@
-import { mkdtempSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-usage-'))
-vi.mock('electron', () => ({ app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.' } }))
-const { describeDays, describeUsage, usageStore } = await import('../src/main/usage')
+const { describeAccount, describeDays, describeUsage, usageStore } = await import('../src/main/usage')
 const { usageOf } = await import('../src/main/llm/cloud')
 
 describe('usage counting', () => {
@@ -35,5 +33,24 @@ describe('usage counting', () => {
     expect(usageStore.forChat('c1')).toBeUndefined()
     usageStore.flush()
     expect(JSON.parse(readFileSync(join(userData, 'usage.json'), 'utf8')).days['2026-11-18'].gemma4.inputTokens).toBe(300)
+  })
+})
+
+describe('usage across the account', () => {
+  it('lists what the account used on every device, per model, for /usage', () => {
+    expect(describeAccount([{ model: 'gemini-4-neon', in: 26_000_000, out: 169_000, cached: 0, thinking: 0, requests: 193 }])).toBe(
+      'Cloud models on all your devices, last 30 days:\n- gemini-4-neon: 26.0M in, 169.0k out, 193 requests'
+    )
+    expect(describeAccount([])).toBe('')
+  })
+
+  it('sends a plugin’s source with its cloud requests, so the account’s usage shows which plugin asked', async () => {
+    const { vi } = await import('vitest')
+    const { generateCloud } = await import('../src/main/llm/cloud')
+    const bodies: Record<string, unknown>[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => (bodies.push(JSON.parse(String(init.body))), new Response(JSON.stringify({ text: { type: 'text-delta', text: 'ok' } }) + JSON.stringify({ done: 'True' })))))
+    await generateCloud('hi', { model: 'm', token: 't', source: 'plugin:notes' })
+    vi.unstubAllGlobals()
+    expect(bodies[0].source).toBe('plugin:notes')
   })
 })

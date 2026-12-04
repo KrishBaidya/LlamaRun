@@ -52,8 +52,66 @@ export function transcriptOf(messages: ChatMessage[], previousSummary: string | 
     return [`${who}${tools}: ${m.prompt ?? m.content}`, ...files, ...docs].join('\n')
   })
   let body = lines.join('\n\n')
-  if (body.length > maxChars) body = `[…earlier part cut…]\n${body.slice(body.length - maxChars)}`
+  const cut = '[…earlier part cut…]\n'
+  // The note counts toward maxChars too.
+  if (body.length > maxChars) body = `${cut}${body.slice(body.length - Math.max(0, maxChars - cut.length))}`
   return previousSummary ? `Earlier summary:\n${previousSummary}\n\nConversation since then:\n${body}` : body
+}
+
+/**
+ * The next part to summarise, from `from` on: as many messages as fit in a request of `maxChars` with
+ * everything else that request carries (the summary so far, the instructions, the wrapper), and at
+ * least one. Returns the part and the request for it; a single message too long for a request alone
+ * is cut, keeping its end, so no request is over `maxChars`.
+ */
+export function nextCompactionRequest(
+  messages: ChatMessage[],
+  from: number,
+  summary: string | undefined,
+  instructions: string | undefined,
+  maxChars: number
+): { end: number; request: string } {
+  // Instructions and the summary so far share the request with the part: each is held to its share
+  // (the focus an eighth, the summary what leaves the part at least a quarter), so the whole request fits.
+  const focus = instructions?.trim().slice(0, Math.floor(maxChars / 8)) || undefined
+  const wrapper = compactionRequest(transcriptOf([], summary === undefined ? undefined : '', Number.MAX_SAFE_INTEGER), focus).length
+  const summaryRoom = Math.max(0, maxChars - wrapper - Math.floor(maxChars / 4))
+  if (summary !== undefined && summary.length > summaryRoom) summary = `${summary.slice(0, Math.max(0, summaryRoom - 20))}\n[…summary cut…]`
+  instructions = focus
+  const fixed = compactionRequest(transcriptOf([], summary, Number.MAX_SAFE_INTEGER), instructions).length
+  const room = Math.max(1, maxChars - fixed)
+  let end = from
+  let size = 0
+  while (end < messages.length) {
+    const length = transcriptOf([messages[end]], undefined, Number.MAX_SAFE_INTEGER).length + 2
+    if (end > from && size + length > room) break
+    size += length
+    end++
+  }
+  return { end, request: compactionRequest(transcriptOf(messages.slice(from, end), summary, room), instructions) }
+}
+
+/**
+ * Summarises `older` part by part, oldest first, each request carrying the summary so far, so a long
+ * stretch is covered whole instead of losing its start. Every request fits `maxChars`. Returns the
+ * last summary, or '' once `stopped` says to stop.
+ */
+export async function summariseInParts(
+  older: ChatMessage[],
+  summary: string,
+  instructions: string | undefined,
+  maxChars: number,
+  summarise: (request: string) => Promise<string>,
+  stopped: () => boolean = () => false
+): Promise<string> {
+  for (let from = 0; from < older.length; ) {
+    const { end, request } = nextCompactionRequest(older, from, summary || undefined, instructions, maxChars)
+    from = end
+    summary = (await summarise(request)).trim()
+    if (stopped()) return ''
+    if (!summary) throw new Error('The model returned an empty summary')
+  }
+  return summary
 }
 
 export function compactionRequest(transcript: string, instructions?: string): string {

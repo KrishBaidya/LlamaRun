@@ -1,0 +1,17 @@
+{
+  "name": "Screen Vision",
+  "description": "Capture screenshots and inspect active applications on the screen.",
+  "version": "1.0.0",
+  "author": "Plugin Creator",
+  "sdk_version": "1.3",
+  "entry": {
+    "module": "screen_vision",
+    "class": "ScreenVisionPlugin"
+  },
+  "permissions": [
+    "tools",
+    "native",
+    "filesystem",
+    "subprocess"
+  ]
+}

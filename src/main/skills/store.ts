@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -20,7 +21,7 @@ export { parseFrontMatter } from './frontMatter'
 export const skillsDir = (): string => process.env.LLAMARUN_SKILLS_DIR || join(homedir(), '.agents', 'skills')
 
 /** Every folder skills are read from, first match wins when two share a name. */
-export function skillRoots(): { dir: string; location: SkillLocation }[] {
+function skillRoots(): { dir: string; location: SkillLocation }[] {
   return [
     { dir: skillsDir(), location: 'shared' },
     // Claude Code's personal skills, so what you set up there works here too.
@@ -48,6 +49,11 @@ export interface SkillMeta {
   requirementsError?: string
   /** "model": Llama Run's model wrote it, so it may improve it (skill_edit). */
   createdBy?: 'model'
+  /**
+   * Its scripts arrived from the user's other computer and the user hasn't opened the skill here
+   * since: nothing runs them until they do (Open folder in Settings › Skills).
+   */
+  syncedUnopened?: boolean
 }
 
 function listFiles(root: string): string[] {
@@ -168,6 +174,7 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
           modelInvocable: data['disable-model-invocation'] !== 'true',
           enabled: !disabled[id],
           trusted: !!trusted[id],
+          ...(meta.syncedUnopened ? { unopenedFromSync: true } : {}),
           folder,
           location,
           ...(plugin ? { plugin } : {}),
@@ -275,6 +282,18 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
     if (extname(full).toLowerCase() !== '.py' || !existsSync(full)) {
       throw new Error(`${script} is not a Python script in ${skill.name}. Scripts: ${skill.scripts.join(', ') || 'none'}`)
     }
+    // Synced from another computer: the user looks at it here before anything runs it, trusted or not.
+    const unopened = (): Error =>
+      new Error(`${skill.name} came from the user's other computer, and its scripts don't run here until they open it in Settings › Skills (Open folder). Tell them that.`)
+    if (skill.unopenedFromSync) throw unopened()
+    // What the user is asked to run is these bytes: if sync (or anything) replaces the script while the
+    // question is open, or the skill becomes unopened, the answer doesn't carry over to the new file.
+    const revision = (): string => createHash('sha256').update(readFileSync(full)).digest('hex')
+    const asked = revision()
+    const stillAsked = (): void => {
+      if (this.find(skill.id)?.unopenedFromSync) throw unopened()
+      if (!existsSync(full) || revision() !== asked) throw new Error(`${script} changed while the user was being asked about it, so it didn't run. Run it again to ask about the new version.`)
+    }
     if (!skill.trusted) {
       const answer = await askApproval(chatId, {
         title: `Run a script from the ${skill.name} skill?`,
@@ -285,6 +304,7 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
       if (answer === 'deny') throw new Error('The user denied running this script. Ask them what to do instead.')
       if (answer === 'always') this.setTrusted(skill.id, true)
     }
+    stillAsked()
     let result = await this.spawnScript(skill, full, args, stdin)
     // Skills written for Claude expect its sandbox's packages (pypdf, openpyxl…). Offer to add the missing one.
     const missing = missingPackage(result.err)
@@ -299,6 +319,7 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
         if (answer === 'always') this.setTrusted(skill.id, true)
         const installed = await pipInstall(skill.folder, [missing])
         if (!installed.ok) return cut(`${result.text}\n\nInstalling ${missing} failed:\n${installed.output}`, MAX_OUTPUT_CHARS)
+        stillAsked()
         result = await this.spawnScript(skill, full, args, stdin)
       }
     }
@@ -352,6 +373,16 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
     if (enabled) delete disabled[id]
     else disabled[id] = true
     settings.set({ skillsDisabled: disabled })
+    this.changed()
+  }
+
+  /** The user opened the skill here: scripts that came from another computer may now run (asking first, as always). */
+  markOpened(id: string): void {
+    const skill = this.list().find((s) => s.id === id)
+    if (!skill?.unopenedFromSync) return
+    const path = join(skill.folder, SKILL_META)
+    const { syncedUnopened: _s, ...meta } = readJson<SkillMeta>(path, {})
+    writeFileSync(path, JSON.stringify(meta, null, 2))
     this.changed()
   }
 

@@ -8,20 +8,6 @@ const root = mkdtempSync(join(tmpdir(), 'llamarun-review-'))
 process.env.LLAMARUN_SKILLS_DIR = join(root, 'skills')
 process.env.LLAMARUN_CLAUDE_SKILLS_DIR = join(root, 'claude-skills')
 
-vi.mock('electron', () => ({
-  app: { getPath: () => join(root, 'userData'), isPackaged: false, getAppPath: () => process.cwd(), getVersion: () => '0' },
-  globalShortcut: { register: () => true, unregister: () => {} },
-  BrowserWindow: class {},
-  dialog: {},
-  Notification: class {},
-  safeStorage: {},
-  screen: {},
-  shell: {},
-  utilityProcess: {},
-  nativeImage: {},
-  session: {}
-}))
-
 // The chat model does a long task; the reviewer (a second generate call) answers with JSON.
 const model = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[], review: '' }))
 vi.mock('../src/main/llm', async (importOriginal) => {
@@ -52,7 +38,7 @@ const { memoryStore } = await import('../src/main/memory/store')
 afterEach(() => vi.restoreAllMocks())
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
-describe('the review after a long task (like Hermes)', () => {
+describe('the review after a long task', () => {
   it('reads the reviewer JSON, dropping anything malformed', () => {
     expect(parseSuggestions('```json\n{"skill": {"name": "report", "description": "Make the weekly report.", "body": "1. Read."}, "memories": [{"text": "User is called Krish", "kind": "user"}, {"text": ""}]}\n```')).toEqual({
       skill: { name: 'report', description: 'Make the weekly report.', body: '1. Read.' },

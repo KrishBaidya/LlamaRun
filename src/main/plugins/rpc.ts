@@ -12,7 +12,7 @@ interface RpcMessage {
   error?: { code: number; message: string; data?: unknown }
 }
 
-export class RpcError extends Error {
+class RpcError extends Error {
   constructor(
     message: string,
     readonly code = -32000,

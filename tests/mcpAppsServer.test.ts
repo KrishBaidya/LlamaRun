@@ -1,10 +1,8 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-mcpapps-'))
-vi.mock('electron', () => ({ app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.' }, shell: {}, safeStorage: { isEncryptionAvailable: () => false } }))
 writeFileSync(
   join(userData, 'mcp.json'),
   JSON.stringify([{ name: 'weather', mcpType: 'STDIO', data: { Command: process.execPath, Arguments: [resolve('tests/fixtures/mcpAppServer.mjs')], EnvironmentVariables: {} } }])

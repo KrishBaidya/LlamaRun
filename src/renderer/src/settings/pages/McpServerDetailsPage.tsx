@@ -5,50 +5,53 @@ import type { McpDirectoryServer, McpServerConfig } from '@shared/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Markdown } from '@/components/markdown'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/hooks/use-llamarun'
 import { errorMessage } from '@/lib/utils'
 import { Page } from '../components'
 import { McpConfigDialog } from '../McpConfigDialog'
 
-function ReadmeViewer({ id }: { id: string }) {
-  const [url, setUrl] = useState<string | null>(null)
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
+/** The server's README in the app's own theme; it grows with its content and the page scrolls. */
+function ReadmeViewer({ id, repositoryUrl }: { id: string; repositoryUrl?: string }) {
+  const [readme, setReadme] = useState<string | null | undefined>(undefined)
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    setState('loading')
-    void api.mcp.readmeUrl(id).then((u) => setUrl(`${u}${u.includes('?') ? '&' : '?'}r=${attempt}`))
-    // Frames don't report network errors, so treat a slow load as a failure.
-    const timer = setTimeout(() => setState((s) => (s === 'loading' ? 'error' : s)), 15_000)
-    return () => clearTimeout(timer)
+    setReadme(undefined)
+    api.mcp
+      .readme(id)
+      .then(setReadme)
+      .catch(() => setReadme(null))
   }, [id, attempt])
 
-  return (
-    <Card className="relative h-[520px] overflow-hidden p-0">
-      {state === 'loading' && (
-        <div className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-          <LoaderCircle className="size-4 animate-spin" /> Loading README…
-        </div>
-      )}
-      {state === 'error' && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-          Could not load the README.
+  if (readme === undefined) {
+    return (
+      <Card className="flex-row items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+        <LoaderCircle className="size-4 animate-spin" /> Loading README…
+      </Card>
+    )
+  }
+  if (readme === null) {
+    return (
+      <Card className="flex flex-col items-center justify-center gap-3 py-10 text-sm text-muted-foreground">
+        Couldn’t load the README.
+        <div className="flex gap-2">
           <Button variant="outline" size="sm" onClick={() => setAttempt((a) => a + 1)}>
-            <RefreshCw /> Retry
+            <RefreshCw /> Try again
           </Button>
+          {repositoryUrl && (
+            <Button variant="outline" size="sm" onClick={() => void api.app.openExternal(repositoryUrl)}>
+              <ExternalLink /> Open the repository
+            </Button>
+          )}
         </div>
-      )}
-      {url && state !== 'error' && (
-        <iframe
-          key={url}
-          src={url}
-          title="README"
-          sandbox="allow-popups allow-popups-to-escape-sandbox"
-          className="size-full border-0 bg-white"
-          onLoad={() => setState('ready')}
-        />
-      )}
+      </Card>
+    )
+  }
+  return (
+    <Card className="px-7 py-6">
+      <Markdown text={readme} />
     </Card>
   )
 }
@@ -119,7 +122,7 @@ export function McpServerDetailsPage() {
                 )}
               </div>
             </div>
-            <ReadmeViewer id={server.id} />
+            <ReadmeViewer id={server.id} repositoryUrl={server.repositoryUrl} />
           </>
         )
       )}

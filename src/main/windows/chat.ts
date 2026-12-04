@@ -29,7 +29,8 @@ export function openChatWindow(chatId?: string | null): BrowserWindow {
     title: 'Llama Run',
     icon: iconPath(),
     autoHideMenuBar: true,
-    ...materialOptions('mica'),
+    // Acrylic blurs the desktop behind the glass panels (Mist Glass).
+    ...materialOptions('acrylic'),
     ...chromeOptions(),
     webPreferences: baseWebPreferences()
   })

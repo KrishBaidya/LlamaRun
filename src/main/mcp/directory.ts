@@ -3,7 +3,7 @@ import { MCP_DIRECTORY_URL } from '@shared/constants'
 import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
 
-export const DIRECTORY_PAGE_SIZE = 12
+const DIRECTORY_PAGE_SIZE = 12
 /** Pages younger than this are served without asking the server again. */
 const FRESH_MS = 10 * 60_000
 /** Entries older than this are dropped from the disk cache. */
@@ -134,7 +134,72 @@ export function clearDirectoryCache(): void {
   cache.clear()
 }
 
-export function readmeUrl(id: string): string {
-  return new URL(`/server_readme/${encodeURIComponent(id)}`, MCP_DIRECTORY_URL).toString()
+const MAX_README_CHARS = 200_000
+const readmes = new Map<string, string | null>()
+
+const attr = (tag: string, name: string): string => new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, 'i').exec(tag)?.[1] ?? ''
+
+/**
+ * The HTML READMEs mix in (centered logos, badges in links, <br>), as Markdown the app renders
+ * safely; other tags are dropped and their text kept. Code blocks are left alone.
+ */
+export function readmeHtmlToMarkdown(markdown: string): string {
+  return markdown
+    .split(/(```[\s\S]*?```)/)
+    .map((part, i) =>
+      i % 2
+        ? part
+        : part
+            .replace(/<!--[\s\S]*?-->/g, '')
+            .replace(/<img\b[^>]*>/gi, (tag) => (attr(tag, 'src') ? `![${attr(tag, 'alt')}](${attr(tag, 'src')})` : ''))
+            .replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (_m, attrs: string, text: string) => (attr(attrs, 'href') ? `[${text.trim()}](${attr(attrs, 'href')})` : text))
+            .replace(/<br\s*\/?>/gi, '\n')
+            .replace(/<\/?(?:div|p|span|picture|source|center|details|summary|sup|sub|b|strong|em|i|u|kbd|h[1-6])\b[^>]*>/gi, '')
+    )
+    .join('')
+}
+
+/** Relative links and images in a README, made to point at the repository on GitHub. */
+export function absolutizeReadme(markdown: string, owner: string, repo: string): string {
+  return readmeHtmlToMarkdown(markdown).replace(/(!?)\[([^\]]*)\]\((?!https?:|#|mailto:|data:)<?([^)\s>]+)>?([^)]*)\)/g, (_m, bang: string, text: string, path: string, rest: string) => {
+    const clean = path.replace(/^\.?\//, '')
+    const url = bang ? `https://raw.githubusercontent.com/${owner}/${repo}/HEAD/${clean}` : `https://github.com/${owner}/${repo}/blob/HEAD/${clean}`
+    return `${bang}[${text}](${url}${rest})`
+  })
+}
+
+/**
+ * A directory server's README as Markdown, read from its GitHub repository, so the app can show it
+ * in its own theme. Null when the repository isn't on GitHub or has no README.
+ */
+export async function directoryReadme(id: string): Promise<string | null> {
+  if (readmes.has(id)) return readmes.get(id)!
+  return once(`readme:${id}`, async () => {
+    const server = await getDirectoryServer(id)
+    const m = /github\.com\/([\w.-]+)\/([\w.-]+)/i.exec(server.repositoryUrl ?? '')
+    if (!m) {
+      readmes.set(id, null)
+      return null
+    }
+    const owner = m[1]
+    const repo = m[2].replace(/\.git$/i, '')
+    const sources: { url: string; headers: Record<string, string> }[] = [
+      { url: `https://api.github.com/repos/${owner}/${repo}/readme`, headers: { Accept: 'application/vnd.github.raw' } },
+      { url: `https://raw.githubusercontent.com/${owner}/${repo}/HEAD/README.md`, headers: {} }
+    ]
+    for (const source of sources) {
+      try {
+        const res = await fetch(source.url, { headers: source.headers, signal: AbortSignal.timeout(15_000) })
+        if (!res.ok) continue
+        const markdown = absolutizeReadme((await res.text()).slice(0, MAX_README_CHARS), owner, repo)
+        readmes.set(id, markdown)
+        return markdown
+      } catch {
+        // try the next source
+      }
+    }
+    // Not cached: offline now may be online later.
+    return null
+  })
 }
 

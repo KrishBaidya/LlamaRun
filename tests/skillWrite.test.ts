@@ -1,20 +1,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 
 const root = mkdtempSync(join(tmpdir(), 'llamarun-skills-'))
-const userData = join(root, 'userData')
 process.env.LLAMARUN_SKILLS_DIR = join(root, 'skills')
 process.env.LLAMARUN_CLAUDE_SKILLS_DIR = join(root, 'claude-skills')
-
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => process.cwd(), getVersion: () => '0' },
-  BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
-  dialog: {},
-  nativeImage: {},
-  session: {}
-}))
 
 const { builtinTools, callBuiltinTool } = await import('../src/main/assistant/builtins')
 const { skillStore } = await import('../src/main/skills/store')
@@ -24,7 +15,7 @@ const text = (r: Parameters<typeof toolResultToText>[0]): string => toolResultTo
 
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
-describe('skills the model writes (like Hermes)', () => {
+describe('skills the model writes', () => {
   it('are offered in typed turns even before any skill exists', () => {
     expect(builtinTools({ shell: true }).map((t) => t.name)).toEqual(expect.arrayContaining(['skill_create', 'skill_edit', 'skill_write_file']))
     expect(builtinTools({}).map((t) => t.name)).not.toContain('skill_create')

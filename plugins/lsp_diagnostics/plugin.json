@@ -1,9 +1,9 @@
 {
   "name": "LSP Diagnostics",
   "description": "After the model edits a code file, runs a language server you have installed (TypeScript, Python, Rust, Go) and adds new errors to the result, so the model fixes them.",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "author": "Llama Run",
-  "sdk_version": "1.5",
+  "sdk_version": "1.8",
   "entry": {
     "module": "lsp_diagnostics",
     "class": "LspDiagnostics"
@@ -12,5 +12,21 @@
     "hooks",
     "subprocess",
     "filesystem"
-  ]
+  ],
+  "tunables": {
+    "wait_seconds": {
+      "type": "number",
+      "default": 8,
+      "min": 2,
+      "max": 30,
+      "step": 4,
+      "label": "Seconds to wait for the language server",
+      "description": "How long to wait for errors after an edit. Llama Run raises it by itself when the server keeps answering too late.",
+      "autonomous": true,
+      "raise_on": [
+        "LspTimeout",
+        "LspEmptyResult"
+      ]
+    }
+  }
 }

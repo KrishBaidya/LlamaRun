@@ -29,6 +29,10 @@ jobs:
       - name: Python SDK tests
         run: npm run test:sdk
 
+      # Every bundled plugin's source is in plugins/, so CI stages exactly what the release build ships.
+      - name: Stage bundled plugins
+        run: npm run bundle-plugins
+
       - name: Build installers
         run: npm run build:win
         env:

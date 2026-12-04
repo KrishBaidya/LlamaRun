@@ -1,28 +1,61 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { FoldVertical, MessageSquare } from 'lucide-react'
-import type { ChatAttachment, ChatSetup, ThinkingChoice } from '@shared/types'
-import { PlanToggle } from '@/components/chat/PlanToggle'
+import { wentToCloud } from '@shared/chatSync'
+import { syncOutcome } from '@shared/syncOutcome'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { CloudUpload, Download, Ellipsis, FoldVertical, Folder, ListTodo, Monitor, PanelLeft, PanelRight, Plus, Share, Trash2, Wrench, X } from 'lucide-react'
+import type { ApprovalRequest, ChatAttachment, ChatSetup, ThinkingChoice } from '@shared/types'
+import { ProfileMark } from '@/components/brand/ProfileMark'
 import { McpAppFullScreen, McpAppPanelProvider, McpAppSidePanel } from '@/components/chat/McpApp'
-import { ProjectPicker } from '@/components/chat/ProjectPicker'
+import { folderName } from '@/components/chat/ProjectPicker'
 import { Composer, type ComposerHandle } from '@/components/chat/Composer'
 import { ContextRing } from '@/components/chat/ContextRing'
 import { MessageList } from '@/components/chat/MessageList'
-import { ModelPicker } from '@/components/chat/ModelPicker'
+import { ModelPill } from '@/components/chat/ModelPill'
 import { QueuedMessages } from '@/components/chat/QueuedMessages'
-import { ThinkingPicker } from '@/components/chat/ThinkingPicker'
 import { PluginStatusItems } from '@/components/plugins/surfaces'
-import { TitleBar } from '@/components/TitleBar'
-import { Button } from '@/components/ui/button'
+import { Rail } from '@/components/shell/Rail'
+import { BarButton, SHELL, SplitBar, useWindowWidth } from '@/components/shell/SplitBar'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle
+} from '@/components/ui/alert-dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Toaster } from '@/components/ui/sonner'
+import { toast } from 'sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useChat, useChatList } from '@/hooks/use-chat'
-import { api, useIpcEvent, useSettings } from '@/hooks/use-llamarun'
-import { ChatSidebar } from './ChatSidebar'
+import { api, useIpcEvent, useProfile, useSettings } from '@/hooks/use-llamarun'
+import { findModel, useModelCatalog } from '@/components/chat/ModelPicker'
+import { errorMessage } from '@/lib/utils'
+import { SidePane, type PaneView, type SidePaneHandle } from './SidePane'
+import { PlanSheet } from './PlanSheet'
+import { PANEL_TABS, SidePanel, type PanelTab } from './SidePanel'
 
 function initialChatId(): string | null {
   const m = /^#\/c\/(.+)$/.exec(window.location.hash)
   return m ? decodeURIComponent(m[1]) : null
 }
+
+/** The side pane's pin, remembered per computer. Pinned: docked beside the rail. */
+const PIN_KEY = 'llamarun.chatListPinned'
+function loadPinned(): boolean {
+  try {
+    return localStorage.getItem(PIN_KEY) !== 'false'
+  } catch {
+    return true
+  }
+}
+
+/** Below these widths the side panel hides and a pinned side pane floats instead of docking. */
+const PANEL_MIN_WIDTH = 1100
+const DOCK_MIN_WIDTH = 960
+/** How long the pointer rests on a rail item before its view peeks open (ms). */
+const PEEK_DELAY = 300
 
 export function ChatApp() {
   const [settings] = useSettings()
@@ -32,6 +65,44 @@ export function ChatApp() {
   const [draftThinking, setDraftThinking] = useState<ThinkingChoice | undefined>()
   const [draftSetup, setDraftSetup] = useState<ChatSetup>({})
   const composer = useRef<ComposerHandle>(null)
+  const pane = useRef<SidePaneHandle>(null)
+  const width = useWindowWidth()
+
+  // The side pane (the rail's views: Chats, Search, Projects, Routines, Plugins): docked when
+  // pinned and there is room, else floating over the chat.
+  const [pinned, setPinned] = useState(loadPinned)
+  const narrow = width < DOCK_MIN_WIDTH
+  const [paneOpen, setPaneOpen] = useState(() => loadPinned() && window.innerWidth >= DOCK_MIN_WIDTH)
+  const [paneView, setPaneView] = useState<PaneView>('chats')
+  const docked = pinned && paneOpen && !narrow
+  // Too narrow to dock, a pinned pane would cover the chat: it closes, and comes back when there's room again.
+  useEffect(() => {
+    setPaneOpen(narrow ? false : pinned)
+    // Only on crossing the width; pinning and unpinning manage paneOpen themselves.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [narrow])
+  // Resting the pointer on a rail item peeks its view open over the chat; it closes when the pointer leaves.
+  const [peek, setPeek] = useState<PaneView | null>(null)
+  const peekTimer = useRef<number | undefined>(undefined)
+  const floating = (paneOpen && !docked) || (!!peek && !docked)
+  const shownView = peek ?? paneView
+  const hoverRail = useCallback(
+    (view: PaneView | null) => {
+      window.clearTimeout(peekTimer.current)
+      if (view && !paneOpen) peekTimer.current = window.setTimeout(() => setPeek(view), PEEK_DELAY)
+      else if (!view) peekTimer.current = window.setTimeout(() => setPeek(null), 250)
+    },
+    [paneOpen]
+  )
+  const hoverPane = useCallback((inside: boolean) => {
+    window.clearTimeout(peekTimer.current)
+    if (!inside) peekTimer.current = window.setTimeout(() => setPeek(null), 250)
+  }, [])
+  useEffect(() => () => window.clearTimeout(peekTimer.current), [])
+  // The side panel: Plan, Activity, Context.
+  const [panelOpen, setPanelOpen] = useState(false)
+  const [panelTab, setPanelTab] = useState<PanelTab>('plan')
+  const panelVisible = panelOpen && width >= PANEL_MIN_WIDTH
 
   const select = useCallback((id: string | null) => {
     setChatId(id)
@@ -45,140 +116,525 @@ export function ChatApp() {
     if (settings) setDraftModel((m) => m || settings.selectedModel)
   }, [settings])
 
+  // Something the chat couldn't do (send, compact) is a small notice, not text over the chat.
+  useEffect(() => {
+    if (error) toast(error)
+  }, [error])
+
   useIpcEvent(
     'chat:open',
     useCallback((id: string | null) => select(id), [select])
   )
 
+  const togglePin = useCallback(() => {
+    setPinned((p) => {
+      try {
+        localStorage.setItem(PIN_KEY, String(!p))
+      } catch {
+        /* not remembered */
+      }
+      return !p
+    })
+    // A peeking view that gets pinned stays.
+    setPeek((v) => {
+      if (v) setPaneView(v)
+      return null
+    })
+    setPaneOpen(true)
+  }, [])
+  /** A rail item: open its view; clicking the view already open closes the pane. */
+  const openView = useCallback(
+    (view: PaneView) => {
+      window.clearTimeout(peekTimer.current)
+      setPeek(null)
+      if (paneOpen && paneView === view) return setPaneOpen(false)
+      setPaneView(view)
+      setPaneOpen(true)
+    },
+    [paneOpen, paneView]
+  )
+  const togglePane = useCallback(() => {
+    window.clearTimeout(peekTimer.current)
+    if (peek) {
+      setPaneView(peek)
+      setPeek(null)
+      return setPaneOpen(true)
+    }
+    setPaneOpen((o) => !o)
+  }, [peek])
+  const searchAll = useCallback(() => {
+    setPeek(null)
+    setPaneView('search')
+    setPaneOpen(true)
+    requestAnimationFrame(() => pane.current?.focusSearch())
+  }, [])
+
+  // Picking a chat from a floating pane closes it; a docked pane stays.
+  const pick = useCallback(
+    (id: string) => {
+      select(id)
+      setPeek(null)
+      if (!docked) setPaneOpen(false)
+    },
+    [select, docked]
+  )
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+      const ctrl = e.ctrlKey || e.metaKey
+      const key = e.key.toLowerCase()
+      if (ctrl && key === 'n') {
         e.preventDefault()
         select(null)
+      } else if (ctrl && key === 'b') {
+        e.preventDefault()
+        togglePane()
+      } else if (ctrl && key === 'k') {
+        e.preventDefault()
+        searchAll()
+      } else if (key === 'escape' && floating) {
+        setPaneOpen(false)
+        setPeek(null)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [select])
+  }, [select, togglePane, searchAll, floating])
 
+  // Everything the composer shows comes from these, which don't change while a reply streams in,
+  // so the composer (and its pickers) skip re-rendering on every token.
+  const id = chat?.id ?? null
   const model = chat?.model || draftModel
-  const setModel = (m: string): void => {
-    if (chat) void api.chats.setModel(chat.id, m)
-    else setDraftModel(m)
-  }
-  // Before the chat exists, the choice waits here and goes with its first message.
+  // Before the chat exists, the choices wait here and go with its first message.
   const thinking = chat ? chat.thinking : draftThinking
-  const setThinking = (t: ThinkingChoice | undefined): void => {
-    if (chat) void api.chats.setThinking(chat.id, t ?? null)
-    else setDraftThinking(t)
-  }
   const plan = chat ? !!chat.plan : !!draftSetup.plan
-  const setPlan = (p: boolean): void => {
-    if (chat) void api.chats.setPlan(chat.id, p)
-    else setDraftSetup((s) => ({ ...s, plan: p }))
-  }
   const project = chat ? chat.project : draftSetup.project
-  const setProject = (folder: string | undefined): void => {
-    if (chat) void api.chats.setProject(chat.id, folder ?? null)
-    else setDraftSetup((s) => ({ ...s, project: folder }))
-  }
-  const recentProjects = [...new Set((chats ?? []).map((c) => c.project).filter((p): p is string => !!p))]
   const hasThread = !!chat?.messages.length
-  const onSend = (text: string, attachments: ChatAttachment[]): Promise<unknown> | void => {
-    if (/^\/new\s*$/i.test(text)) return select(null)
-    return send(text, model, attachments, chat ? undefined : draftThinking, chat ? undefined : draftSetup)
-  }
+  // A chat only local models answered stays on this computer until the user syncs it.
+  const catalog = useModelCatalog()
+  const profile = useProfile()
+  const cloud = (m?: string): boolean => !!m && !!findModel(catalog, m)?.cloud
+  const localOnly = !!profile?.signedIn && !!catalog && hasThread && !chat!.synced && !chat!.messages.some((m) => wentToCloud(m, cloud))
   const last = chat?.messages[chat.messages.length - 1]
-  const version = `${chat?.id}:${chat?.messages.length}:${last?.status}:${chat?.compaction?.createdAt ?? 0}`
+  const version = `${id}:${chat?.messages.length}:${last?.status}:${chat?.compaction?.createdAt ?? 0}`
+  const recentProjects = useMemo(() => [...new Set((chats ?? []).map((c) => c.project).filter((p): p is string => !!p))], [chats])
+  const planApproval = approval?.kind === 'plan' ? approval : null
+
+  // /plan opens the side panel on the Plan tab; leaving Plan mode closes it again
+  // (approving the plan also leaves Plan mode, mid-reply, and then the panel stays to show progress).
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+  const wasPlan = useRef(plan)
+  useEffect(() => {
+    if (plan && !wasPlan.current) {
+      setPanelTab('plan')
+      setPanelOpen(true)
+    } else if (!plan && wasPlan.current && !busyRef.current) {
+      setPanelOpen(false)
+    }
+    wasPlan.current = plan
+  }, [plan])
+  // A different chat starts from its own state.
+  useEffect(() => {
+    wasPlan.current = plan
+    setPanelOpen(plan)
+    setPanelTab('plan')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id])
+
+  const setModel = useCallback((m: string) => (id ? void api.chats.setModel(id, m) : setDraftModel(m)), [id])
+  const setThinking = useCallback((t: ThinkingChoice | undefined) => (id ? void api.chats.setThinking(id, t ?? null) : setDraftThinking(t)), [id])
+  const setPlan = useCallback((p: boolean) => (id ? void api.chats.setPlan(id, p) : setDraftSetup((s) => ({ ...s, plan: p }))), [id])
+  const setProject = useCallback(
+    (folder: string | undefined) => (id ? void api.chats.setProject(id, folder ?? null) : setDraftSetup((s) => ({ ...s, project: folder }))),
+    [id]
+  )
+  const onSend = useCallback(
+    (text: string, attachments: ChatAttachment[]): Promise<unknown> | void => {
+      if (/^\/new\s*$/i.test(text)) return select(null)
+      // With the plan waiting, what you type is what should change: planning goes on.
+      if (planApproval && text.trim()) return api.chats.answerQuestion(planApproval.id, text.trim())
+      return send(text, model, attachments, id ? undefined : draftThinking, id ? undefined : draftSetup)
+    },
+    [select, send, model, id, draftThinking, draftSetup, planApproval]
+  )
+  const onCompact = useCallback(() => void compact(), [compact])
+  const onNew = useCallback(() => select(null), [select])
+  const onNewInProject = useCallback(
+    (folder: string) => {
+      select(null)
+      setDraftSetup((s) => ({ ...s, project: folder }))
+      setPeek(null)
+      if (!docked) setPaneOpen(false)
+    },
+    [select, docked]
+  )
+  const showPlan = useCallback(() => {
+    setPanelTab('plan')
+    setPanelOpen(true)
+  }, [])
 
   const composerEl = (
-    <Composer
-      ref={composer}
+    <ChatComposer
+      composerRef={composer}
+      chatId={id}
       busy={busy}
-      autoFocus
-      size={hasThread ? 'default' : 'hero'}
-      placeholder={hasThread ? 'Reply…' : 'Ask anything…'}
+      hasThread={hasThread}
+      model={model}
+      thinking={thinking}
+      plan={plan}
+      project={project}
+      recentProjects={recentProjects}
+      version={version}
+      queued={queued}
+      planApproval={planApproval}
+      onShowPlan={showPlan}
       onSend={onSend}
       onStop={stop}
-      onQueue={chat ? queue : undefined}
-      plugins
-      chatId={chat?.id ?? null}
-      above={<QueuedMessages items={queued} busy={busy} onSteer={steer} onRemove={unqueue} />}
-      toolbar={
-        <>
-          <ModelPicker value={model} onChange={setModel} />
-          <ThinkingPicker model={model} value={thinking} onChange={setThinking} />
-          <ProjectPicker value={project} recent={recentProjects} onChange={setProject} />
-          <PlanToggle value={plan} onChange={setPlan} />
-        </>
-      }
-      status={
-        <>
-          <PluginStatusItems />
-          <ContextRing chatId={hasThread ? chat!.id : null} model={model} version={version} onCompact={() => void compact()} />
-        </>
-      }
+      onQueue={queue}
+      onSteer={steer}
+      onUnqueue={unqueue}
+      onCompact={onCompact}
+      setModel={setModel}
+      setThinking={setThinking}
+      setPlan={setPlan}
+      setProject={setProject}
     />
   )
+
+  const leftWidth = SHELL.pad + SHELL.rail + SHELL.pad + (docked ? SHELL.drawer + SHELL.pad : 0)
+  const tabLabel = PANEL_TABS.find((t) => t.id === panelTab)?.label ?? 'Plan'
 
   return (
     <TooltipProvider>
       <McpAppPanelProvider chatId={hasThread ? chat!.id : null}>
-      <div className="flex h-full">
-        <ChatSidebar chats={chats} activeId={chatId} onSelect={select} onNew={() => select(null)} />
-        <main className="flex min-w-0 flex-1 flex-col">
-          <TitleBar>
-            <span className="min-w-0 truncate text-sm font-medium">{hasThread ? chat!.title : 'New chat'}</span>
-            {hasThread && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="no-drag ms-auto h-7 text-xs text-muted-foreground"
-                title="Summarise older messages to free up context (/compact)"
-                disabled={busy}
-                onClick={() => void compact()}
-              >
-                <FoldVertical className="size-3.5" /> Compact
-              </Button>
-            )}
-          </TitleBar>
+        <div className="flex h-full flex-col">
+          <SplitBar
+            leftWidth={leftWidth}
+            left={
+              <BarButton title="Show or hide the side pane (Ctrl B)" onClick={togglePane}>
+                <PanelLeft />
+              </BarButton>
+            }
+            middle={
+              <ChatTitle
+                title={hasThread ? chat!.title : 'New chat'}
+                project={project}
+                chatId={hasThread ? chat!.id : null}
+                localOnly={localOnly}
+                busy={busy}
+                onCompact={onCompact}
+                onDeleted={onNew}
+                panelOpen={panelVisible}
+                onOpenPanel={() => setPanelOpen(true)}
+              />
+            }
+            rightWidth={panelVisible ? SHELL.panel + SHELL.pad : undefined}
+            right={
+              panelVisible ? (
+                <>
+                  <span className="glass-chip no-drag ms-0 inline-flex h-[30px] items-center gap-2 rounded-[10px] ps-2.5 pe-1.5 text-[13px] font-medium">
+                    <PanelTabIcon tab={panelTab} />
+                    {tabLabel}
+                    <button type="button" title="Close the side panel" aria-label="Close the side panel" className="grid size-5 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground" onClick={() => setPanelOpen(false)}>
+                      <X className="size-3" />
+                    </button>
+                  </span>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <BarButton title="Open another tab">
+                        <Plus />
+                      </BarButton>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-44">
+                      {PANEL_TABS.map((t) => (
+                        <DropdownMenuItem key={t.id} onSelect={() => setPanelTab(t.id)}>
+                          <PanelTabIcon tab={t.id} /> {t.label}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </>
+              ) : undefined
+            }
+          />
 
-          {hasThread ? (
-            <>
-              <McpAppFullScreen>
-                <MessageList
-                  chatId={chat!.id}
-                  messages={chat!.messages}
-                  busy={busy}
-                  onRetry={retry}
-                  onContinue={resume}
-                  compaction={chat!.compaction}
-                  compacting={compacting}
-                  approval={approval}
-                />
-              </McpAppFullScreen>
-              <div className="px-5 pb-5">
-                {error && <p className="mx-auto mb-2 max-w-3xl px-2 text-xs text-destructive">{error}</p>}
-                {composerEl}
-              </div>
-            </>
-          ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-6 px-5 pb-[12vh]">
-              <div className="flex flex-col items-center gap-3 text-center">
-                <div className="flex size-11 items-center justify-center rounded-2xl bg-linear-to-br from-[#ff00cc]/80 to-[#333399]/80 text-white shadow-lg">
-                  <MessageSquare className="size-5" />
+          <div className="relative flex min-h-0 flex-1" style={{ gap: SHELL.pad, padding: `0 ${SHELL.pad}px ${SHELL.pad}px` }}>
+            <Rail view={paneOpen ? paneView : peek} onNew={onNew} onView={openView} onHover={hoverRail} chatId={hasThread ? chat!.id : null} />
+            {docked && (
+              <SidePane ref={pane} view={paneView} chats={chats} activeId={chatId} docked onSelect={pick} onNew={onNew} onNewInProject={onNewInProject} onTogglePin={togglePin} />
+            )}
+
+            <main className="glass-panel relative flex min-w-0 flex-1 flex-col overflow-hidden">
+              {chats === null ? (
+                <div className="grid flex-1 place-items-center">
+                  <ProfileMark size={88} mode="launch" />
                 </div>
-                <h1 className="text-2xl font-semibold tracking-tight">What can I help with?</h1>
-              </div>
-              {composerEl}
-              {error && <p className="text-xs text-destructive">{error}</p>}
-            </div>
-          )}
-        </main>
-        <McpAppSidePanel />
-      </div>
+              ) : hasThread ? (
+                <>
+                  <McpAppFullScreen>
+                    <MessageList
+                      chatId={chat!.id}
+                      messages={chat!.messages}
+                      busy={busy}
+                      onRetry={retry}
+                      onContinue={resume}
+                      compaction={chat!.compaction}
+                      compacting={compacting}
+                      approval={approval}
+                      planInComposer
+                      planInPanel={panelVisible && panelTab === 'plan'}
+                      className="[mask-image:linear-gradient(to_bottom,black_calc(100%-28px),transparent)]"
+                    />
+                  </McpAppFullScreen>
+                  {/* The box sits under the thread: messages end above it and never scroll behind it. */}
+                  <div className="shrink-0 px-6 pb-4">{composerEl}</div>
+                </>
+              ) : (
+                <Hero composer={composerEl} onStarter={(text) => composer.current?.insert(text)} onPickFolder={setProject} />
+              )}
+            </main>
+
+            {panelVisible && (
+              <SidePanel tab={panelTab} onTab={setPanelTab} messages={chat?.messages ?? []} approval={approval} planMode={plan} project={project} />
+            )}
+            <McpAppSidePanel />
+
+            {floating && (
+              <>
+                {paneOpen && <div className="absolute inset-0 z-20" aria-hidden onClick={() => setPaneOpen(false)} />}
+                <SidePane
+                  ref={pane}
+                  view={shownView}
+                  chats={chats}
+                  activeId={chatId}
+                  docked={false}
+                  onSelect={pick}
+                  onNew={onNew}
+                  onNewInProject={onNewInProject}
+                  onTogglePin={togglePin}
+                  onHover={peek ? hoverPane : undefined}
+                />
+              </>
+            )}
+          </div>
+        </div>
       </McpAppPanelProvider>
       <Toaster position="bottom-right" />
     </TooltipProvider>
   )
 }
+
+function PanelTabIcon({ tab }: { tab: PanelTab }) {
+  if (tab === 'plan') return <ListTodo className="size-[13px] text-primary" />
+  if (tab === 'activity') return <Wrench className="size-[13px] text-primary" />
+  return <Folder className="size-[13px] text-primary" />
+}
+
+/** The middle of the bar: the chat's title and project, then More and Share (and the side panel toggle). */
+function ChatTitle({
+  title,
+  project,
+  chatId,
+  localOnly,
+  busy,
+  onCompact,
+  onDeleted,
+  panelOpen,
+  onOpenPanel
+}: {
+  title: string
+  project?: string
+  chatId: string | null
+  /** Only local models answered: it's on this computer until synced. */
+  localOnly: boolean
+  busy: boolean
+  onCompact: () => void
+  onDeleted: () => void
+  panelOpen: boolean
+  onOpenPanel: () => void
+}) {
+  const [confirm, setConfirm] = useState(false)
+  return (
+    <>
+      <div className="flex min-w-0 items-center gap-1.5 ps-4 text-[13.5px] font-semibold whitespace-nowrap">
+        <span className="min-w-0 truncate">{title}</span>
+        {project && (
+          <span className="shrink-0 font-normal text-muted-foreground" title={project}>
+            · {folderName(project)}
+          </span>
+        )}
+      </div>
+      <span className="min-w-4 flex-1" />
+      {chatId && (
+        <>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <BarButton title="More">
+                <Ellipsis />
+              </BarButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-52">
+              <DropdownMenuItem disabled={busy} onSelect={onCompact}>
+                <FoldVertical /> Compact the conversation
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void api.chats.export(chatId)}>
+                <Download /> Export…
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem variant="destructive" onSelect={() => setConfirm(true)}>
+                <Trash2 /> Delete chat
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          {localOnly && (
+            <button
+              type="button"
+              title="Only local models answered in this chat, so it's only on this computer. Sync saves it to your account."
+              onClick={() =>
+                void api.sync
+                  .chat(chatId)
+                  .then((status) => {
+                    const outcome = syncOutcome(status)
+                    if (outcome.ok) toast.success(outcome.message)
+                    else toast.error(outcome.message)
+                  })
+                  .catch((err) => toast.error(errorMessage(err)))
+              }
+              className="glass-chip no-drag ms-1.5 inline-flex h-[30px] items-center gap-1.5 rounded-[10px] px-3 text-[13px] font-medium transition-colors hover:bg-accent"
+            >
+              <CloudUpload className="size-3.5" /> Sync
+            </button>
+          )}
+          <button
+            type="button"
+            title="Share: save this chat as a file"
+            onClick={() => void api.chats.export(chatId)}
+            className="glass-chip no-drag mx-1.5 inline-flex h-[30px] items-center gap-1.5 rounded-[10px] px-3 text-[13px] font-medium transition-colors hover:bg-accent"
+          >
+            <Share className="size-3.5" /> Share
+          </button>
+        </>
+      )}
+      {!panelOpen && (
+        <BarButton title="Open the side panel: plan, activity, context" onClick={onOpenPanel}>
+          <PanelRight />
+        </BarButton>
+      )}
+      <AlertDialog open={confirm} onOpenChange={setConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete chat?</AlertDialogTitle>
+            <AlertDialogDescription>"{title}" will be permanently deleted.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                setConfirm(false)
+                if (chatId) void api.chats.delete(chatId)
+                onDeleted()
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  )
+}
+
+const STARTERS: { icon: ReactNode; label: string; text?: string; folder?: boolean }[] = [
+  { icon: <Folder />, label: 'Summarise a folder', text: 'Summarise what is in this folder: what it is for and how it is organised.', folder: true },
+  { icon: <Wrench />, label: 'Fix a failing test', text: 'A test is failing. Find out why and fix it: ' },
+  { icon: <ListTodo />, label: 'Plan a feature with /plan', text: '/plan ' },
+  { icon: <Monitor />, label: 'Explain my screen', text: 'Look at my screen and explain what I am looking at.' }
+]
+
+/** A new chat: a greeting, the chat box and a few ways to start. */
+function Hero({ composer, onStarter, onPickFolder }: { composer: ReactNode; onStarter: (text: string) => void; onPickFolder: (folder: string) => void }) {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-[22px] overflow-y-auto px-6 pb-[7%]">
+      <div className="flex flex-col items-center gap-3 text-center">
+        <h1 className="text-[36px] leading-[1.1] font-semibold tracking-[-0.03em]">Good to see you. What’s next?</h1>
+        <p className="text-muted-foreground">Ask, attach a project folder, or begin with /plan.</p>
+      </div>
+      {/* Above the starters, so the / menu that opens under the box covers them. */}
+      <div className="relative z-20 w-full">{composer}</div>
+      <div className="relative z-0 flex max-w-[680px] flex-wrap justify-center gap-2">
+        {STARTERS.map((s) => (
+          <button
+            key={s.label}
+            type="button"
+            onClick={() => {
+              if (s.folder) void api.chats.pickFolder().then((folder) => folder && (onPickFolder(folder), onStarter(s.text!)))
+              else onStarter(s.text!)
+            }}
+            className="glass-chip inline-flex items-center gap-[7px] rounded-[10px] px-3 py-[7px] text-[13px] text-muted-foreground backdrop-blur-[18px] transition-colors hover:text-foreground [&_svg]:size-3.5"
+          >
+            {s.icon}
+            {s.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+const ChatComposer = memo(function ChatComposer(props: {
+  composerRef: React.RefObject<ComposerHandle | null>
+  chatId: string | null
+  busy: boolean
+  hasThread: boolean
+  model: string
+  thinking: ThinkingChoice | undefined
+  plan: boolean
+  project: string | undefined
+  recentProjects: string[]
+  version: string
+  queued: ReturnType<typeof useChat>['queued']
+  planApproval: ApprovalRequest | null
+  onShowPlan: () => void
+  onSend: (text: string, attachments: ChatAttachment[]) => Promise<unknown> | void
+  onStop: () => void
+  onQueue: ReturnType<typeof useChat>['queue']
+  onSteer: ReturnType<typeof useChat>['steer']
+  onUnqueue: ReturnType<typeof useChat>['unqueue']
+  onCompact: () => void
+  setModel: (m: string) => void
+  setThinking: (t: ThinkingChoice | undefined) => void
+  setPlan: (p: boolean) => void
+  setProject: (folder: string | undefined) => void
+}) {
+  const { chatId, busy, hasThread, model, planApproval } = props
+  return (
+    <Composer
+      ref={props.composerRef}
+      busy={busy}
+      autoFocus
+      size={hasThread ? 'default' : 'hero'}
+      placeholder={planApproval ? 'Or tell me what to change…' : props.plan ? 'Ask about the plan or change a step…' : hasThread ? 'Reply…' : 'Ask anything, or type / for commands'}
+      onSend={props.onSend}
+      onStop={props.onStop}
+      onQueue={chatId ? props.onQueue : undefined}
+      plugins
+      chatId={chatId}
+      planMode={props.plan}
+      onPlanModeChange={props.setPlan}
+      project={props.project}
+      recentProjects={props.recentProjects}
+      onProjectChange={props.setProject}
+      sheet={planApproval ? <PlanSheet request={planApproval} onKeepPlanning={() => props.composerRef.current?.focus()} onShowPlan={props.onShowPlan} /> : undefined}
+      above={<QueuedMessages items={props.queued} busy={busy} onSteer={props.onSteer} onRemove={props.onUnqueue} />}
+      toolbar={<ModelPill model={model} onModel={props.setModel} thinking={props.thinking} onThinking={props.setThinking} />}
+      status={
+        <>
+          <PluginStatusItems />
+          <ContextRing chatId={hasThread ? chatId : null} model={model} version={props.version} onCompact={props.onCompact} />
+        </>
+      }
+    />
+  )
+})

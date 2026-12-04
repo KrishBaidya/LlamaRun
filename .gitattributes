@@ -1,0 +1,2 @@
+# Test fixtures are matched byte for byte, so keep their line endings as committed on every OS.
+tests/fixtures/** -text

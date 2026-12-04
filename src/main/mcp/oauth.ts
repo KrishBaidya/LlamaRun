@@ -5,6 +5,7 @@ import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js'
 import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
+import { escapeHtml } from '@shared/text'
 
 /**
  * Signing in to remote MCP servers that use OAuth (Linear, Notion, Atlassian,
@@ -15,7 +16,7 @@ import { userDataPath } from '../paths'
  */
 
 /** The loopback port the browser is sent back to. Fixed, because the server registers the redirect address. */
-export const CALLBACK_PORT = 47823
+const CALLBACK_PORT = 47823
 const REDIRECT = `http://127.0.0.1:${CALLBACK_PORT}/callback`
 /** How long a sign-in waits for the browser. */
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000
@@ -24,6 +25,19 @@ interface Saved {
   client?: OAuthClientInformationMixed
   tokens?: OAuthTokens
   verifier?: string
+  /** The server address (origin and path) these were made for: never sent to another one. */
+  endpoint?: string
+}
+
+/** The address a sign-in belongs to: origin and path, without the query or fragment. */
+export function endpointOf(url: string | null | undefined): string {
+  if (!url) return ''
+  try {
+    const u = new URL(url)
+    return `${u.origin}${u.pathname}`
+  } catch {
+    return url
+  }
 }
 
 const storePath = (): string => userDataPath('mcp-auth.json')
@@ -61,7 +75,6 @@ export function forgetSignIn(name: string): void {
 const waiting = new Map<string, { resolve: (code: string) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }>()
 let server: Server | null = null
 
-const escapeHtml = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
 
 function closeServer(): void {
   server?.close()
@@ -119,7 +132,9 @@ export class McpOAuthProvider implements OAuthClientProvider {
   constructor(
     private readonly name: string,
     private readonly interactive: boolean,
-    private readonly open: (url: string) => Promise<void> = (url) => shell.openExternal(url)
+    private readonly open: (url: string) => Promise<void> = (url) => shell.openExternal(url),
+    /** The server's address: what was saved for another address (the URL changed) isn't used or sent. */
+    private readonly endpoint?: string
   ) {}
 
   get redirectUrl(): string {
@@ -141,11 +156,12 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   private load(): Saved {
-    return readAll()[this.name] ?? {}
+    const saved = readAll()[this.name] ?? {}
+    return this.endpoint && saved.endpoint && saved.endpoint !== this.endpoint ? {} : saved
   }
 
   private save(patch: Partial<Saved>): void {
-    writeOne(this.name, { ...this.load(), ...patch })
+    writeOne(this.name, { ...this.load(), ...patch, ...(this.endpoint ? { endpoint: this.endpoint } : {}) })
   }
 
   clientInformation(): OAuthClientInformationMixed | undefined {

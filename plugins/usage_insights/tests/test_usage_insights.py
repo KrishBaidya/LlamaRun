@@ -21,3 +21,17 @@ def test_report_totals_by_model_and_busiest_day():
 
 def test_empty_report():
     assert U.report([]) == "No usage counted in the last 30 days yet."
+    assert U.report([], 7) == "No usage counted in the last 7 days yet."
+
+
+def test_days_come_from_the_setting_or_a_one_off_argument():
+    from llamarun import settings
+
+    settings._install_declared({"days": 30}, {"days": 14})
+    try:
+        assert U.setting_days() == 14
+        assert U.parse_days("7") == 7
+        assert U.parse_days(" 9000 ") == 90  # the 90 days Llama Run keeps
+        assert U.parse_days("") is None and U.parse_days("week") is None
+    finally:
+        settings._reset()

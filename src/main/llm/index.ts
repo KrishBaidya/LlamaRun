@@ -35,6 +35,10 @@ export async function availableModelIds(): Promise<string[]> {
  */
 export async function generate(input: GenerateInput, opts: GenerateOptions): Promise<string> {
   if (!opts.model) throw new GenerationError('No model selected. Choose one in Settings.', 'NO_MODEL')
-  if (isCloudModel(opts.model)) return generateCloud(input, { ...opts, token: auth.token })
+  if (isCloudModel(opts.model)) {
+    // The reply belongs to the account signed in now: every round, and any retry after a 401, stays with it.
+    const session = auth.signInId
+    return generateCloud(input, { ...opts, token: await auth.validToken(), session })
+  }
   return generateOllama(input, opts)
 }

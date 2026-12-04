@@ -99,8 +99,13 @@ function SkillCard({ skill }: { skill: SkillInfo }) {
             </Badge>
           )}
         </div>
+        {skill.unopenedFromSync && (
+          <p className="flex items-start gap-1.5 text-2xs text-muted-foreground">
+            <AlertTriangle className="mt-px size-3 shrink-0" /> Synced from your other computer. Its scripts won't run here until you open its folder and look it over.
+          </p>
+        )}
         {skill.requirementsError && (
-          <p className="flex items-start gap-1.5 text-2xs text-amber-600 dark:text-amber-400">
+          <p className="flex items-start gap-1.5 text-2xs text-warning">
             <AlertTriangle className="mt-px size-3 shrink-0" /> Some requirements didn't install: {skill.requirementsError.split('\n')[0]}
           </p>
         )}

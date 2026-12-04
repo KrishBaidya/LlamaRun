@@ -1,13 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { rmSync } from 'node:fs'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { userData } from './helpers'
 
-const dir = mkdtempSync(join(tmpdir(), 'llamarun-dir-'))
-vi.mock('electron', () => ({
-  app: { getPath: () => dir, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' }
-}))
-
+const dir = userData
 const { listDirectory, getDirectoryServer, clearDirectoryCache } = await import('../src/main/mcp/directory')
 
 const server = (id: string) => ({ id, name: id, description: '' })

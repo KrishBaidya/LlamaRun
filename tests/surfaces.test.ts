@@ -1,6 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
-vi.mock('electron', () => ({ app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.', getVersion: () => '0' } }))
 const { SurfaceRegistry, renderedHtml, attachmentFiles, MAX_ATTACHMENTS } = await import('../src/main/plugins/surfaces')
 const { PERMISSIONS } = await import('../src/main/plugins/permissions')
 const { SDK_VERSION, validateManifest } = await import('../src/main/plugins/manifest')
@@ -10,7 +9,7 @@ const nameOf = (id: string): string => names[id] ?? id
 
 describe('plugin SDK 1.6 permissions', () => {
   it('adds an enforced permission for each new surface', () => {
-    expect(SDK_VERSION).toBe('1.6')
+    expect(SDK_VERSION).toBe('1.9')
     for (const id of ['renderers', 'buttons', 'statusbar', 'pages', 'attachments'] as const) {
       expect(PERMISSIONS[id]).toMatchObject({ id, enforced: true })
     }

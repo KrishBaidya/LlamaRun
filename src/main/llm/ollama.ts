@@ -1,6 +1,7 @@
 import { Ollama, type Message, type Tool } from 'ollama'
 import type { ModelCapability, ModelInfo } from '@shared/types'
 import { OLLAMA_HOST } from '@shared/constants'
+import { CLEAR_RESULTS_AT, KEEP_RESULTS, resultStub } from './conversation'
 import { SupersededResults, toolResultImages, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
 import {
@@ -128,16 +129,20 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
           ...(m.images?.length ? { images: m.images.map((i) => i.data) } : {})
         }))
       ]
-  let tools: Tool[] | undefined = opts.tools?.tools.length
-    ? toolSpecs(opts.tools.tools).map((t) => ({
-        type: 'function',
-        function: { name: t.name, description: t.description, parameters: t.parameters as Tool['function']['parameters'] }
-      }))
-    : undefined
+  // Read each round: the tools can change mid-reply (leaving plan mode).
+  let toolsSupported = true
+  const toolsNow = (): Tool[] | undefined =>
+    toolsSupported && opts.tools?.tools.length
+      ? toolSpecs(opts.tools.tools).map((t) => ({
+          type: 'function',
+          function: { name: t.name, description: t.description, parameters: t.parameters as Tool['function']['parameters'] }
+        }))
+      : undefined
 
   const bridge = opts.tools
   const maxRounds = opts.maxToolRounds ?? MAX_TOOL_ROUNDS
   const superseded = new SupersededResults()
+  const results: { message: Message; name: string; cleared?: boolean }[] = []
   const runTools = async (calls: ToolCall[]): Promise<void> => {
     if (!bridge) return
     const outcomes = await runToolCalls(
@@ -157,6 +162,16 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
         delete message.images
       })
       messages.push(message)
+      results.push({ message, name: call.name })
+    }
+    // Older results become stubs in one batch once they pile up (see clearOldResults).
+    const older = results.slice(0, Math.max(0, results.length - KEEP_RESULTS)).filter((r) => !r.cleared)
+    if (older.reduce((n, r) => n + r.message.content.length, 0) >= CLEAR_RESULTS_AT) {
+      for (const r of older) {
+        r.message.content = resultStub(r.name, r.message.content, bridge?.tools.some((t) => t.name === r.name && (t.readOnly === true || t.readOnlyHint === true)) === true)
+        delete r.message.images
+        r.cleared = true
+      }
     }
   }
 
@@ -169,14 +184,14 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
     if (resumed) await runTools(resumed.pending)
     for (let round = 0; !opts.signal?.aborted; round++) {
       // Without a way to pause, the last round goes without tools so the model has to answer.
-      const roundTools = opts.onPause || round < maxRounds ? tools : undefined
+      const roundTools = opts.onPause || round < maxRounds ? toolsNow() : undefined
       let stream
       try {
         stream = await client.chat({ model: opts.model, messages, tools: roundTools, stream: true, options, ...think })
       } catch (err) {
         // Models without tool support reject the request; retry as plain chat.
         if (roundTools && /does not support tools/i.test(String((err as Error)?.message))) {
-          tools = undefined
+          toolsSupported = false
           stream = await client.chat({ model: opts.model, messages, stream: true, options, ...think })
         } else throw err
       }

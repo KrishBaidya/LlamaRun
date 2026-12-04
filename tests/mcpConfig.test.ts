@@ -1,6 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
-
-vi.mock('electron', () => ({ app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.' } }))
+import { describe, expect, it } from 'vitest'
 
 const { configFromDirectoryEntry, isServerConfig } = await import('../src/main/mcp/config')
 

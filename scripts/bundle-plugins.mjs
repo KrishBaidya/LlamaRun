@@ -7,7 +7,7 @@
 //
 // Every bundled plugin's source lives in this repository (plugins/<id>), so the
 // installer ships exactly what is committed, whoever builds it.
-import { cpSync, existsSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -25,6 +25,17 @@ for (const id of PLUGINS) {
     console.error(`[bundle-plugins] ${id}: no plugin.json in ${src}`)
     process.exit(1)
   }
-  cpSync(src, join(out, id), { recursive: true, filter: (p) => !SKIP.has(basename(p)) })
+  cpSync(src, join(out, id), {
+    recursive: true,
+    filter: (p) => {
+      if (SKIP.has(basename(p))) return false
+      // A link would ship whatever it points at on the builder's computer, not what is committed.
+      if (lstatSync(p).isSymbolicLink()) {
+        console.error(`[bundle-plugins] ${id}: ${p} is a link; bundled plugins ship only committed files`)
+        process.exit(1)
+      }
+      return true
+    }
+  })
   console.log(`[bundle-plugins] ${id}: staged`)
 }

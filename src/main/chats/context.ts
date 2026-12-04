@@ -10,25 +10,50 @@ export const OLLAMA_DEFAULT_MAX_CONTEXT = 32_768
 const IMAGE_TOKENS = 1000
 
 /** About four characters per token across English text and code. */
-export const estimateTextTokens = (text: string): number => Math.ceil(text.length / 4)
+const estimateTextTokens = (text: string): number => Math.ceil(text.length / 4)
+
+/**
+ * Auto-compaction starts at this many tokens even on models with a far larger
+ * window: a 1M-token model used to compact only near 800K, and every request
+ * of a long chat sent all of it again. Smaller windows compact at their share.
+ */
+export const COMPACT_AT_TOKENS = 120_000
+
+/** The request size that triggers auto-compaction for this model. */
+export function compactThreshold(info: Pick<ModelContextInfo, 'tokens' | 'compactAtPercent'>): number {
+  return Math.min(Math.round((info.tokens * info.compactAtPercent) / 100), COMPACT_AT_TOKENS)
+}
+
+/** Attached documents inside a user turn (see documentBlock). */
+const DOCUMENT_BLOCK = /<document name="[^"]*"[^>]*>[\s\S]*?<\/document>/g
 
 /** Where the next request's tokens go. */
 export function estimateParts(history: HistoryMessage[], system?: string, tools: McpToolInfo[] = []): ContextBreakdown {
   let conversation = 0
-  for (const m of history) conversation += estimateTextTokens(m.content) + 4 + (m.images?.length ?? 0) * IMAGE_TOKENS
+  let attachments = 0
+  for (const m of history) {
+    let text = m.content
+    if (m.role === 'user' && text.includes('<document ')) {
+      for (const doc of text.match(DOCUMENT_BLOCK) ?? []) attachments += estimateTextTokens(doc)
+      text = text.replace(DOCUMENT_BLOCK, '')
+    }
+    conversation += estimateTextTokens(text) + 4
+    attachments += (m.images?.length ?? 0) * IMAGE_TOKENS
+  }
   return {
     conversation,
     instructions: estimateTextTokens(system ?? ''),
     // Measured as sent: the compacted definitions every request carries.
     tools: tools.length ? estimateTextTokens(JSON.stringify(toolSpecs(tools))) : 0,
-    toolCount: tools.length
+    toolCount: tools.length,
+    ...(attachments ? { attachments } : {})
   }
 }
 
 /** Tokens the next request would use: history, instructions and the tool list. */
 export function estimateTokens(history: HistoryMessage[], system?: string, tools: McpToolInfo[] = []): number {
   const parts = estimateParts(history, system, tools)
-  return parts.conversation + parts.instructions + parts.tools
+  return parts.conversation + parts.instructions + parts.tools + (parts.attachments ?? 0)
 }
 
 /**
@@ -55,10 +80,10 @@ export function contextWindowFor(
   return { model: modelId, tokens: FALLBACK_CONTEXT_TOKENS, source: 'fallback', compactAtPercent }
 }
 
-export function clampPercent(value: number): number {
+function clampPercent(value: number): number {
   return Math.min(95, Math.max(50, Math.round(value)))
 }
 
 export function usageOf(info: ModelContextInfo, used: number, breakdown?: ContextBreakdown): ContextUsage {
-  return { ...info, used, percent: Math.min(100, Math.round((used / info.tokens) * 100)), ...(breakdown ? { breakdown } : {}) }
+  return { ...info, used, percent: Math.min(100, Math.round((used / info.tokens) * 100)), compactAtTokens: compactThreshold(info), ...(breakdown ? { breakdown } : {}) }
 }

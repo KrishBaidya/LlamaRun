@@ -5,6 +5,7 @@ import type { BundleInfo, BundlePreview } from '@shared/types'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { api } from '@/hooks/use-llamarun'
 import { errorMessage } from '@/lib/utils'
 
@@ -103,14 +104,20 @@ export function ClaudePlugins() {
         {installed.length > 0 && (
           <div className="divide-y rounded-lg border">
             {installed.map((b) => (
-              <div key={b.name} className="flex items-start gap-2 px-3 py-2">
+              <div key={b.name} className="flex items-center gap-2 px-3 py-2">
                 <div className="min-w-0 flex-1">
                   <p className="text-sm">{b.name}</p>
                   <p className="text-2xs text-muted-foreground">
-                    {[b.skills.length && `${b.skills.length} skills/commands`,b.mcpServers.length && `${b.mcpServers.length} MCP servers`].filter(Boolean).join(' · ') ||
-                      'Hooks only'}
+                    {b.enabled === false
+                      ? 'Off: its skills, hooks and MCP servers are off'
+                      : [b.skills.length && `${b.skills.length} skills/commands`, b.mcpServers.length && `${b.mcpServers.length} MCP servers`].filter(Boolean).join(' · ') || 'Hooks only'}
                   </p>
                 </div>
+                <Switch
+                  checked={b.enabled !== false}
+                  aria-label={`${b.name} on`}
+                  onCheckedChange={(on) => void api.bundles.setEnabled(b.name, on).then(setInstalled).catch((err) => toast.error(errorMessage(err)))}
+                />
                 <Button
                   size="icon-sm"
                   variant="ghost"

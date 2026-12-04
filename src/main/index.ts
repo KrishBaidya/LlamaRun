@@ -10,6 +10,9 @@ import { auth, PROFILE_FRESH_MS } from './auth'
 import { closeDriver, warmDriver } from './computer/driver'
 import { registerHotkey } from './hotkey'
 import { applyStartup, registerIpc } from './ipc'
+import { updates } from './updates'
+import { startSync } from './sync'
+import { startPluginUpdates } from './plugins/updater'
 import { cloudUsage } from './llm/cloud'
 import { mcp } from './mcp/manager'
 import { logsDir } from './paths'
@@ -18,6 +21,7 @@ import { pluginHost } from './plugins/host'
 import { startRoutines } from './routines/scheduler'
 import { hudHost } from './plugins/ui/hud'
 import { registerPanelScheme } from './plugins/ui/panels'
+import { LLAMARUN_AUMID, pluginActionArg, pluginAppArg, profileArg, removeAllAppShortcuts, UNINSTALL_SHORTCUTS_ARG } from './plugins/apps'
 import { settings } from './settings'
 import { createTray } from './tray'
 import { openOnboarding } from './windows/onboarding'
@@ -25,6 +29,7 @@ import { attachContextMenu } from './windows/contextMenu'
 import { createOverlay, markQuitting, showOverlay } from './windows/overlay'
 import { stopAll as stopProcesses } from './assistant/processes'
 import { describeDays, describeUsage, usageStore } from './usage'
+import { flushReach } from './plugins/reach'
 import { modelCatalog } from './llm'
 import { openSettings } from './windows/settings'
 import { startApprovalNotices } from './notify'
@@ -48,8 +53,19 @@ function logCrash(kind: string, err: unknown): void {
 process.on('uncaughtException', (err) => logCrash('uncaughtException', err))
 process.on('unhandledRejection', (err) => logCrash('unhandledRejection', err))
 
-// Separate profile for development/testing, e.g. LLAMARUN_USER_DATA=./.devdata
-if (process.env.LLAMARUN_USER_DATA) app.setPath('userData', resolve(process.env.LLAMARUN_USER_DATA))
+// Separate profile for development/testing, e.g. LLAMARUN_USER_DATA=./.devdata. App shortcuts made from
+// such a profile carry it as --llamarun-user-data, so they open that profile and not the user's own.
+const profile = process.env.LLAMARUN_USER_DATA || profileArg(process.argv)
+if (profile) {
+  process.env.LLAMARUN_USER_DATA = resolve(profile)
+  app.setPath('userData', resolve(profile))
+}
+
+/** `--plugin-app=<id>`: started from a plugin app's shortcut, to open just that app's window. */
+const launchApp = pluginAppArg(process.argv)
+/** With it, `--plugin-action=<action>`: a task from the app's jump list, run instead of opening its window. */
+const launchAction = launchApp ? pluginActionArg(process.argv) : null
+const appOptions = (action: string | null): { action?: string } => (action === null ? {} : { action })
 
 // Plugin panels load from their own scheme; it must be registered before 'ready'.
 registerPanelScheme()
@@ -103,7 +119,20 @@ function handleProtocolUrl(rawUrl: string): void {
 
 // ---------------------------------------------------------- single instance
 
-if (!app.requestSingleInstanceLock()) {
+if (process.argv.includes(UNINSTALL_SHORTCUTS_ARG)) {
+  // Run by the uninstaller (resources/installer.nsh) before it deletes this folder: remove the plugin app
+  // shortcuts, then quit. Nothing else starts, and the exit code says whether it worked.
+  void app
+    .whenReady()
+    .then(() => {
+      removeAllAppShortcuts()
+      app.exit(0)
+    })
+    .catch((err) => {
+      logCrash('uninstall shortcuts', err)
+      app.exit(1)
+    })
+} else if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   if (process.defaultApp && process.argv.length >= 2) {
@@ -117,7 +146,9 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('second-instance', (_e, argv) => {
     const url = protocolUrlIn(argv)
-    if (url) handleProtocolUrl(url)
+    const pluginApp = pluginAppArg(argv)
+    if (pluginApp) void pluginHost.openApp(pluginApp, appOptions(pluginActionArg(argv))).catch((err) => logCrash('plugin app', err))
+    else if (url) handleProtocolUrl(url)
     else if (settings.get('isFirstRun')) openOnboarding()
     else showOverlay('second-instance')
   })
@@ -139,24 +170,76 @@ if (!app.requestSingleInstanceLock()) {
     stopProcesses()
     channelHub.stop()
     usageStore.flush()
+    flushReach()
     // Give plugins their on_unload, close MCP servers, stop the computer-use driver and flush analytics before exiting.
     void Promise.allSettled([pluginHost.stop(), mcp.stop(), closeDriver(), analytics.shutdown()]).finally(() => app.quit())
   })
 
   app.whenReady().then(async () => {
-    if (process.platform === 'win32') app.setAppUserModelId('com.krishbaidya.llamarun')
+    if (process.platform === 'win32') app.setAppUserModelId(LLAMARUN_AUMID)
     analytics.start(settings.get('isFirstRun'))
     registerIpc()
     createTray()
-    createOverlay()
     registerHotkey()
     applyStartup(settings.get('startupEnabled'))
-
-    void mcp.start()
-    void pluginHost.start()
-    void installBundledPlugins()
-    startRoutines()
     startApprovalNotices((id) => chatService.get(id)?.title ?? '')
+
+    // Everything below can wait until the first window is up. A chat that needs MCP tools sooner
+    // starts the servers itself (mcp.ensureStarted), and the hotkey creates the overlay if needed.
+    const later = (ms: number, task: () => unknown): void => {
+      setTimeout(() => {
+        try {
+          const result = task()
+          if (result instanceof Promise) result.catch((err) => logCrash('deferred startup', err))
+        } catch (err) {
+          logCrash('deferred startup', err)
+        }
+      }, ms)
+    }
+    later(1500, createOverlay)
+    later(2500, () => mcp.ensureStarted())
+    // A plugin app's shortcut: its plugin starts right away and opens its window; nothing else is shown.
+    later(launchApp ? 0 : 3000, async () => {
+      // Its first window, even one opened while its plugin installs or loads, is the app's.
+      if (launchApp && !launchAction) pluginHost.expectApp(launchApp)
+      await installBundledPlugins()
+      await pluginHost.start()
+      // Installed apps' keyboard shortcuts and tray icons (the ones the user allowed).
+      pluginHost.startApps()
+      if (launchApp) void pluginHost.openApp(launchApp, appOptions(launchAction))
+      // Then keep them up to date with the marketplace.
+      startPluginUpdates()
+      // And repair the AI-built ones when they fail (and what failed before this version of Llama Run).
+      ;(await import('./plugins/selfRepair')).startSelfRepair()
+    })
+    later(4000, startRoutines)
+    later(4500, startChannels)
+    // Looks for a new version in the background (packaged builds only).
+    later(10_000, () => updates.start())
+    // Opt-in sync with the account's other devices (does nothing until it's turned on).
+    later(5000, startSync)
+    if (settings.get('computerUse')) later(6000, warmDriver)
+    settings.on('changed', (_all, patch) => {
+      if (patch.computerUse) warmDriver()
+    })
+    // Re-read plan usage shortly after cloud replies (and plan/quota refusals).
+    cloudUsage.on('changed', () => auth.scheduleRefresh())
+    void auth.refreshProfile({ maxAgeMs: PROFILE_FRESH_MS })
+    if (pendingUrl) handleProtocolUrl(pendingUrl)
+
+    const hidden = process.argv.includes('--hidden')
+    if (launchApp) {
+      // Only the app's window; Llama Run stays in the tray.
+    } else if (settings.get('isFirstRun')) openOnboarding()
+    else if (!hidden && !app.isPackaged) showOverlay('launch')
+  }).catch((err) => {
+    logCrash('startup', err)
+    dialog.showErrorBox('Llama Run failed to start', String(err))
+    app.exit(1)
+  })
+
+  /** Telegram and Discord bots the user connected. */
+  function startChannels(): void {
     channelHub.start({
       ask: async (chatId, text, via, options) => {
         const skill = await chatService.slashSkill(text)
@@ -208,23 +291,7 @@ if (!app.requestSingleInstanceLock()) {
         notice.show()
       }
     })
-    if (settings.get('computerUse')) warmDriver()
-    settings.on('changed', (_all, patch) => {
-      if (patch.computerUse) warmDriver()
-    })
-    // Re-read plan usage shortly after cloud replies (and plan/quota refusals).
-    cloudUsage.on('changed', () => auth.scheduleRefresh())
-    void auth.refreshProfile({ maxAgeMs: PROFILE_FRESH_MS })
-    if (pendingUrl) handleProtocolUrl(pendingUrl)
-
-    const hidden = process.argv.includes('--hidden')
-    if (settings.get('isFirstRun')) openOnboarding()
-    else if (!hidden && !app.isPackaged) showOverlay('launch')
-  }).catch((err) => {
-    logCrash('startup', err)
-    dialog.showErrorBox('Llama Run failed to start', String(err))
-    app.exit(1)
-  })
+  }
 
   app.on('web-contents-created', (_e, contents) => {
     contents.on('render-process-gone', (_ev, details) => logCrash('render-process-gone', details.reason))

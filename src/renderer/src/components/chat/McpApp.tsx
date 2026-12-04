@@ -2,7 +2,6 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { AlertCircle, AppWindow, Loader2, Maximize2, Minimize2, PanelRightOpen, ShieldQuestion, X } from 'lucide-react'
 import type { McpAppRef, McpAppResource } from '@shared/types'
 import { appCsp } from '@shared/mcpApps'
-import { TitleBar } from '@/components/TitleBar'
 import { Button } from '@/components/ui/button'
 import { api, useSettings } from '@/hooks/use-llamarun'
 import { McpAppBridge, type DisplayMode, type HostContext } from '@shared/mcpAppBridge'
@@ -25,7 +24,7 @@ interface PanelState {
   show(open: { id: string; app: McpAppRef; full: boolean } | null): void
 }
 const PanelContext = createContext<PanelState>({ chatId: null, open: null, show: () => undefined })
-export const useAppPanel = (): PanelState => useContext(PanelContext)
+const useAppPanel = (): PanelState => useContext(PanelContext)
 
 export function McpAppPanelProvider({ chatId, children }: { chatId: string | null; children: ReactNode }) {
   const [open, setOpen] = useState<PanelState['open']>(null)
@@ -306,9 +305,8 @@ export function McpAppSidePanel() {
   if (!panel.open || panel.open.full) return null
   const { id, app } = panel.open
   return (
-    <aside className="flex w-[min(48vw,720px)] min-w-80 shrink-0 flex-col border-s border-border bg-background">
-      {/* A title bar like the chat's, so the window's own buttons don't cover these. */}
-      <TitleBar className="border-b border-border text-xs">
+    <aside className="glass-side flex w-[min(48vw,720px)] min-w-80 shrink-0 flex-col overflow-hidden">
+      <div className="flex h-11 shrink-0 items-center gap-1.5 border-b border-border px-3 text-xs">
         <AppHeader app={app}>
           <Button variant="ghost" size="icon-sm" className="no-drag" title="Full screen" aria-label="Full screen" onClick={() => panel.show({ id, app, full: true })}>
             <Maximize2 className="size-3.5" />
@@ -317,7 +315,7 @@ export function McpAppSidePanel() {
             <X className="size-3.5" />
           </Button>
         </AppHeader>
-      </TitleBar>
+      </div>
       <AppFrame app={app} mode="fullscreen" onMode={(m) => m === 'inline' && panel.show(null)} onClose={() => panel.show(null)} className="min-h-0 flex-1" />
     </aside>
   )
@@ -332,8 +330,8 @@ export function McpAppFullScreen({ children }: { children: ReactNode }) {
   if (!panel.open?.full) return <>{children}</>
   const { id, app } = panel.open
   return (
-    <div className="flex min-h-0 flex-1 flex-col px-5 pt-2 pb-3">
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-background">
+    <div className="flex min-h-0 flex-1 flex-col px-4 pt-4 pb-3">
+      <div className="glass-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-[12px]">
         <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-border px-3 text-xs">
           <AppHeader app={app}>
             <Button variant="ghost" size="icon-sm" title="Back beside the chat" aria-label="Back beside the chat" onClick={() => panel.show({ id, app, full: false })}>

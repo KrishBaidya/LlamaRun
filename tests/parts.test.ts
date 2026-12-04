@@ -1,18 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatEvent, ChatMessage, MessagePart, ToolPart } from '../src/shared/types'
 
-vi.mock('electron', () => ({
-  app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.', getVersion: () => '0' },
-  globalShortcut: { register: () => true, unregister: () => {} },
-  BrowserWindow: class {},
-  dialog: {},
-  Notification: class {},
-  safeStorage: {},
-  screen: {},
-  shell: {},
-  utilityProcess: {}
-}))
-
 // A model that says something, calls a tool, then answers: the shape of a real tool-using reply.
 const model = vi.hoisted(() => ({
   script: null as null | ((opts: Record<string, unknown>) => Promise<string>),
@@ -88,7 +76,8 @@ describe('what later turns see of earlier tool calls', () => {
     expect([...limits.keys()]).toEqual(['a', 'b', 'c'])
     expect(limits.get('a')).toBeLessThan(limits.get('b')!)
     expect(replyForModel(recent1, limits.get('b')!)).toBe('Typing.\n[earlier tool call computer_type {"app":"Notepad"}: Typed]')
-    expect(replyForModel(older, limits.get('a')!)).toContain('x'.repeat(1000))
+    expect(replyForModel(older, limits.get('a')!)).toContain('x'.repeat(200))
+    expect(replyForModel(older, limits.get('a')!)).not.toContain('x'.repeat(201))
     expect(replyForModel(older, false)).toBe('Here is your portfolio.')
   })
 
@@ -150,7 +139,8 @@ describe('a chat reply with tools', () => {
     await chatService.ask(null, 'hi', { model: 'flash', ephemeral: true }).done
     model.groups = []
     expect(seen).toEqual(['high', 'low', undefined])
-  })
+    // The file's first replies load the chat service's modules: slow when every test file runs at once.
+  }, 20_000)
 
   it("shows a thinking model's thoughts between tool calls, apart from the reply, and never sends them back", async () => {
     vi.spyOn(pluginHost, 'beforeTextGeneration').mockResolvedValue({ cancel: false, input_text: 'make a pdf', model: '' } as never)

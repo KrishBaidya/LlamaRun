@@ -1,21 +1,13 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { existsSync, rmSync } from 'node:fs'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import type { ApprovalAnswer, ApprovalRequest } from '../src/shared/types'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-code-'))
-
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => process.cwd(), getVersion: () => '0' },
-  BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
-  dialog: {}
-}))
 
 const { runCode, toolsModule, pythonName, clip, MAX_TOOL_CALLS } = await import('../src/main/assistant/codeMode')
 const { approvals } = await import('../src/main/assistant/approval')
 const { pythonExecutable } = await import('../src/main/paths')
 import type { ToolBridge } from '../src/main/llm/types'
+import { userData } from './helpers'
 
 const { toolResultToText } = await import('../src/main/llm/toolPayload')
 const text = (r: Parameters<typeof toolResultToText>[0]): string => toolResultToText(r)

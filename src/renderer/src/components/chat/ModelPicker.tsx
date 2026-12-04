@@ -57,8 +57,8 @@ function matches(model: ModelInfo, query: string): boolean {
 }
 
 /** The button that shows the current model; opens the picker. */
-export const ModelButton = forwardRef<HTMLButtonElement, ComponentProps<typeof Button> & { value: string }>(function ModelButton(
-  { value, className, ...props },
+export const ModelButton = forwardRef<HTMLButtonElement, ComponentProps<typeof Button> & { value: string; chevron?: boolean }>(function ModelButton(
+  { value, className, chevron = true, ...props },
   ref
 ) {
   const catalog = useModelCatalog()
@@ -73,7 +73,7 @@ export const ModelButton = forwardRef<HTMLButtonElement, ComponentProps<typeof B
     >
       {current && <ProviderIcon provider={current.provider} className="size-4 rounded-sm bg-transparent [&>svg]:size-3.5" />}
       <span className="truncate">{value ? (current?.name ?? value) : 'Choose model'}</span>
-      <ChevronDown className="size-3.5 opacity-60" />
+      {chevron && <ChevronDown className="size-3.5 opacity-60" />}
     </Button>
   )
 })
@@ -220,18 +220,20 @@ export function ModelPicker({
   value,
   onChange,
   disabled,
-  className
+  className,
+  chevron
 }: {
   value: string
   onChange: (model: string) => void
   disabled?: boolean
   className?: string
+  chevron?: boolean
 }) {
   const [open, setOpen] = useState(false)
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild disabled={disabled}>
-        <ModelButton value={value} className={className} />
+        <ModelButton value={value} className={className} chevron={chevron} />
       </PopoverTrigger>
       <PopoverContent align="start" className="w-[22rem] p-0">
         <ModelMenu

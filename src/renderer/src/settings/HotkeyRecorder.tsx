@@ -34,7 +34,7 @@ const KEY_NAMES: Record<string, string> = {
 }
 
 /** Converts a keyboard event into an Electron accelerator, or null if incomplete. */
-export function acceleratorFromEvent(e: KeyboardEvent | React.KeyboardEvent): string | null {
+function acceleratorFromEvent(e: KeyboardEvent | React.KeyboardEvent): string | null {
   if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return null
   let key: string | undefined
   if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3)

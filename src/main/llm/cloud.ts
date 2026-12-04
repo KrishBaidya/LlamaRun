@@ -1,14 +1,13 @@
 import { EventEmitter } from 'node:events'
-import { BASE_SERVER_URL } from '@shared/constants'
-import { keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
+import { request, serverUrl, SessionChangedError } from '../server/client'
+import { clearOldResults, fitRequestImages, keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
 import { JsonObjectStreamParser } from './streamParser'
 import { SupersededResults, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
 import { GenerationError, MAX_TOOL_ROUNDS, toHistory, type GenerateInput, type GenerateOptions, type ToolPause } from './types'
 
-export const GENERATE_URL = `${BASE_SERVER_URL}/api/v1/llm/generate`
-/** Servers from before /api/v1. */
-export const LEGACY_GENERATE_URL = `${BASE_SERVER_URL}/api/llm/generate`
+const GENERATE_PATH = '/api/v1/llm/generate'
+export const GENERATE_URL = serverUrl(GENERATE_PATH)
 
 /**
  * Fires when the server has counted a request against the account's usage
@@ -16,19 +15,8 @@ export const LEGACY_GENERATE_URL = `${BASE_SERVER_URL}/api/llm/generate`
  */
 export const cloudUsage = new EventEmitter<{ changed: [] }>()
 
-/** A 404 for the route itself (an older server), not a JSON error the new route chose to send. */
-async function isMissingRoute(res: Response): Promise<boolean> {
-  if (res.status !== 404) return false
-  try {
-    const body = (await res.clone().json()) as { error?: unknown; code?: unknown } | null
-    return !body || (body.error === undefined && body.code === undefined)
-  } catch {
-    return true
-  }
-}
-
 /** Turns a non-OK generate response into the error the chat shows. */
-export async function responseError(res: Response): Promise<GenerationError> {
+async function responseError(res: Response): Promise<GenerationError> {
   if (res.status === 401 || res.status === 403) {
     return new GenerationError('Not Authenticated. Try Signing In Again!!', 'NOT_AUTHENTICATED')
   }
@@ -46,7 +34,7 @@ export async function responseError(res: Response): Promise<GenerationError> {
     return new GenerationError(detail || 'This model needs LlamaRun Pro.', 'PLAN_REQUIRED')
   }
   if (res.status === 429 || code === 'QUOTA_EXCEEDED') {
-    return new GenerationError(detail || 'You have used all of this month’s cloud messages.', 'QUOTA_EXCEEDED')
+    return new GenerationError(detail || 'You have used all of this month’s cloud model requests.', 'QUOTA_EXCEEDED')
   }
   return new GenerationError(`LlamaRun server returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`)
 }
@@ -161,7 +149,11 @@ export function toolCallOf(part: CloudStreamPart): CloudToolCall | null {
 
 /** The request body for one round: structured turns for current servers, the JSON-encoded pairs in `prompt` for older ones. */
 export function cloudBody(turns: Turn[], system: string | undefined, structured: boolean): Record<string, unknown> {
-  if (structured) return { messages: turns, ...(system ? { system } : {}) }
+  if (structured) {
+    // `cleared` is ours (see clearOldResults), not part of the wire format.
+    const messages = turns.map((t) => (t.role === 'tool' && t.cleared ? (({ cleared: _, ...rest }) => rest)(t) : t))
+    return { messages, ...(system ? { system } : {}) }
+  }
   const pairs = legacyPairs(turns, system)
   const body: Record<string, unknown> = { prompt: pairs.length === 1 ? String(pairs[0].Value) : JSON.stringify(pairs) }
   // Older servers read images for the newest message only.
@@ -179,13 +171,11 @@ export function cloudBody(turns: Turn[], system: string | undefined, structured:
  */
 export async function generateCloud(
   input: GenerateInput,
-  opts: GenerateOptions & { token: string }
+  opts: GenerateOptions & { token: string; session?: number }
 ): Promise<string> {
   if (!opts.token) {
     throw new GenerationError('Not Authenticated. Try Signing In Again!!', 'NOT_AUTHENTICATED')
   }
-
-  const tools = opts.tools ? toolSpecs(opts.tools.tools) : undefined
 
   const resumed = opts.resume?.backend === 'cloud' ? (opts.resume.state as CloudPauseState) : undefined
   const turns: Turn[] = resumed ? [...resumed.turns] : toHistory(input, opts.historyChars).map((m) => ({ ...m }))
@@ -207,54 +197,52 @@ export async function generateCloud(
       turns.push(turn)
     })
     keepNewestImages(turns)
+    clearOldResults(turns, undefined, undefined, (name) => bridge?.tools.some((t) => t.name === name && (t.readOnly === true || t.readOnlyHint === true)) === true)
   }
 
   let output = ''
-  let url = GENERATE_URL
   if (resumed) await runTools(resumed.pending)
   if (opts.signal?.aborted) return output
 
   for (let round = 0; ; round++) {
     let structured = structuredSupported
     const bodyFor = (): Record<string, unknown> => {
-      const body: Record<string, unknown> = { ...cloudBody(turns, system, structured), model: opts.model }
+      const body: Record<string, unknown> = { ...cloudBody(fitRequestImages(turns), system, structured), model: opts.model }
       // A level only: off/on are Ollama's, and the server takes levels.
       if (opts.thinking && opts.thinking !== 'off' && opts.thinking !== 'on') body.thinking = opts.thinking
-      // Without a way to pause, the last round goes without tools so the model has to answer.
+      if (opts.source) body.source = opts.source
+      if (opts.cacheKey) body.cacheKey = opts.cacheKey
+      // Read each round: the tools can change mid-reply (leaving plan mode). Without a way to pause,
+      // the last round goes without tools so the model has to answer.
+      const tools = bridge ? toolSpecs(bridge.tools) : undefined
       if (tools?.length && (opts.onPause || round < maxRounds)) body.Tools = tools
       return body
     }
 
     let res: Response
     try {
-      const request = (target: string): Promise<Response> =>
-        fetch(target, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opts.token}` },
-          body: JSON.stringify(bodyFor()),
-          signal: opts.signal
-        })
-      res = await request(url)
-      if (url === GENERATE_URL && (await isMissingRoute(res))) {
-        // An older server without /api/v1: use the legacy route for the rest of this reply.
-        url = LEGACY_GENERATE_URL
-        structured = structuredSupported = false
-        res = await request(url)
-      }
+      // Through the server client: a 401 refreshes the access token once and retries.
+      // The first round sends the token the reply started with; later rounds read the current one (a
+      // refreshed token, not the rejected one again). Every send checks the sign-in is still the same.
+      const send = (): Promise<Response> =>
+        request(GENERATE_PATH, { body: bodyFor(), auth: 'optional', token: round === 0 ? opts.token : undefined, session: opts.session, signal: opts.signal })
+      res = await send()
       if (structured && (await wantsPrompt(res))) {
         // A server from before structured messages: send prompts from now on.
         structured = structuredSupported = false
-        res = await request(url)
+        res = await send()
       }
     } catch (err) {
       if (opts.signal?.aborted) return output
-      throw new GenerationError(`Could not reach LlamaRun server: ${(err as Error).message}`)
+      if (err instanceof SessionChangedError) throw new GenerationError(err.message, 'NOT_AUTHENTICATED')
+      throw new GenerationError((err as Error).message.startsWith('Could not reach') ? (err as Error).message : `Could not reach LlamaRun server: ${(err as Error).message}`)
     }
     if (!res.ok || !res.body) {
       const error = await responseError(res)
       if (error.code === 'PLAN_REQUIRED' || error.code === 'QUOTA_EXCEEDED') cloudUsage.emit('changed')
       throw error
     }
+    opts.onAccepted?.()
     cloudUsage.emit('changed')
 
     // A model can ask for several tools in one step; run them all.

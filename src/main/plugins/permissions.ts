@@ -173,7 +173,6 @@ export const PERMISSIONS: Record<PluginPermission, PermissionInfo> = {
   }
 }
 
-export const PERMISSION_IDS = Object.keys(PERMISSIONS) as PluginPermission[]
 
 export function isPermission(value: unknown): value is PluginPermission {
   return typeof value === 'string' && value in PERMISSIONS

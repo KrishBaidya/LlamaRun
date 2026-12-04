@@ -25,7 +25,6 @@ export const ANALYTICS_DEBUG = env.LLAMARUN_ANALYTICS_DEBUG === '1'
 export const ANALYTICS_ENABLED_BUILD = isProductionBuild
 
 export const PROTOCOL = 'llama-run'
-export const SDK_VERSION = '1.0'
 
 export const DEFAULT_HOTKEY = 'CommandOrControl+Shift+A'
 export const FALLBACK_HOTKEY = 'CommandOrControl+Shift+S'

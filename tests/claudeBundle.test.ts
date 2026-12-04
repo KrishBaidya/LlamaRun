@@ -1,18 +1,17 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { McpServerConfig } from '../src/shared/types'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-bundle-data-'))
 const home = mkdtempSync(join(tmpdir(), 'llamarun-bundle-home-'))
 process.env.USERPROFILE = home
 process.env.HOME = home
-vi.mock('electron', () => ({ app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '0' } }))
-
-const { inspectBundle, installBundle, listBundles, removeBundle } = await import('../src/main/plugins/claudeBundle')
+const { inspectBundle, installBundle, listBundles, removeBundle, setBundleEnabled } = await import('../src/main/plugins/claudeBundle')
 const { loadHooks } = await import('../src/main/assistant/hooks')
 const { skillStore, skillsDir } = await import('../src/main/skills/store')
+const { settings } = await import('../src/main/settings')
 
 /** A plugin folder with one of everything. */
 const plugin = mkdtempSync(join(tmpdir(), 'llamarun-plugin-'))
@@ -59,7 +58,65 @@ describe('Claude Code plugin bundles', () => {
     expect(existsSync(join(skillsDir(), 'code-kit-agent-reviewer'))).toBe(false)
     expect(existsSync(join(skillsDir(), 'code-kit-cmd-lint'))).toBe(false)
     expect(listBundles()).toEqual([])
-  })
+    // Copies a whole plugin folder twice: slow on a busy disk when every test file runs at once.
+  }, 20_000)
+
+  it('turns off with its skills, hooks and MCP servers, and back on', async () => {
+    const { token } = await inspectBundle(plugin)
+    const toggled: [string, boolean][] = []
+    const deps = { addMcpServer: async () => {}, removeMcpServer: async () => {}, setMcpServerEnabled: async (n: string, on: boolean) => void toggled.push([n, on]) }
+    const info = await installBundle(token, deps)
+    const skillOn = (name: string): boolean | undefined => (skillStore.changed(), skillStore.list().find((s) => s.name === name)?.enabled)
+
+    await setBundleEnabled('Code Kit', false, deps)
+    expect(listBundles()[0].enabled).toBe(false)
+    expect([skillOn('review-pr'), skillOn('lint'), skillOn('reviewer')]).toEqual([false, false, false])
+    expect(loadHooks().PostToolUse).toBeUndefined()
+    expect(toggled).toEqual([[info.mcpServers[0], false]])
+
+    await setBundleEnabled('Code Kit', true, deps)
+    expect(listBundles()[0].enabled).toBe(true)
+    expect([skillOn('review-pr'), skillOn('lint'), skillOn('reviewer')]).toEqual([true, true, true])
+    expect(loadHooks().PostToolUse).toHaveLength(1)
+    expect(toggled.at(-1)).toEqual([info.mcpServers[0], true])
+    await removeBundle('Code Kit', deps)
+  }, 20_000)
+
+  // A hook that runs a program on PATH doesn't name the plugin's folder: it stayed on when the plugin was turned off, and doubled when turned back on.
+  it('turns off every hook it added, those that don’t name its folder too, without doubling them', async () => {
+    const original = readFileSync(join(plugin, 'hooks', 'hooks.json'), 'utf8')
+    put('hooks/hooks.json', JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'prettier --check .' }] }] } }))
+    try {
+      const { token } = await inspectBundle(plugin)
+      const deps = { addMcpServer: async () => {}, removeMcpServer: async () => {}, setMcpServerEnabled: async () => {} }
+      await installBundle(token, deps)
+      expect(loadHooks().PreToolUse).toHaveLength(1)
+      await setBundleEnabled('Code Kit', false, deps)
+      expect(loadHooks().PreToolUse).toBeUndefined()
+      await setBundleEnabled('Code Kit', true, deps)
+      await setBundleEnabled('Code Kit', true, deps)
+      expect(loadHooks().PreToolUse).toHaveLength(1)
+      await removeBundle('Code Kit', deps)
+      expect(loadHooks().PreToolUse).toBeUndefined()
+    } finally {
+      put('hooks/hooks.json', original)
+    }
+  }, 20_000)
+
+  // Turning a plugin back on turned on every skill of it, ones the user had turned off themselves too.
+  it('leaves what the user had turned off on its own off when the plugin comes back on', async () => {
+    const { token } = await inspectBundle(plugin)
+    const deps = { addMcpServer: async () => {}, removeMcpServer: async () => {}, setMcpServerEnabled: async () => {} }
+    const info = await installBundle(token, deps)
+    const lintId = info.skills.find((id) => id.includes('lint'))!
+    settings.set({ skillsDisabled: { ...settings.get('skillsDisabled'), [lintId]: true } })
+    await setBundleEnabled('Code Kit', false, deps)
+    await setBundleEnabled('Code Kit', true, deps)
+    expect(settings.get('skillsDisabled')[lintId]).toBe(true)
+    expect(info.skills.filter((id) => id !== lintId).every((id) => !settings.get('skillsDisabled')[id])).toBe(true)
+    expect(listBundles()[0].offBefore).toBeUndefined()
+    await removeBundle('Code Kit', deps)
+  }, 20_000)
 
   it('refuses a folder that is not a plugin', async () => {
     await expect(inspectBundle(mkdtempSync(join(tmpdir(), 'llamarun-empty-')))).rejects.toThrow("isn't a Claude Code plugin")

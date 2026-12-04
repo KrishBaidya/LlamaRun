@@ -50,7 +50,7 @@ export type GenerateInput = string | HistoryMessage[]
  * model's context window and compact before it fills (see chats/compact.ts),
  * so for them this cut is only a last safety net.
  */
-export const MAX_HISTORY_CHARS = 60_000
+const MAX_HISTORY_CHARS = 60_000
 
 export function toHistory(input: GenerateInput, budget = MAX_HISTORY_CHARS): HistoryMessage[] {
   if (typeof input === 'string') return [{ role: 'user', content: input }]
@@ -70,8 +70,12 @@ export function toHistory(input: GenerateInput, budget = MAX_HISTORY_CHARS): His
 
 export interface GenerateOptions {
   model: string
+  /** Cloud models: what asked, for the account's usage by source ("plugin:<id>"; typed chats are "chat"). */
+  source?: string
   signal?: AbortSignal
   onToken?: (text: string) => void
+  /** Cloud models: the server took the request (answered it with a reply stream), so the conversation left this computer. */
+  onAccepted?: () => void
   /** A thinking model's summary of its reasoning, as it streams (shown to the user, not part of the reply). */
   onThinking?: (text: string) => void
   /** A tool call is about to run. */
@@ -92,6 +96,11 @@ export interface GenerateOptions {
   system?: string
   /** Carries on from a pause: runs the tool calls it was holding, then continues. `input` is ignored. */
   resume?: ToolPause
+  /**
+   * Cloud models: the same for every request of one chat (its id), so the
+   * provider can route them to the same prompt cache. Not sent when absent.
+   */
+  cacheKey?: string
   /** Most characters of history to send (defaults to MAX_HISTORY_CHARS). */
   historyChars?: number
   /** Ollama: context window for this request (`num_ctx`), from the model's own size or the user's override. */

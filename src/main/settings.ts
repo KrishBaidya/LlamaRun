@@ -4,7 +4,7 @@ import { DEFAULT_HOTKEY } from '@shared/constants'
 import { readJson, writeJson } from './jsonFile'
 import { userDataPath } from './paths'
 
-export const DEFAULT_SETTINGS: Settings = {
+const DEFAULT_SETTINGS: Settings = {
   isFirstRun: true,
   selectedModel: '',
   appOpacity: 15,
@@ -35,7 +35,9 @@ export const DEFAULT_SETTINGS: Settings = {
   computerMaxSteps: 50,
   computerAllowedApps: [],
   computerBlockedApps: [],
-  telemetryEnabled: true
+  telemetryEnabled: true,
+  tintedGlass: false,
+  pluginAutoUpdate: true
 }
 
 class SettingsStore extends EventEmitter<{ changed: [Settings, Partial<Settings>] }> {

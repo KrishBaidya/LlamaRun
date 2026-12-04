@@ -30,7 +30,15 @@ SERVERS: Dict[str, Tuple[str, List[List[str]]]] = {
     ".go": ("go", [["gopls"]]),
 }
 ROOT_MARKERS = ("package.json", "tsconfig.json", "pyproject.toml", "setup.py", "Cargo.toml", "go.mod", ".git")
+#: The default of the ``wait_seconds`` setting (plugin.json, SDK 1.8).
 WAIT_SECONDS = 8
+
+
+def wait_seconds() -> float:
+    try:
+        return max(2.0, min(30.0, float(llamarun.settings.get("wait_seconds", WAIT_SECONDS))))
+    except (TypeError, ValueError):
+        return float(WAIT_SECONDS)
 MAX_REPORTED = 20
 
 
@@ -74,6 +82,8 @@ class Server:
         self.lock = threading.Lock()
         self.diagnostics: Dict[str, List[dict]] = {}
         self.updated: Dict[str, float] = {}
+        self.empty: Dict[str, bool] = {}
+        self.last = "ok"
         self.versions: Dict[str, int] = {}
         self.pending: Dict[int, threading.Event] = {}
         threading.Thread(target=self._read, daemon=True).start()
@@ -114,13 +124,18 @@ class Server:
                 self.pending.pop(msg["id"]).set()
             elif msg.get("method") == "textDocument/publishDiagnostics":
                 params = msg.get("params", {})
-                self.diagnostics[params.get("uri", "")] = params.get("diagnostics", [])
-                self.updated[params.get("uri", "")] = time.time()
+                uri = params.get("uri", "")
+                # A publish without a "diagnostics" list is an empty result, not "no errors".
+                self.empty[uri] = not isinstance(params.get("diagnostics"), list)
+                self.diagnostics[uri] = params.get("diagnostics") or []
+                self.updated[uri] = time.time()
             elif "id" in msg and "method" in msg:
                 # Requests from the server (workspace/configuration and the like): answer with nothing.
                 self._send({"jsonrpc": "2.0", "id": msg["id"], "result": None})
 
-    def check(self, path: Path, language: str) -> List[dict]:
+    def check(self, path: Path, language: str, wait: Optional[float] = None) -> List[dict]:
+        """Diagnostics for the file after this edit. ``self.last`` says how it went: "ok", "timeout"
+        (nothing came back in time) or "empty" (the server answered without a list)."""
         uri = path.as_uri()
         text = path.read_text(encoding="utf-8", errors="replace")
         version = self.versions.get(uri, 0) + 1
@@ -130,13 +145,19 @@ class Server:
             self.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": language, "version": version, "text": text}})
         else:
             self.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]})
-        deadline = asked + WAIT_SECONDS
+        deadline = asked + (wait if wait is not None else wait_seconds())
+        self.last = "timeout"
         while time.time() < deadline:
             if self.updated.get(uri, 0) >= asked:
                 # Servers often send twice (syntax, then types); give the second a moment.
                 time.sleep(0.6)
+                self.last = "empty" if self.empty.get(uri) else "ok"
                 break
             time.sleep(0.1)
+        # Nothing came back for this edit: what the server said about the previous one may already be
+        # fixed, and reporting it would send the model after errors that are gone.
+        if self.last == "timeout":
+            return []
         return self.diagnostics.get(uri, [])
 
     def close(self) -> None:
@@ -180,7 +201,13 @@ class LspDiagnostics(llamarun.Plugin):
             if server is None or server.proc.poll() is not None:
                 server = Server(cmd, root)
                 self.servers[key] = server
-            return format_diagnostics(str(path), server.check(path, SERVERS[ext][0])) or None
+            items = server.check(path, SERVERS[ext][0])
+            # Late or empty answers count as failures, so Llama Run can give the server longer (wait_seconds).
+            if server.last == "timeout":
+                llamarun.app.report_failure("LspTimeout", f"{cmd[0]} sent nothing within {wait_seconds():g} s")
+            elif server.last == "empty":
+                llamarun.app.report_failure("LspEmptyResult", f"{cmd[0]} answered without diagnostics")
+            return format_diagnostics(str(path), items) or None
         except Exception as exc:  # noqa: BLE001 - a broken server must not break the chat
             llamarun.app.log("warning", f"{cmd[0]}: {exc}")
             return None

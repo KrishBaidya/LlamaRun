@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { readJson, writeJson } from '../jsonFile'
-import { userDataPath } from '../paths'
+import { isInside as inside, userDataPath } from '../paths'
 import { skillWorkspace } from '../skills/store'
 
 /**
@@ -22,11 +22,6 @@ interface Change {
 const folderFor = (chatId: string, messageId: string): string => userDataPath('Backups', chatId, messageId)
 const manifestFor = (chatId: string, messageId: string): string => join(folderFor(chatId, messageId), 'changes.json')
 const same = (a: string, b: string): boolean => (process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b))
-const inside = (path: string, folder: string): boolean => {
-  const rel = relative(folder, path)
-  return !rel.startsWith('..') && !isAbsolute(rel)
-}
-
 /** Call right before writing `path` for a reply: keeps the original the first time the reply touches it. */
 export function recordChange(chatId: string | undefined, messageId: string | undefined, path: string): void {
   if (!chatId || !messageId || inside(path, skillWorkspace())) return

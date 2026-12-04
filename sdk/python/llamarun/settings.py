@@ -29,6 +29,8 @@ from . import _rpc
 
 _lock = threading.RLock()
 _defaults: Dict[str, Any] = {}
+#: Declared settings from plugin.json "tunables" (SDK 1.8): always known, even before ui.settings().
+_declared: Dict[str, Any] = {}
 _values: Dict[str, Any] = {}
 _listeners: List[Callable[[Dict[str, Any]], Any]] = []
 
@@ -38,13 +40,16 @@ def get(key: str, default: Any = None) -> Any:
     with _lock:
         if key in _values:
             return _values[key]
-        return _defaults.get(key, default)
+        if key in _defaults:
+            return _defaults[key]
+        return _declared.get(key, default)
 
 
 def all() -> Dict[str, Any]:  # noqa: A001 - mirrors the documented API
     """Every declared setting with its current value."""
     with _lock:
-        return {**_defaults, **{k: v for k, v in _values.items() if k in _defaults or not _defaults}}
+        known = {**_declared, **_defaults}
+        return {**known, **{k: v for k, v in _values.items() if k in known or not known}}
 
 
 def set(key: str, value: Any) -> None:  # noqa: A001
@@ -79,6 +84,14 @@ def _install(defaults: Dict[str, Any], values: Dict[str, Any]) -> Dict[str, Any]
     return all()
 
 
+def _install_declared(defaults: Dict[str, Any], values: Dict[str, Any]) -> None:
+    """plugin.json's tunables and their current values, set by the host when the plugin loads."""
+    with _lock:
+        _declared.clear()
+        _declared.update(defaults)
+        _values.update({k: v for k, v in values.items() if k in defaults})
+
+
 def _apply(values: Dict[str, Any]) -> Dict[str, Any]:
     """Called by the host when the user saved new values. Returns what changed."""
     with _lock:
@@ -100,5 +113,6 @@ def _apply(values: Dict[str, Any]) -> Dict[str, Any]:
 def _reset() -> None:
     with _lock:
         _defaults.clear()
+        _declared.clear()
         _values.clear()
         _listeners.clear()

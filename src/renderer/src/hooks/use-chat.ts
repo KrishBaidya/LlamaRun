@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ApprovalRequest, Chat, ChatAttachment, ChatEvent, ChatMessage, ChatSetup, ChatSummary, MessagePart, QueuedMessage, ThinkingChoice, ToolPart } from '@shared/types'
+import type { ApprovalRequest, Chat, ChatAttachment, ChatEvent, ChatSetup, ChatSummary, MessagePart, QueuedMessage, ThinkingChoice, ToolPart } from '@shared/types'
 import { api } from './use-llamarun'
 
 /** Streamed text goes onto the last text part, or starts a new one after a tool call (mirrors chats/parts.ts). */
@@ -164,8 +164,8 @@ export function useChat(chatId: string | null, onCreated?: (id: string) => void)
     async (text: string, model?: string, attachments?: ChatAttachment[], thinking?: ThinkingChoice, setup?: ChatSetup) => {
       setError(null)
       try {
-        // /compact runs before replying to anything, so there is no reply to wait for.
-        setAwaitingReply(!/^\/compact\b/i.test(text))
+        // /compact runs before replying to anything, and /plan on its own only turns plan mode on: no reply to wait for.
+        setAwaitingReply(!/^\/(compact\b|plan\s*$)/i.test(text))
         const id = await api.chats.send(idRef.current, text, model, attachments?.length ? attachments : undefined, thinking, setup)
         if (id !== idRef.current) {
           idRef.current = id
@@ -227,8 +227,4 @@ export function useChatList(): ChatSummary[] | null {
     return api.on('chats:changed', setList)
   }, [])
   return list
-}
-
-export function lastAssistant(chat: Chat | null): ChatMessage | undefined {
-  return chat ? [...chat.messages].reverse().find((m) => m.role === 'assistant') : undefined
 }

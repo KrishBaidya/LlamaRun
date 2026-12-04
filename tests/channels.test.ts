@@ -1,18 +1,15 @@
-import { mkdtempSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ApprovalRequest, SlashCommand } from '../src/shared/types'
 import type { BotCommand, ChannelEvents, Sender } from '../src/main/channels/types'
 import type { ChatEvent } from '../src/shared/types'
+import { userData } from './helpers'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-channels-'))
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.' },
-  safeStorage: { isEncryptionAvailable: () => true, encryptString: (s: string) => Buffer.from(`enc:${s}`), decryptString: (b: Buffer) => b.toString().slice(4) },
-  BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
-  dialog: {}
-}))
+vi.mock('electron', async (importOriginal) => {
+  const fake = await importOriginal<typeof import('./fakes/electron')>()
+  return { ...fake, safeStorage: fake.encryptingSafeStorage }
+})
 
 const { TelegramChannel } = await import('../src/main/channels/telegram')
 const { DiscordChannel } = await import('../src/main/channels/discord')
@@ -304,6 +301,20 @@ describe('the channel hub', () => {
     expect(port.ask).toHaveBeenLastCalledWith('chat-9', 'What do you see in this?', 'Telegram', { attachments: [expect.objectContaining({ kind: 'image' })] })
   })
 
+  it('holds a message sent during a reply, then sends it as a remote message with its files and answers it', async () => {
+    port.busy.mockReturnValue(true)
+    port.ask.mockClear()
+    const run = channelHub.onMessage('telegram', me, 'and this', { files: [{ kind: 'image', name: 'b.jpg', mimeType: 'image/jpeg', bytes: new Uint8Array([1]) }] })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(sent.at(-1)!.text).toContain('Queued')
+    expect(port.ask).not.toHaveBeenCalled()
+    expect(port.queue).not.toHaveBeenCalled()
+    port.busy.mockReturnValue(false)
+    await run
+    expect(port.ask).toHaveBeenLastCalledWith('chat-9', 'and this', 'Telegram', { attachments: [expect.objectContaining({ kind: 'image' })] })
+    expect(sent.at(-1)!.text).toBe('You said: and this')
+  })
+
   it('answers the bot commands without the model', async () => {
     port.ask.mockClear()
     await channelHub.onMessage('telegram', me, '/status')
@@ -343,7 +354,24 @@ describe('the channel hub', () => {
     expect(await channelHub.complete('telegram', 'stranger', 'command', '')).toEqual([])
   })
 
+  it('drops a message that was waiting its turn when its sender is blocked meanwhile', async () => {
+    port.busy.mockReturnValue(false)
+    await channelHub.onMessage('telegram', me, 'start a chat')
+    port.busy.mockReturnValue(true)
+    port.ask.mockClear()
+    const run = channelHub.onMessage('telegram', me, 'do something')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(sent.at(-1)!.text).toContain('Queued')
+    channelHub.block('telegram', '42')
+    const before = sent.length
+    port.busy.mockReturnValue(false)
+    await run
+    expect(port.ask).not.toHaveBeenCalled()
+    expect(sent.length).toBe(before)
+  })
+
   it('ignores blocked people, and caps how many strangers can wait', async () => {
+    port.ask.mockClear()
     channelHub.block('telegram', '42')
     const before = sent.length
     await channelHub.onMessage('telegram', me, 'let me in')

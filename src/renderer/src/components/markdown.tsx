@@ -1,11 +1,15 @@
-import { memo, type ReactNode } from 'react'
+import { memo, useState, type ReactNode } from 'react'
+import { Check, Copy } from 'lucide-react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import rehypeHighlight from 'rehype-highlight'
+import remarkMath from 'remark-math'
+import { mayHaveMath, normalizeMath } from '@shared/mathText'
+import { rehypeCode } from '@shared/codeHighlight'
 import { cn } from '@/lib/utils'
 import { MermaidDiagram, SvgImage } from './Diagram'
 import { HtmlPreview, ZoomableImage } from './HtmlPreview'
 import { PluginCodeBlock } from './plugins/surfaces'
+import { Tex } from './Tex'
 
 interface HastNode {
   type: string
@@ -38,13 +42,57 @@ function previewable(pre: HastNode | undefined): { kind: 'html' | 'svg' | 'merma
   return null
 }
 
+/** A code block in a reply: a quiet header with its language and a copy button, then the code. */
+function CodeFrame({ lang, text, children }: { lang: string | undefined; text: string; children: ReactNode }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="code-frame overflow-hidden rounded-[12px] border border-(--glass-edge) bg-(--code-background) shadow-[inset_0_1px_0_var(--glass-hl)]">
+      <div className="flex h-8 items-center justify-between border-b border-border ps-3 pe-1 font-mono text-[11.5px] text-muted-foreground">
+        <span>{lang || 'code'}</span>
+        <button
+          type="button"
+          title="Copy"
+          aria-label="Copy code"
+          className="grid size-6 place-items-center rounded-md hover:bg-accent hover:text-foreground"
+          onClick={() => {
+            void navigator.clipboard.writeText(text)
+            setCopied(true)
+            setTimeout(() => setCopied(false), 1200)
+          }}
+        >
+          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        </button>
+      </div>
+      {children}
+    </div>
+  )
+}
+
 const components: Components = {
   a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
+  // Wide tables scroll inside a rounded frame instead of pushing the reply sideways.
+  table: ({ node: _node, ...props }) => (
+    <div className="table-frame">
+      <table {...props} />
+    </div>
+  ),
   img: ({ src, alt }) =>
     typeof src === 'string' && src ? (
       <ZoomableImage src={src} alt={alt} className="my-2 inline-block max-h-96 max-w-full rounded-lg border border-border/60" />
     ) : null,
+  // Inline maths ($$x$$ in a sentence) arrives as code marked math-inline.
+  code: ({ node, className, children, ...props }) =>
+    typeof className === 'string' && className.includes('math-inline') ? (
+      <Tex tex={textOf(node as HastNode | undefined)} display={false} />
+    ) : (
+      <code className={className} {...props}>
+        {children}
+      </code>
+    ),
   pre: ({ node, children, ...props }) => {
+    // A maths block ($$ on its own lines).
+    const math = (node as HastNode | undefined)?.children?.find((c) => c.tagName === 'code')
+    if (Array.isArray(math?.properties?.className) && (math!.properties!.className as string[]).includes('math-display')) return <Tex tex={textOf(math)} display />
     const pre = <pre {...props}>{children as ReactNode}</pre>
     const preview = previewable(node as HastNode | undefined)
     if (preview?.kind === 'html') return <HtmlPreview html={preview.text} code={pre} />
@@ -52,7 +100,17 @@ const components: Components = {
     if (preview?.kind === 'svg') return <SvgImage svg={preview.text} code={pre} />
     // A language a plugin draws (```chart), SDK 1.6.
     const { lang, text } = codeOf(node as HastNode | undefined)
-    return <PluginCodeBlock language={lang} code={text} pre={pre} />
+    return (
+      <PluginCodeBlock
+        language={lang}
+        code={text}
+        pre={
+          <CodeFrame lang={lang} text={text}>
+            {pre}
+          </CodeFrame>
+        }
+      />
+    )
   }
 }
 
@@ -60,13 +118,14 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
   return (
     <div className={cn('markdown', className)} data-selectable>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true }]]}
+        // Single dollars stay text (prices); normalizeMath turns $x$, \(x\) and \[x\] into $$x$$ first.
+        remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
+        rehypePlugins={[rehypeCode]}
         components={components}
         // data: images are allowed so plugins and models can show pictures inline.
         urlTransform={(url) => (/^(https?:|mailto:|data:image\/)/i.test(url) || !/^[a-z][a-z0-9+.-]*:/i.test(url) ? url : '')}
       >
-        {text}
+        {mayHaveMath(text) ? normalizeMath(text) : text}
       </ReactMarkdown>
     </div>
   )

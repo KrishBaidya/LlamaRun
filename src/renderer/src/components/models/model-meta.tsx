@@ -3,6 +3,8 @@ import { Brain, Cpu, Eye, Globe, Sparkles, Wrench, Zap, Bot } from 'lucide-react
 import type { ModelCapability, ModelInfo, ModelProvider } from '@shared/types'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { formatBytes } from '@shared/text'
+export { formatBytes }
 
 const PROVIDER_ICONS: Record<ModelProvider, ComponentType<{ className?: string }>> = {
   gemini: Sparkles,
@@ -82,7 +84,7 @@ export function formatContextWindow(tokens: number): string {
 }
 
 /** "2026-12-01" → "Dec 1, 2026". */
-export function formatDay(day: string): string {
+function formatDay(day: string): string {
   const date = new Date(`${day}T00:00:00Z`)
   return Number.isNaN(date.getTime()) ? day : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 }
@@ -145,11 +147,6 @@ export function ModelBadges({ model, className }: { model: ModelInfo; className?
   )
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024 ** 2) return `${Math.max(1, Math.round(bytes / 1024))} KB`
-  if (bytes < 1024 ** 3) return `${Math.round(bytes / 1024 ** 2)} MB`
-  return `${(bytes / 1024 ** 3).toFixed(1)} GB`
-}
 
 /** "8B · Q4_K_M · 4.9 GB" for local models, the description for cloud ones. */
 export function modelSummary(model: ModelInfo): string {

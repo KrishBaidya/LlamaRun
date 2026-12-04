@@ -1,13 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { userData } from './helpers'
+process.env.LLAMARUN_TEST_VERSION = '9.9.9'
 
-const userData = mkdtempSync(join(tmpdir(), 'llamarun-analytics-'))
-
-vi.mock('electron', () => ({
-  app: { getPath: () => userData, isPackaged: false, getAppPath: () => '.', getVersion: () => '9.9.9' }
-}))
 
 const { Analytics } = await import('../src/main/analytics')
 const { settings } = await import('../src/main/settings')

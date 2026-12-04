@@ -5,9 +5,9 @@ import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
 
 /** Longest single memory; facts, not documents. */
-export const MAX_MEMORY_CHARS = 500
+const MAX_MEMORY_CHARS = 500
 /** Memories kept; past this the oldest go first. They are all sent with every message. */
-export const MAX_MEMORIES = 200
+const MAX_MEMORIES = 200
 /**
  * Characters each kind may fill, since every message carries them (Hermes keeps
  * about 1,375 and 2,200). The model has to merge or drop entries to make room;

@@ -22,3 +22,15 @@ export declare function setTitle(title: string): void
 
 /** Which plugin and panel this is. */
 export declare function usePanel(): { pluginId: string; pluginName: string; title: string }
+
+/**
+ * Keep the window above other windows, or stop (SDK 1.9). Works in the installed app's window when the
+ * user allowed the "always_on_top" app permission; rejects otherwise.
+ */
+export declare function setAlwaysOnTop(on: boolean): Promise<void>
+
+/**
+ * Show a Windows notification; clicking it opens the app (SDK 1.9). Works in the installed app's window
+ * when the user allowed the "notifications" app permission; rejects otherwise.
+ */
+export declare function notify(title: string, body?: string): Promise<void>

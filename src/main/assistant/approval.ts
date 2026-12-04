@@ -62,6 +62,15 @@ class Approvals extends EventEmitter<{ changed: [chatId: string, request: Approv
     return answer === 'deny' ? null : text
   }
 
+  /** The plan card (exit_plan): approved, or the changes the user typed (null when they just dismissed it). */
+  async plan(chatId: string, plan: string, signal?: AbortSignal): Promise<{ approved: boolean; feedback: string | null }> {
+    let id = ''
+    const answer = await this.ask(chatId, { kind: 'plan', title: 'Start on this plan?', command: '', detail: plan, alwaysLabel: '' }, signal, (assigned) => (id = assigned))
+    const feedback = this.replies.get(id) ?? null
+    this.replies.delete(id)
+    return { approved: answer === 'once' && feedback === null, feedback }
+  }
+
   /** The user's answer to a question card. */
   reply(id: string, text: string): void {
     if (!this.pending.has(id)) return

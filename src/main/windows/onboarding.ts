@@ -19,7 +19,7 @@ export function openOnboarding(): BrowserWindow {
     title: 'Welcome to Llama Run',
     icon: iconPath(),
     autoHideMenuBar: true,
-    ...materialOptions('mica'),
+    ...materialOptions('acrylic'),
     webPreferences: baseWebPreferences()
   })
   win.removeMenu()

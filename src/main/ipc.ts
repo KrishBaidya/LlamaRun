@@ -2,7 +2,8 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, shell, systemPreferences } from 'electron'
 import type { EventChannel, EventChannels, InvokeChannel, InvokeChannels } from '@shared/ipc'
-import type { ChatSetup, McpServerConfig, Settings, ThinkingChoice } from '@shared/types'
+import type { ChatSetup, McpServerConfig, PluginAppPermission, Settings, ThinkingChoice } from '@shared/types'
+import { APP_PERMISSION_IDS } from './plugins/manifest'
 import { THINKING_CHOICES } from '@shared/thinking'
 import { DEFAULT_CLOUD_MODEL } from '@shared/constants'
 import { analytics } from './analytics'
@@ -11,24 +12,25 @@ import { installBrief } from './assistant/builtins'
 import { readDocument } from './attachments/read'
 import { auth, PROFILE_FRESH_MS } from './auth'
 import { chatService, contextFor } from './chats/service'
+import { searchChats } from './chats/search'
 import { activeHotkey, registerHotkey } from './hotkey'
 import { modelCatalog } from './llm'
 import { isCloudModel } from './llm/models'
 import { listOllamaModels } from './llm/ollama'
 import { configFromDirectoryEntry, isServerConfig } from './mcp/config'
-import { clearDirectoryCache, getDirectoryServer, listDirectory, readmeUrl } from './mcp/directory'
+import { clearDirectoryCache, directoryReadme, getDirectoryServer, listDirectory } from './mcp/directory'
 import { mcp } from './mcp/manager'
 import { appContext } from './mcp/appContext'
 import { appTools } from './mcp/appTools'
 import { memoryStore } from './memory/store'
 import { routineStore } from './routines/store'
 import { exportChat } from './chats/exportFile'
-import { cancelBundle, inspectBundle, installBundle, listBundles, removeBundle } from './plugins/claudeBundle'
+import { cancelBundle, inspectBundle, installBundle, listBundles, removeBundle, setBundleEnabled } from './plugins/claudeBundle'
 import { channelHub } from './channels'
 import { claudeCodeHooks, loadHooks, saveHooks } from './assistant/hooks'
 import { pluginDataDir, pluginsDir } from './paths'
 import { pluginHost } from './plugins/host'
-import { inspectPlugin, installPlugin } from './plugins/install'
+import { discardReview, inspectPlugin, installPlugin } from './plugins/install'
 import { isPermission, PERMISSIONS } from './plugins/permissions'
 import { getDialog, resolveDialog, sizeDialog } from './plugins/ui/dialogs'
 import { hudHost } from './plugins/ui/hud'
@@ -42,6 +44,14 @@ import { openChatWindow } from './windows/chat'
 import { appearance } from './windows/load'
 import { closeModelMenu, openModelMenu, resizeModelMenu } from './windows/modelMenu'
 import { getOverlay, hideOverlay, holdOverlayOpen, resizeOverlay, setOverlayChat, showOverlay } from './windows/overlay'
+import { hideTrayFlyout, resizeTrayFlyout } from './windows/trayFlyout'
+import { updates } from './updates'
+import { downloadPlugin, listMarketplace } from './plugins/marketplace'
+import { sync, syncLocalChats } from './sync'
+import { checkPluginUpdates } from './plugins/updater'
+import { findPlugin, rollbackPlugin } from './plugins/evolve'
+import { listVersions } from './plugins/versions'
+import { healthOf } from './plugins/health'
 import { openSettings } from './windows/settings'
 
 export function broadcast<E extends EventChannel>(channel: E, payload: EventChannels[E]): void {
@@ -139,7 +149,11 @@ export function registerIpc(): void {
       'computerMaxSteps',
       'computerAllowedApps',
       'computerBlockedApps',
-      'telemetryEnabled'
+      'telemetryEnabled',
+      'tintedGlass',
+      // Settings > Plugins "Update verified plugins automatically", and an MCP app's "Always allow".
+      'pluginAutoUpdate',
+      'mcpAppsTrusted'
     ]
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k as keyof Settings)))
     return settings.set(clean)
@@ -150,6 +164,7 @@ export function registerIpc(): void {
   handle('models:list', (_e, options) => modelCatalog({ force: options?.force === true }))
 
   handle('chats:list', () => chatService.list())
+  handle('chats:search', (_e, query) => searchChats(String(query ?? ''), { limit: 30 }))
   handle('chats:get', (_e, id) => chatService.get(id))
   handle('chats:create', (_e, model) => chatService.create(model))
   handle('chats:rename', (_e, id, title) => chatService.rename(id, title))
@@ -194,12 +209,13 @@ export function registerIpc(): void {
   handle('channels:block', (_e, id, peer) => channelHub.block(channelId(id), String(peer ?? '')))
   handle('channels:unpair', (_e, id, peer) => channelHub.unpair(channelId(id), String(peer)))
   handle('channels:setDeliver', (_e, on) => channelHub.setDeliver(on === true))
-  const bundleDeps = { addMcpServer: (s: McpServerConfig) => mcp.saveServer(s), removeMcpServer: (n: string) => mcp.remove(n) }
+  const bundleDeps = { addMcpServer: (s: McpServerConfig) => mcp.saveServer(s), removeMcpServer: (n: string) => mcp.remove(n), setMcpServerEnabled: (n: string, on: boolean) => mcp.setEnabled(n, on) }
   handle('bundles:inspect', (_e, input) => inspectBundle(String(input ?? '').trim()))
   handle('bundles:install', async (_e, token) => (await installBundle(String(token), bundleDeps), listBundles()))
   handle('bundles:cancel', (_e, token) => cancelBundle(String(token)))
   handle('bundles:list', () => listBundles())
   handle('bundles:remove', async (_e, name) => (await removeBundle(String(name), bundleDeps), listBundles()))
+  handle('bundles:setEnabled', async (_e, name, enabled) => (await setBundleEnabled(String(name), enabled === true, bundleDeps), listBundles()))
   handle('hooks:get', () => loadHooks())
   handle('hooks:save', (_e, config) => saveHooks(config))
   handle('hooks:claudeCode', () => claudeCodeHooks())
@@ -259,6 +275,7 @@ export function registerIpc(): void {
   handle('skills:openFolder', (_e, id) => {
     const folder = id ? skillStore.list().find((s) => s.id === id)?.folder : skillsDir()
     if (!folder) return
+    if (id) skillStore.markOpened(id)
     mkdirSync(folder, { recursive: true })
     void shell.openPath(folder)
   })
@@ -266,6 +283,61 @@ export function registerIpc(): void {
   handle('commands:list', () => chatService.commands())
 
   handle('overlay:hide', () => hideOverlay())
+  handle('tray:hide', () => hideTrayFlyout())
+  handle('plugins:checkUpdates', () => checkPluginUpdates())
+  handle('plugins:versions', (_e, id) => listVersions(String(id)))
+  handle('plugins:rollback', async (_e, id, version) => {
+    await rollbackPlugin(String(id), String(version))
+    return pluginHost.list
+  })
+  handle('plugins:health', (_e, id) => healthOf(String(id)))
+  handle('plugins:repairs', async (_e, id) => (await import('./plugins/selfRepair')).repairState(findPlugin(String(id))))
+  handle('plugins:setRepairEnabled', async (_e, id, enabled) => {
+    const repair = await import('./plugins/selfRepair')
+    repair.setRepairEnabled(String(id), Boolean(enabled))
+    return repair.repairState(findPlugin(String(id)))
+  })
+  handle('plugins:setRepairLocal', async (_e, id, local) => {
+    const repair = await import('./plugins/selfRepair')
+    repair.setRepairLocal(String(id), Boolean(local))
+    return repair.repairState(findPlugin(String(id)))
+  })
+  handle('plugins:applyFix', async (_e, id, fixId) => {
+    const repair = await import('./plugins/selfRepair')
+    // Kept in the list until it's in: a fix that fails to apply can still be tried again or dismissed.
+    const fix = repair.peekFix(String(id), String(fixId))
+    if (!fix) throw new Error('That fix is gone')
+    const { evolvePlugin } = await import('./plugins/evolve')
+    const result = await evolvePlugin({ plugin: String(id), goal: fix.what, files: fix.files, remove: fix.remove, mode: 'you', allow: fix.allow, baseVersion: fix.version })
+    if (!result.startsWith('Applied')) throw new Error(result.split('. Read')[0])
+    repair.takeFix(String(id), String(fixId))
+    return repair.repairState(findPlugin(String(id)))
+  })
+  handle('plugins:dismissFix', async (_e, id, fixId) => {
+    const repair = await import('./plugins/selfRepair')
+    repair.takeFix(String(id), String(fixId))
+    return repair.repairState(findPlugin(String(id)))
+  })
+  handle('plugins:upgradeNow', async (_e, id, pkg) => {
+    const repair = await import('./plugins/selfRepair')
+    const outcome = await repair.upgradeNow(String(id), String(pkg))
+    if (outcome.status !== 'applied') throw new Error(outcome.detail)
+    return repair.repairState(findPlugin(String(id)))
+  })
+  handle('plugins:undoChange', async (_e, id, version) => {
+    await (await import('./plugins/selfRepair')).undoChange(String(id), String(version))
+    return pluginHost.list
+  })
+  handle('marketplace:list', (_e, query) => listMarketplace(typeof query === 'string' ? query : ''))
+  handle('marketplace:download', (_e, id, version) => downloadPlugin(String(id), typeof version === 'string' ? version : 'latest'))
+  handle('updates:status', () => updates.status)
+  handle('updates:check', () => updates.check())
+  handle('updates:install', () => updates.install())
+  handle('sync:status', () => sync.status())
+  handle('sync:now', () => sync.syncNow())
+  handle('sync:localChats', () => syncLocalChats())
+  handle('sync:chat', (_e, chatId) => syncLocalChats(String(chatId)))
+  handle('tray:resize', (_e, height) => resizeTrayFlyout(Number(height)))
   handle('overlay:holdOpen', (e) => holdOverlayOpen(e.sender))
   handle('overlay:resize', (_e, height) => resizeOverlay(Number(height)))
   handle('modelMenu:open', (e, anchor, value) => {
@@ -310,6 +382,7 @@ export function registerIpc(): void {
     analytics.track(existed ? 'mcp_server_updated' : 'mcp_server_added', { transport: String(server.mcpType) })
   })
   handle('mcp:remove', (_e, name) => (analytics.track('mcp_server_removed'), mcp.remove(name)))
+  handle('mcp:setEnabled', (_e, name, enabled) => mcp.setEnabled(String(name), enabled === true))
   handle('mcp:signIn', (_e, name) => mcp.signIn(String(name)))
   handle('mcp:signOut', (_e, name) => mcp.signOut(String(name)))
   handle('mcp:directory', (_e, query) => listDirectory(query))
@@ -332,7 +405,7 @@ export function registerIpc(): void {
   handle('mcpApps:registerTools', (e, chatId, viewId, server, tools) => appTools.register(e.sender, String(chatId), String(viewId), String(server), tools))
   handle('mcpApps:unregisterTools', (_e, viewId) => appTools.unregister(String(viewId)))
   handle('mcpApps:appToolResult', (_e, requestId, result) => appTools.answer(String(requestId), result))
-  handle('mcp:readmeUrl', (_e, id) => readmeUrl(id))
+  handle('mcp:readme', (_e, id) => directoryReadme(String(id)))
   handle('mcp:configFromDirectory', (_e, server) => configFromDirectoryEntry(server.name, server.serverConfig))
 
   handle('plugins:list', async () => {
@@ -363,6 +436,7 @@ export function registerIpc(): void {
     analytics.track('plugin_installed', { plugin: pluginLabel(id), kind: String(kind), permissions: approved.length })
     return pluginHost.reload()
   })
+  handle('plugins:discard', (_e, source, kind) => discardReview(String(source), kind))
   handle('plugins:setGrants', (_e, id, grants) => pluginHost.setGrants(id, (grants ?? []).filter(isPermission)))
   handle('plugins:permissionCatalog', () => Object.values(PERMISSIONS))
   handle('plugins:settings', (_e, id) => pluginHost.settingsView(id))
@@ -376,6 +450,16 @@ export function registerIpc(): void {
     void shell.openPath(dir)
   })
   handle('plugins:runAction', (_e, id, action) => pluginHost.runAction(id, action))
+  handle('plugins:installApp', (_e, id, action) =>
+    // From its plugin page: an action, or null for "Its own window" (undefined: no choice offered).
+    pluginHost.installApp(String(id), action === undefined ? {} : { opener: typeof action === 'string' && action ? action : null })
+  )
+  handle('plugins:setAppAction', (_e, id, action) => pluginHost.setAppAction(String(id), typeof action === 'string' && action ? action : null))
+  handle('plugins:removeApp', (_e, id) => pluginHost.removeApp(String(id)))
+  handle('plugins:openApp', (_e, id) => pluginHost.openApp(String(id)))
+  handle('plugins:setAppPermissions', (_e, id, granted) =>
+    pluginHost.setAppPermissions(String(id), Array.isArray(granted) ? granted.filter((p): p is PluginAppPermission => APP_PERMISSION_IDS.includes(p)) : [])
+  )
   handle('plugins:surfaces', () => pluginHost.surfaces())
   handle('plugins:renderBlock', (_e, language, code) => pluginHost.renderBlock(String(language ?? ''), String(code ?? '')))
   handle('plugins:clickButton', (_e, plugin, id, context) => pluginHost.clickButton(String(plugin), String(id), context ?? { chatId: null }))
@@ -394,7 +478,12 @@ export function registerIpc(): void {
   handle('pluginDialog:get', (_e, id) => getDialog(id))
   handle('pluginDialog:resolve', (_e, id, value) => resolveDialog(id, value))
   handle('pluginDialog:resize', (_e, id, height) => sizeDialog(id, height))
-  registerPanelIpc((pluginId, viewId, event, payload, handler) => pluginHost.sendUiEvent(pluginId, viewId, event, payload, handler))
+  registerPanelIpc((pluginId, viewId, event, payload, handler) => pluginHost.sendUiEvent(pluginId, viewId, event, payload, handler), {
+    install: async (pluginId, hint) => void (await pluginHost.installApp(pluginId, { hint })),
+    remove: async (pluginId) => void (await pluginHost.removeApp(pluginId)),
+    openPluginPage: (pluginId) => void openSettings(`/plugins/${pluginId}`),
+    notify: (pluginId, title, body) => void pluginHost.notifyAsApp(pluginId, title, body)
+  })
 
   // Side effects of settings changes.
   settings.on('changed', (all, patch) => {
@@ -440,7 +529,8 @@ export function registerIpc(): void {
   pluginSettings.on('changed', (id) => broadcast('plugins:settingsChanged', id))
   chatService.on('event', (event) => broadcast('chat:event', event))
   chatService.on('changed', (list) => broadcast('chats:changed', list))
-  if (process.platform === 'win32') {
-    systemPreferences.on('accent-color-changed', () => broadcast('settings:changed', settings.all))
-  }
+  updates.on('changed', (status) => broadcast('updates:changed', status))
+  sync.on('changed', (status) => broadcast('sync:changed', status))
+  // Only the accent color is a Windows thing.
+  if (process.platform === 'win32') systemPreferences.on('accent-color-changed', () => broadcast('settings:changed', settings.all))
 }

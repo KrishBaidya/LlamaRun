@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { WebContents } from 'electron'
 
-vi.mock('electron', () => ({ app: { getPath: () => '.', isPackaged: false, getAppPath: () => '.' } }))
 const { appTools, appToolName } = await import('../src/main/mcp/appTools')
 const { approvals } = await import('../src/main/assistant/approval')
 const { McpAppBridge } = await import('../src/shared/mcpAppBridge')

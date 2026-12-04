@@ -23,7 +23,7 @@ export const sandboxOn = (): boolean => process.platform === 'win32' && settings
 
 const dir = (): string => userDataPath('sandbox')
 const launcher = (): string => join(dir(), 'cmd-low.exe')
-export const sandboxTemp = (): string => join(dir(), 'tmp')
+const sandboxTemp = (): string => join(dir(), 'tmp')
 
 /** Folders labelled low this run, so each is labelled once. */
 const labelled = new Set<string>()
@@ -32,14 +32,10 @@ export type Labeller = (path: string, inherit: boolean) => void
 const defaultLabeller: Labeller = (path, inherit) => {
   execFileSync('icacls', [path, '/setintegritylevel', inherit ? '(OI)(CI)low' : 'low'], { windowsHide: true, stdio: 'ignore' })
 }
-let label: Labeller = defaultLabeller
-/** Tests swap the labelling. */
-export function setLabeller(next: Labeller | null): void {
-  label = next ?? defaultLabeller
-}
+const label: Labeller = defaultLabeller
 
 /** The low-integrity launcher and temp folder, made on first use. */
-export function prepareSandbox(): string {
+function prepareSandbox(): string {
   mkdirSync(sandboxTemp(), { recursive: true })
   if (!existsSync(launcher())) {
     copyFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe'), launcher())
@@ -53,7 +49,7 @@ export function prepareSandbox(): string {
 }
 
 /** Lets sandboxed commands write in a folder (and everything inside it) from now on. */
-export function allowWrites(folder: string): void {
+function allowWrites(folder: string): void {
   if (labelled.has(folder)) return
   label(folder, true)
   labelled.add(folder)

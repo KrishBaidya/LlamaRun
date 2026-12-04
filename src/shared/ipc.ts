@@ -13,6 +13,14 @@ import type {
   ApprovalRequest,
   ContextUsage,
   ChatEvent,
+  ChatSearchHit,
+  MarketplacePlugin,
+  PluginHealth,
+  PluginRepairState,
+  PluginUpdateCheck,
+  PluginVersionInfo,
+  UpdateStatus,
+  SyncStatus,
   ChatSummary,
   McpDirectoryPage,
   McpDirectoryQuery,
@@ -44,7 +52,8 @@ import type {
   SlashCommand,
   ThinkingChoice,
   UiNode,
-  UserProfile
+  UserProfile,
+  PluginAppPermission
 } from './types'
 
 /**
@@ -68,6 +77,8 @@ export interface InvokeChannels {
   'models:list': (options?: { force?: boolean }) => ModelCatalog
 
   'chats:list': () => ChatSummary[]
+  /** Chats whose messages match the words, best first (the side pane's Search). */
+  'chats:search': (query: string) => ChatSearchHit[]
   'chats:get': (id: string) => Chat | null
   'chats:create': (model?: string) => Chat
   'chats:rename': (id: string, title: string) => void
@@ -137,6 +148,8 @@ export interface InvokeChannels {
   'bundles:cancel': (token: string) => void
   'bundles:list': () => BundleInfo[]
   'bundles:remove': (name: string) => BundleInfo[]
+  /** Turns a Claude Code plugin off or on, with its skills, hooks and MCP servers. */
+  'bundles:setEnabled': (name: string, enabled: boolean) => BundleInfo[]
   'hooks:get': () => HookConfig
   /** Saves the hooks (Claude Code's format); throws saying what's wrong. */
   'hooks:save': (config: HookConfig) => HookConfig
@@ -177,6 +190,21 @@ export interface InvokeChannels {
   'modelMenu:close': () => void
   'modelMenu:resize': (height: number) => void
   'overlay:setChat': (chatId: string | null) => void
+  /** The plugin marketplace: what it has (optionally matching a search), and a version downloaded, checked and read for the permission review. */
+  'marketplace:list': (query?: string) => MarketplacePlugin[]
+  'marketplace:download': (id: string, version?: string) => PluginInspection
+  /** App updates: where they stand, look now, and restart into a downloaded version. */
+  'updates:status': () => UpdateStatus
+  'updates:check': () => UpdateStatus
+  'updates:install': () => void
+  /** Sync with the account (always on when signed in): where it stands, sync now, and sync the chats only local models answered (all of them, or one). */
+  'sync:status': () => SyncStatus
+  'sync:now': () => SyncStatus
+  'sync:localChats': () => SyncStatus
+  'sync:chat': (chatId: string) => SyncStatus
+  /** The tray flyout: hide it, and follow its content's height. */
+  'tray:hide': () => void
+  'tray:resize': (height: number) => void
 
   'onboarding:finish': (mode: 'signin' | 'skip') => void
 
@@ -196,6 +224,8 @@ export interface InvokeChannels {
   'mcp:tools': () => McpToolInfo[]
   'mcp:saveServer': (server: McpServerConfig) => void
   'mcp:remove': (name: string) => void
+  /** Turns one server off (kept, not started, its tools not offered) or back on. */
+  'mcp:setEnabled': (name: string, enabled: boolean) => void
   'mcp:signIn': (name: string) => void
   'mcp:signOut': (name: string) => void
   'mcp:directory': (query: McpDirectoryQuery) => McpDirectoryPage
@@ -211,7 +241,7 @@ export interface InvokeChannels {
   'mcpApps:registerTools': (chatId: string, viewId: string, server: string, tools: unknown) => void
   'mcpApps:unregisterTools': (viewId: string) => void
   'mcpApps:appToolResult': (requestId: string, result: unknown) => void
-  'mcp:readmeUrl': (id: string) => string
+  'mcp:readme': (id: string) => string | null
   'mcp:configFromDirectory': (server: McpDirectoryServer) => McpServerConfig
 
   'plugins:list': () => PluginInfo[]
@@ -219,10 +249,26 @@ export interface InvokeChannels {
   'plugins:setEnabled': (id: string, enabled: boolean) => PluginInfo[]
   'plugins:reload': (id?: string) => PluginInfo[]
   'plugins:remove': (id: string) => PluginInfo[]
+  /** Self-updating plugins: look for updates now (verified ones update themselves), earlier versions kept, going back to one, and recent failures. */
+  'plugins:checkUpdates': () => PluginUpdateCheck
+  'plugins:versions': (id: string) => PluginVersionInfo[]
+  'plugins:rollback': (id: string, version: string) => PluginInfo[]
+  'plugins:health': (id: string) => PluginHealth | null
+  /** Llama Run's own changes to a plugin: its Changes and Fix lists and the "Let Llama Run improve this plugin" switch. */
+  'plugins:repairs': (id: string) => PluginRepairState
+  'plugins:setRepairEnabled': (id: string, enabled: boolean) => PluginRepairState
+  'plugins:setRepairLocal': (id: string, local: boolean) => PluginRepairState
+  'plugins:applyFix': (id: string, fixId: string) => PluginRepairState
+  'plugins:dismissFix': (id: string, fixId: string) => PluginRepairState
+  'plugins:undoChange': (id: string, version: string) => PluginInfo[]
+  /** "Update now": install the newer release of a library that's offered, without waiting for it to age. */
+  'plugins:upgradeNow': (id: string, pkg: string) => PluginRepairState
   /** Pick a plugin folder/.zip (or a folder to link for development) and read it without installing. */
   'plugins:inspect': (kind: PluginInspection['kind']) => PluginInspection | null
   /** Install a plugin returned by plugins:inspect with the permissions the user approved. */
   'plugins:install': (source: string, kind: PluginInspection['kind'], grants: PluginPermission[]) => PluginInfo[]
+  /** The user dismissed a plugin's review: its download (bytes and temp file) is dropped. */
+  'plugins:discard': (source: string, kind: PluginInspection['kind']) => void
   'plugins:setGrants': (id: string, grants: PluginPermission[]) => PluginInfo[]
   'plugins:permissionCatalog': () => PermissionInfo[]
   'plugins:settings': (id: string) => PluginSettingsView
@@ -245,6 +291,14 @@ export interface InvokeChannels {
   'plugins:page': (plugin: string, id: string) => UiNode | null
   /** A callback in a plugin's Settings page. */
   'plugins:pageEvent': (plugin: string, id: string, event: string, payload: unknown, handler?: string) => unknown
+  /** Apps (SDK 1.9): install a plugin as an app (Start menu and desktop), remove it, open it, and its app permissions. */
+  /** `action`: the action that opens its window, for a plugin that doesn't declare one (none: starting it opens it). */
+  'plugins:installApp': (id: string, action?: string | null) => PluginInfo[]
+  'plugins:removeApp': (id: string) => PluginInfo[]
+  'plugins:openApp': (id: string) => void
+  'plugins:setAppPermissions': (id: string, granted: PluginAppPermission[]) => PluginInfo[]
+  /** Which action opens an installed app's window (null: starting the plugin opens it). */
+  'plugins:setAppAction': (id: string, action: string | null) => PluginInfo[]
 
   'hud:get': () => HudSnapshot
   'hud:click': (key: string) => void
@@ -263,6 +317,10 @@ export interface EventChannels {
   'chat:open': string | null
   'overlay:shown': OverlayShownPayload
   'overlay:modelMenu': OverlayModelMenuPayload
+  /** The tray flyout opened: refresh its status and recent chats. */
+  'tray:shown': void
+  'updates:changed': UpdateStatus
+  'sync:changed': SyncStatus
   'modelMenu:show': { value: string }
   'auth:changed': UserProfile
   'settings:changed': Settings
@@ -316,6 +374,7 @@ export const INVOKE_CHANNELS = [
   'settings:hotkeyStatus',
   'models:list',
   'chats:list',
+  'chats:search',
   'chats:get',
   'chats:create',
   'chats:rename',
@@ -358,6 +417,7 @@ export const INVOKE_CHANNELS = [
   'bundles:cancel',
   'bundles:list',
   'bundles:remove',
+  'bundles:setEnabled',
   'hooks:get',
   'hooks:save',
   'hooks:claudeCode',
@@ -386,6 +446,17 @@ export const INVOKE_CHANNELS = [
   'modelMenu:close',
   'modelMenu:resize',
   'overlay:setChat',
+  'tray:hide',
+  'tray:resize',
+  'marketplace:list',
+  'marketplace:download',
+  'updates:status',
+  'updates:check',
+  'updates:install',
+  'sync:status',
+  'sync:now',
+  'sync:localChats',
+  'sync:chat',
   'onboarding:finish',
   'auth:signIn',
   'auth:signOut',
@@ -398,6 +469,7 @@ export const INVOKE_CHANNELS = [
   'mcp:tools',
   'mcp:saveServer',
   'mcp:remove',
+  'mcp:setEnabled',
   'mcp:signIn',
   'mcp:signOut',
   'mcp:directory',
@@ -413,15 +485,27 @@ export const INVOKE_CHANNELS = [
   'mcpApps:registerTools',
   'mcpApps:unregisterTools',
   'mcpApps:appToolResult',
-  'mcp:readmeUrl',
+  'mcp:readme',
   'mcp:configFromDirectory',
   'plugins:list',
   'plugins:runtime',
   'plugins:setEnabled',
   'plugins:reload',
   'plugins:remove',
+  'plugins:checkUpdates',
+  'plugins:versions',
+  'plugins:rollback',
+  'plugins:health',
+  'plugins:repairs',
+  'plugins:setRepairEnabled',
+  'plugins:setRepairLocal',
+  'plugins:applyFix',
+  'plugins:dismissFix',
+  'plugins:undoChange',
+  'plugins:upgradeNow',
   'plugins:inspect',
   'plugins:install',
+  'plugins:discard',
   'plugins:setGrants',
   'plugins:permissionCatalog',
   'plugins:settings',
@@ -437,6 +521,11 @@ export const INVOKE_CHANNELS = [
   'plugins:attach',
   'plugins:page',
   'plugins:pageEvent',
+  'plugins:installApp',
+  'plugins:removeApp',
+  'plugins:setAppAction',
+  'plugins:openApp',
+  'plugins:setAppPermissions',
   'hud:get',
   'hud:click',
   'hud:dismiss',
@@ -452,6 +541,9 @@ export const EVENT_CHANNELS = [
   'chat:open',
   'overlay:shown',
   'overlay:modelMenu',
+  'tray:shown',
+  'updates:changed',
+  'sync:changed',
   'modelMenu:show',
   'auth:changed',
   'settings:changed',

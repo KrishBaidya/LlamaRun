@@ -4,7 +4,7 @@ import { hudHost } from '../plugins/ui/hud'
 
 const OWNER = 'llamarun.computer'
 /** Stops every chat that is using the computer. The agent's keys go to its target window, never through global shortcuts. */
-export const STOP_SHORTCUT = 'Control+Alt+Escape'
+const STOP_SHORTCUT = 'Control+Alt+Escape'
 const STOP_LABEL = 'Ctrl+Alt+Esc'
 
 /**

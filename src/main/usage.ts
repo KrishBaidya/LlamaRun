@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import type { TokenUsage, UsageDay } from '@shared/types'
+import type { RequestUsage, TokenUsage, UsageDay } from '@shared/types'
 import { readJson, writeJson } from './jsonFile'
 import { userDataPath } from './paths'
 
@@ -18,9 +18,9 @@ interface UsageFile {
   days: Record<string, Record<string, TokenUsage>>
 }
 
-export const emptyUsage = (): TokenUsage => ({ inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, requests: 0 })
+const emptyUsage = (): TokenUsage => ({ inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, requests: 0 })
 
-export function addUsage(into: TokenUsage, u: Partial<TokenUsage>): TokenUsage {
+function addUsage(into: TokenUsage, u: Partial<TokenUsage>): TokenUsage {
   into.inputTokens += u.inputTokens ?? 0
   into.outputTokens += u.outputTokens ?? 0
   into.cachedInputTokens += u.cachedInputTokens ?? 0
@@ -98,7 +98,7 @@ class UsageStore extends EventEmitter<{ changed: [] }> {
 
 export const usageStore = new UsageStore()
 
-export const formatCount = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
+const formatCount = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
 
 /** One chat's totals as /usage shows them. */
 export function describeUsage(u: TokenUsage | undefined, title = 'This chat'): string {
@@ -108,11 +108,40 @@ export function describeUsage(u: TokenUsage | undefined, title = 'This chat'): s
   return `${title}: ${formatCount(u.inputTokens)} tokens in${cached}, ${formatCount(u.outputTokens)} out${reasoning}, over ${u.requests} request${u.requests === 1 ? '' : 's'}.`
 }
 
+/** The chat's latest requests, each split into what it carried, for /usage. */
+export function describeRequests(requests: RequestUsage[] | undefined, show = 5): string {
+  if (!requests?.length) return ''
+  const rows = requests.slice(-show).map((r) => {
+    const cached = r.cachedInputTokens ? ` (${formatCount(r.cachedInputTokens)} cached)` : ''
+    const p = r.parts
+    const parts = p
+      ? `: tools ${formatCount(p.tools)} (${p.toolCount}${p.deferredTools ? ` + ${p.deferredTools} by name` : ''}), instructions ${formatCount(p.instructions)}, conversation ${formatCount(p.conversation)}${p.attachments ? `, attachments ${formatCount(p.attachments)}` : ''}`
+      : ''
+    return `- ${formatCount(r.inputTokens)} in${cached}, ${formatCount(r.outputTokens)} out${parts}`
+  })
+  return `Latest requests in this chat (estimated split):\n${rows.join('\n')}`
+}
+
+/** The account's totals per model across all its devices (GET /api/v1/usage), for /usage. */
+export interface AccountModelUsage {
+  model: string
+  in: number
+  out: number
+  cached: number
+  thinking: number
+  requests: number
+}
+
+export function describeAccount(byModel: AccountModelUsage[]): string {
+  if (!byModel.length) return ''
+  return `Cloud models on all your devices, last 30 days:\n${byModel.map((m) => `- ${m.model}: ${formatCount(m.in)} in, ${formatCount(m.out)} out, ${m.requests} requests`).join('\n')}`
+}
+
 /** The last days' totals per model, for /usage. */
 export function describeDays(days: UsageDay[]): string {
   const byModel = new Map<string, TokenUsage>()
   for (const { models } of days) for (const [model, u] of Object.entries(models)) addUsage(byModel.get(model) ?? byModel.set(model, emptyUsage()).get(model)!, u)
   if (!byModel.size) return ''
   const rows = [...byModel.entries()].sort((a, b) => b[1].inputTokens + b[1].outputTokens - (a[1].inputTokens + a[1].outputTokens))
-  return `Last 30 days by model:\n${rows.map(([m, u]) => `- ${m}: ${formatCount(u.inputTokens)} in, ${formatCount(u.outputTokens)} out, ${u.requests} requests`).join('\n')}`
+  return `On this computer, last 30 days by model:\n${rows.map(([m, u]) => `- ${m}: ${formatCount(u.inputTokens)} in, ${formatCount(u.outputTokens)} out, ${u.requests} requests`).join('\n')}`
 }

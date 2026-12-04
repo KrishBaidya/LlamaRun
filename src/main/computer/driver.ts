@@ -66,7 +66,7 @@ export async function askAuthorizer(ask: AuthorizationAsk, signal: AbortSignal):
 }
 
 /** A Cua policy (deny by default) allowing exactly DRIVER_TOOLS. */
-export function driverPolicy(): string {
+function driverPolicy(): string {
   return `# Written by Llama Run on every start; edits are overwritten.\nallow:\n  tools:\n${DRIVER_TOOLS.map((t) => `    - ${t}`).join('\n')}\n`
 }
 

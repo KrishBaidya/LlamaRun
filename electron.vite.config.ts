@@ -39,13 +39,24 @@ export default defineConfig({
     },
     plugins: [react(), tailwindcss()],
     build: {
+      // electron-vite leaves output unminified unless asked.
+      minify: true,
       rollupOptions: {
+        output: {
+          // React is in every window: one chunk, instead of folded into whichever page loads first.
+          manualChunks(id) {
+            if (/node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'react'
+            return undefined
+          }
+        },
         input: {
           overlay: resolve('src/renderer/overlay.html'),
           'model-menu': resolve('src/renderer/model-menu.html'),
           settings: resolve('src/renderer/settings.html'),
           onboarding: resolve('src/renderer/onboarding.html'),
           chat: resolve('src/renderer/chat.html'),
+          // The tray icon's flyout (see src/main/windows/trayFlyout.ts).
+          tray: resolve('src/renderer/tray.html'),
           hud: resolve('src/renderer/hud.html'),
           dialog: resolve('src/renderer/dialog.html'),
           'plugin-view': resolve('src/renderer/plugin-view.html'),

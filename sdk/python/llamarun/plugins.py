@@ -19,10 +19,13 @@ provider come back as :class:`~llamarun.PluginError`.
 
 from __future__ import annotations
 
+import contextvars
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, TypeVar, overload
 
 from . import _rpc
+
+_caller: contextvars.ContextVar[str] = contextvars.ContextVar("llamarun_service_caller", default="")
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -41,6 +44,12 @@ def expose(fn: Optional[F] = None, *, name: Optional[str] = None):
         return f
 
     return mark(fn) if fn is not None else mark
+
+
+def caller() -> str:
+    """Inside an exposed method: who called it, ``"app"`` for Llama Run itself or the calling plugin's
+    module. Empty outside a call, and from a Llama Run that doesn't say."""
+    return _caller.get()
 
 
 class ServiceProxy:
@@ -124,8 +133,11 @@ def installed() -> List[InstalledPlugin]:
     return [_installed(p) for p in _rpc.call("plugins.installed") or []]
 
 
-def install(folder: str, *, reason: str = "") -> Optional[InstalledPlugin]:
+def install(folder: str, *, reason: str = "", prompt: str = "") -> Optional[InstalledPlugin]:
     """Ask the user to install the plugin in ``folder``. Needs the ``install`` permission.
+
+    ``prompt`` (SDK 1.8): what the user asked for when the plugin was built. Llama Run keeps it as the
+    first entry of the plugin's requirements ledger, which a rebuild (``regenerate``) starts from.
 
     The folder must be inside your plugin's data folder (``app.get_data_dir()``),
     unless you also have the ``filesystem`` permission. LlamaRun shows the
@@ -135,7 +147,10 @@ def install(folder: str, *, reason: str = "") -> Optional[InstalledPlugin]:
     Returns the plugin after it started (check ``state`` and ``error``), or
     None if the user said no.
     """
-    result = _rpc.call("plugins.install", {"path": str(folder), "reason": reason})
+    params = {"path": str(folder), "reason": reason}
+    if prompt:
+        params["prompt"] = prompt
+    result = _rpc.call("plugins.install", params)
     return _installed(result) if result else None
 
 

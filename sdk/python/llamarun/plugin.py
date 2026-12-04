@@ -72,6 +72,14 @@ class Plugin:
         """
         return None
 
+    def on_app_open(self) -> None:
+        """Show your app's window (SDK 1.9). Llama Run calls this when the plugin, installed as an app, is
+        opened from its Start menu or desktop shortcut, its keyboard shortcut, its tray icon or a notification.
+
+        Optional: without it, Llama Run shows the panel created with ``ui.panel(..., app=True)``, or runs the
+        action named in ``"app": {"action": ...}`` in plugin.json. The first window opened here is the app's.
+        """
+
     def start_thread(self, target: Callable[..., Any], *args: Any, name: Optional[str] = None) -> threading.Thread:
         """Run ``target(*args)`` on a new daemon thread that acts on behalf of this plugin.
 

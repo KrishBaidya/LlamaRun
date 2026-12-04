@@ -38,7 +38,7 @@ from pathlib import Path  # noqa: E402
 from typing import Any, Callable, Dict, List, Optional  # noqa: E402
 
 import llamarun  # noqa: E402
-from llamarun import _rpc, _sandbox, app, chats, events, settings, tools, ui  # noqa: E402
+from llamarun import _rpc, _sandbox, app, chats, events, plugins, settings, tools, ui  # noqa: E402
 from llamarun.types import SessionContext, StopContext, TextGenerationContext, TextGenerationResult, ToolCallContext, ToolCallResult  # noqa: E402
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -214,12 +214,83 @@ HOOKS = {
 }
 
 
+_UNSAFE = re.compile(r"[^A-Za-z0-9_]+")
+
+
+def reduce_message(text: str) -> str:
+    """An exception message cut down to letters, digits and _ (at most 40), so it can carry no instructions."""
+    return _UNSAFE.sub("_", text or "").strip("_")[:40].rstrip("_")
+
+
+_URL = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I)
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_QUOTED = re.compile(r"""(['"`])([^'"`\n]{0,400})\1""")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,39}")
+_PATH = re.compile(r"""(?:[A-Za-z]:)?(?:[\\/][^\s\\/:'"]+){2,}[\\/]?""")
+_TOKEN_PREFIX = re.compile(r"(gh[pousr]_|github_pat_|glpat-|sk-|sk_live_|rk_live_|xox[abprs]-|AKIA|AIza|ya29\.|eyJ[\w-]+\.[\w-]+\.)")
+_TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_-]{32,}")
+_LONG_NUMBER = re.compile(r"\d{4,}")
+
+
+def _looks_like_token(value: str) -> bool:
+    """A credential's shape, whatever it's called (as the app's sync/secrets.ts reads it)."""
+    v = value.strip()
+    if _TOKEN_PREFIX.match(v):
+        return True
+    return bool(_TOKEN_SHAPE.fullmatch(v)) and any(c.isdigit() for c in v) and any(c.isalpha() for c in v)
+
+
+def reduce_exception_message(text: str) -> str:
+    """An exception message reduced to its wording, without the data it failed on (as the app's health.ts
+    does it). Gone first: URLs, email addresses, file paths, anything shaped like a key or token, numbers
+    of 4+ digits, and quoted text that isn't a plain name. Each leaves a placeholder word."""
+    s = _URL.sub(" url ", text or "")
+    s = _EMAIL.sub(" email ", s)
+    s = _QUOTED.sub(lambda m: f" {m.group(2)} " if _NAME.fullmatch(m.group(2)) and not _looks_like_token(m.group(2)) else " value ", s)
+    s = _PATH.sub(" path ", s)
+    s = re.sub(r"\S+", lambda m: "value" if _looks_like_token(m.group()) else m.group(), s)
+    s = _LONG_NUMBER.sub(" number ", s)
+    return _UNSAFE.sub("_", s).strip("_")[:160].rstrip("_")
+
+
+def failure_signature(exc: Optional[BaseException], folder: Path) -> dict:
+    """What failed, without the data it failed on: the exception type, the frames in the plugin's own
+    files (installed packages in .deps left out) and the reduced message without its values. Sent in every build."""
+    frames = []
+    package = ""
+    root = folder.resolve()
+    deps = root / ".deps"
+    for fr in traceback.extract_tb(exc.__traceback__ if exc is not None else None):
+        try:
+            path = Path(fr.filename).resolve()
+        except (OSError, ValueError):
+            continue
+        if deps in path.parents:
+            # The installed package it failed inside (its top-level module), for a library upgrade.
+            package = reduce_message(path.relative_to(deps).parts[0].removesuffix(".py"))
+            continue
+        if root not in path.parents:
+            continue
+        package = ""  # it failed back in the plugin's own code
+        frames.append({"file": path.relative_to(root).as_posix(), "line": fr.lineno or 0,
+                       "function": reduce_message(fr.name or "")})
+    out = {"type": reduce_message(type(exc).__name__) if exc is not None else "Error", "frames": frames[-8:],
+           "message": reduce_exception_message(str(exc or ""))}
+    if package:
+        out["package"] = package
+    return out
+
+
 class PluginRunner:
     """Loads one plugin and dispatches events to it."""
 
     def __init__(self, folder: Path, data_dir: Path, grants=frozenset({"unrestricted"}), debug: bool = False,
-                 log: Optional[Callable[[str, str], None]] = None):
+                 log: Optional[Callable[[str, str], None]] = None, failure: Optional[Callable[[dict], None]] = None):
+        #: Where failures go with their signature (the app keeps them in the plugin's health log).
+        self._failure = failure
         self.folder = folder
+        #: Folders of installed packages besides the plugin's own .deps (a staged copy being tested uses the installed one's).
+        self.extra_paths: list = []
         self.data_dir = data_dir
         self.grants = frozenset(grants)
         self.debug = debug
@@ -264,9 +335,13 @@ class PluginRunner:
         }
 
     def _report(self, where: str) -> str:
-        detail = traceback.format_exc() if self.debug else str(sys.exc_info()[1])
+        exc = sys.exc_info()[1]
+        detail = traceback.format_exc() if self.debug else str(exc)
         message = f"{where} failed: {detail}".rstrip()
-        self._log("error", message)
+        if self._failure is not None:
+            self._failure({"part": where, "message": message, "signature": failure_signature(exc, self.folder)})
+        else:
+            self._log("error", message)
         from llamarun import app as _app
 
         _app._write_log(self.data_dir / "debug.log", message)
@@ -284,7 +359,7 @@ class PluginRunner:
                 self.error = str(exc)
                 return self.info()
             _rpc.set_default_plugin(self.context())
-            for extra in (self.folder / ".deps", self.folder):
+            for extra in (self.folder / ".deps", *self.extra_paths, self.folder):
                 if extra.is_dir() and str(extra) not in sys.path:
                     sys.path.insert(0, str(extra))
             try:
@@ -308,12 +383,29 @@ class PluginRunner:
             self._bind(instance)
             self.instance = instance
             self.error = None
+            self._install_tunables()
             try:
                 instance.on_load()
             except Exception:
                 self._report("on_load")
             events._sync()
             return self.info()
+
+    def _install_tunables(self) -> None:
+        """SDK 1.8: settings declared in plugin.json, readable with llamarun.settings.get() from the start."""
+        tunables = self.manifest.get("tunables") or {}
+        if not isinstance(tunables, dict) or not tunables:
+            return
+        defaults = {k: v.get("default") for k, v in tunables.items() if isinstance(v, dict)}
+        values = {}
+        if _rpc.in_app():
+            try:
+                values = _rpc.call("settings.values", {}) or {}
+            except Exception:
+                values = {}
+        from llamarun import settings as _settings
+
+        _settings._install_declared(defaults, values)
 
     def _bind(self, instance: llamarun.Plugin) -> None:
         """Collect @expose methods, @events.subscribe and @settings.on_change handlers."""
@@ -446,13 +538,47 @@ class PluginRunner:
             raise RpcError(f"{action} failed: {exc}") from exc
         return True
 
-    def call_service(self, method: str, args: List[Any], kwargs: Dict[str, Any]) -> Any:
+    def open_app(self, params: dict) -> bool:
+        """Show the app's window (SDK 1.9): ``on_app_open``, else the app panel, else what opened it before."""
+        inst = self.instance
+        if inst is None:
+            raise RpcError(f"{self.name} is not loaded")
+        hint = params.get("hint") or {}
+        actions = self.manifest.get("actions") or {}
+        try:
+            if getattr(type(inst), "on_app_open", None) is not getattr(llamarun.Plugin, "on_app_open"):
+                inst.on_app_open()
+                return True
+            panel = ui._app_panel(hint)
+            if panel is None:
+                action = params.get("action") if "action" in params else hint.get("action")
+                if action and action in actions:
+                    getattr(inst, actions[action])()
+                    return True
+                panel = ui._only_panel()
+            if panel is not None:
+                panel.show()
+                return True
+        except Exception as exc:
+            self._report("on_app_open")
+            raise RpcError(f"opening its window failed: {exc}") from exc
+        raise RpcError(
+            f"{self.name} has no window to open. Create it in on_load with ui.panel(..., app=True), define "
+            f"on_app_open(), or name the action that opens it as \"app\": {{\"action\": ...}} in plugin.json."
+        )
+
+    def call_service(self, method: str, args: List[Any], kwargs: Dict[str, Any], caller: str = "") -> Any:
         if self.instance is None:
             raise RpcError(f"{self.name} is not loaded")
         attr = self.services.get(method)
         if attr is None:
             raise RpcError(f'{self.module} does not expose "{method}" (mark it with @llamarun.expose)')
-        return getattr(self.instance, attr)(*args, **kwargs)
+        # Who asked (Llama Run's "app" or a dependent plugin's module): llamarun.plugins.caller().
+        token = plugins._caller.set(caller)
+        try:
+            return getattr(self.instance, attr)(*args, **kwargs)
+        finally:
+            plugins._caller.reset(token)
 
     def _tool_specs(self) -> List[dict]:
         if self.instance is None:
@@ -471,11 +597,20 @@ class PluginRunner:
         attr = self.tools.get(name)
         if attr is None:
             raise RpcError(f'{self.name} has no tool "{name}"')
+        watch = getattr(self, "watch", None)
+        if watch is not None:
+            watch.begin_trace()
         try:
-            return tools.call(getattr(self.instance, attr), arguments)
+            result = tools.call(getattr(self.instance, attr), arguments)
         except Exception as exc:
             self._report(f"tool {name}")
-            return {"content": [{"type": "text", "text": f"{name} failed: {exc}"}], "isError": True}
+            result = {"content": [{"type": "text", "text": f"{name} failed: {exc}"}], "isError": True}
+        finally:
+            effects = watch.end_trace() if watch is not None else []
+        # What the call reached outside the plugin's own folders (for tests mined from successful calls).
+        if effects and isinstance(result, dict):
+            result = {**result, "_effects": effects}
+        return result
 
     def surface(self, what: str, handler: Callable[[dict], Any], params: dict) -> Any:
         """Run a chat-window surface's callback (a renderer, a button), logging what fails."""
@@ -528,6 +663,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--data", required=True, help="this plugin's data folder (PluginData/<module>)")
     parser.add_argument("--grants", default="unrestricted", help="comma-separated granted permissions")
     parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--watch", default="", help="JSON file: where the plugin has reached before, and whether this version is armed")
+    parser.add_argument("--deps", default="", help="installed packages to use when the plugin folder has none (a staged copy being tested)")
     args = parser.parse_args(argv)
 
     folder = Path(args.plugin).resolve()
@@ -547,7 +684,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"[{level}] {message}", file=sys.stderr)
 
-    runner = PluginRunner(folder, data_dir, grants, debug=args.debug, log=log)
+    def failure(report: dict) -> None:
+        if peer is not None:
+            peer.notify("app.failure", {**report, "plugin": runner.name})
+        else:
+            print(f"[error] {report['message']}", file=sys.stderr)
+
+    runner = PluginRunner(folder, data_dir, grants, debug=args.debug, log=log, failure=failure)
+    deps_dir = Path(args.deps).resolve() if args.deps else None
+    if deps_dir is not None and deps_dir.is_dir() and not (folder / ".deps").is_dir():
+        runner.extra_paths = [deps_dir]
     _rpc.set_default_plugin(runner.context())
 
     handlers: Dict[str, Callable[[dict], Any]] = {
@@ -567,7 +713,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "events.stop": lambda p: runner.stop(str(p.get("chat_id", "")), str(p.get("cwd", "")), str(p.get("response_text", "")), bool(p.get("again"))),
         "events.custom": lambda p: runner.custom(p["action"]),
         "events.deliver": lambda p: events._deliver(p["topic"], p.get("data"), p.get("source", "")),
-        "services.call": lambda p: runner.call_service(p["method"], p.get("args") or [], p.get("kwargs") or {}),
+        "services.call": lambda p: runner.call_service(p["method"], p.get("args") or [], p.get("kwargs") or {},
+                                                       str(p.get("caller") or "")),
         "tools.call": lambda p: runner.call_tool(str(p.get("name", "")), p.get("arguments") or {}),
         "settings.changed": lambda p: list(settings._apply(p.get("values") or {})),
         "ui.event": runner.ui_event,
@@ -580,6 +727,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         # Notifications from the app: streamed chat replies and global shortcuts.
         "chats.stream": lambda p: chats._deliver(p),
         "app.shortcut": lambda p: app._shortcut_pressed(p),
+        # SDK 1.9: the plugin's app was opened (its shortcut, tray icon or a notification): show its window.
+        "app.open": runner.open_app,
         # A /command the plugin added was typed; the return value is posted as the reply.
         "commands.run": lambda p: chats._run_command(p),
     }
@@ -591,13 +740,31 @@ def main(argv: Optional[List[str]] = None) -> int:
     # sandbox then blocks loading libraries and calling foreign functions.
     import ctypes  # noqa: F401
 
+    # Where the plugin reaches is watched (and, for a version Llama Run changed, first-time reach refused).
+    watch_config: dict = {}
+    if args.watch:
+        try:
+            with open(args.watch, encoding="utf-8") as fh:
+                watch_config = json.load(fh)
+        except (OSError, ValueError):
+            watch_config = {}
+    watch_config["own"] = [str(data_dir), str(tmp)]
+    from llamarun import _reach
+
+    watch = _reach.Watch(watch_config, report=lambda kind, target: peer.notify("sandbox.reach", {"kind": kind, "target": target}))
+    runner.watch = watch
+
     # From here on the plugin's permissions apply, to the plugin and to the host alike.
     _sandbox.install(
         grants,
-        read_roots=[folder, _HERE, data_dir],
+        read_roots=[folder, _HERE, data_dir, *runner.extra_paths],
         write_roots=[data_dir, tmp],
         on_blocked=lambda permission, what: peer.notify(
             "sandbox.blocked", {"permission": permission, "detail": what}
+        ),
+        watch=watch,
+        on_reach_blocked=lambda reason: peer.notify(
+            "sandbox.reachBlocked", {"reason": reason, "kind": (watch.last_block or ("", ""))[0], "target": (watch.last_block or ("", ""))[1]}
         ),
     )
     peer.notify("host.ready", {"python_version": sys.version.split()[0], "sdk_version": llamarun.__version__})

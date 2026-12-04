@@ -22,7 +22,8 @@ extraResources:
     filter: ['**/*', '!**/__pycache__/**', '!**/test/**', '!**/tests/**', '!**/idlelib/**', '!**/tkinter/**', '!**/turtledemo/**']
   - from: sdk/python
     to: sdk
-    filter: ['llamarun/**', 'plugin_host.py', '!**/__pycache__/**']
+    # changecheck.py: the static check plugin self-repair runs (src/main/plugins/changeCheck.ts).
+    filter: ['llamarun/**', 'plugin_host.py', 'changecheck.py', '!**/__pycache__/**']
   - from: resources
     to: .
     filter: ['icon.png', 'icon.ico', 'tray.png']
@@ -30,6 +31,10 @@ extraResources:
   - from: bundled-plugins
     to: plugins
     filter: ['**/*', '!**/__pycache__/**']
+# The update feed (src/main/updates.ts sets it at run time too); electron-builder writes latest.yml for each release.
+publish:
+  provider: generic
+  url: https://llamarun.krishbaidya.me/api/v1/updates/${os}/${arch}
 protocols:
   - name: Llama Run
     schemes: [llama-run]

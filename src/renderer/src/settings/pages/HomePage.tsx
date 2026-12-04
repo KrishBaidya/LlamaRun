@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { Boxes, ExternalLink, LogIn, RotateCcw, Save, Sparkles } from 'lucide-react'
+import { Boxes, Download, ExternalLink, Heart, LoaderCircle, LogIn, RefreshCw, RotateCcw, Save, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
-import type { Settings, UserProfile } from '@shared/types'
+import type { Settings, UpdateStatus, UserProfile } from '@shared/types'
 import { findModel, useModelCatalog } from '@/components/chat/ModelPicker'
 import { CapabilityIcons, ProviderIcon, modelSummary } from '@/components/models/model-meta'
 import { Badge } from '@/components/ui/badge'
@@ -14,11 +14,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Separator } from '@/components/ui/separator'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
-import { api, useProfile, useSettings } from '@/hooks/use-llamarun'
+import { api, useIpcEvent, useProfile, useSettings } from '@/hooks/use-llamarun'
 import { cn, errorMessage } from '@/lib/utils'
-import heart from '@/assets/heart.gif'
 import { Page, PageHeader, SettingRow } from '../components'
 import { HotkeyRecorder, prettyAccelerator } from '../HotkeyRecorder'
+import { SyncCard } from '../SyncCard'
 
 type Draft = Pick<
   Settings,
@@ -92,7 +92,7 @@ function AccountCard({ profile }: { profile: UserProfile }) {
         <CardHeader>
           <CardTitle>Account</CardTitle>
           <CardDescription>
-            Sign in to use cloud models like Gemini and OpenAI. The free plan includes 200 messages a month.
+            Sign in to use cloud models like Gemini and OpenAI. The free plan includes 200 cloud model requests a month.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -130,7 +130,7 @@ function AccountCard({ profile }: { profile: UserProfile }) {
         {usage ? (
           <div className="flex flex-col gap-1.5">
             <div className="flex items-baseline justify-between gap-3 text-xs">
-              <span className="font-medium">Cloud messages this month</span>
+              <span className="font-medium">Cloud model requests this month</span>
               <span className="text-muted-foreground tabular-nums">
                 {usage.used.toLocaleString()} / {usage.limit.toLocaleString()}
               </span>
@@ -138,7 +138,7 @@ function AccountCard({ profile }: { profile: UserProfile }) {
             <div
               className="relative h-1.5 overflow-hidden rounded-full bg-muted"
               role="progressbar"
-              aria-label="Cloud messages used"
+              aria-label="Cloud model requests used"
               aria-valuemin={0}
               aria-valuemax={usage.limit}
               aria-valuenow={usage.used}
@@ -237,6 +237,7 @@ export function HomePage() {
       />
 
       {profile && <AccountCard profile={profile} />}
+      {profile?.signedIn && <SyncCard />}
 
       <Card>
         <CardHeader>
@@ -279,7 +280,7 @@ export function HomePage() {
             title="Global shortcut"
             description={
               activeHotkey !== undefined && settings.hotkey !== activeHotkey ? (
-                <span className="text-amber-600 dark:text-amber-400">
+                <span className="text-warning">
                   {activeHotkey
                     ? `${prettyAccelerator(settings.hotkey).join('+')} is used by another app, so ${prettyAccelerator(activeHotkey).join('+')} is active instead.`
                     : 'This shortcut could not be registered. Choose another one.'}
@@ -313,7 +314,11 @@ export function HomePage() {
             </Select>
           </SettingRow>
           <Separator />
-          <SettingRow title="Animation Opacity" description="Strength of the gradient shown while a response is generating.">
+          <SettingRow title="Tinted glass" description="Plum-tinted glass instead of the neutral grey. Only the colours change, in every window, straight away.">
+            <Switch checked={settings?.tintedGlass === true} onCheckedChange={(v) => void update({ tintedGlass: v })} />
+          </SettingRow>
+          <Separator />
+          <SettingRow title="Animation Opacity" description="Strength of the glow shown while a response is generating in the hotkey overlay.">
             <Slider
               className="w-48"
               min={0}
@@ -359,7 +364,7 @@ export function HomePage() {
         <CardHeader className="pb-2">
           <CardTitle>Long conversations</CardTitle>
           <CardDescription>
-            Like Claude, Llama Run summarises older messages when a chat nears its model's context window, so long chats keep
+            Like Claude, Llama Run summarises older messages when a chat nears its model's context window (or 120K tokens, whichever comes first), so long chats keep
             working. Each model has its own window; set per-model overrides on the Models page. Type <code>/compact</code> in a
             chat to do it now.
           </CardDescription>
@@ -398,12 +403,57 @@ export function HomePage() {
         </CardContent>
       </Card>
 
+      <UpdatesCard />
+
       <footer className="flex items-center justify-center gap-1.5 pt-2 text-sm text-muted-foreground">
-        Made with <img src={heart} alt="love" className="size-5" /> by
+        Made with <Heart aria-label="love" className="size-4 animate-pulse fill-primary text-primary" /> by
         <button className="text-primary hover:underline" onClick={() => void api.app.openExternal('https://github.com/krishbaidya')}>
           Krish Baidya
         </button>
       </footer>
     </Page>
+  )
+}
+
+/** The running version and app updates: checked in the background, installed when you restart. */
+function UpdatesCard() {
+  const [status, setStatus] = useState<UpdateStatus | null>(null)
+  useEffect(() => void api.updates.status().then(setStatus), [])
+  useIpcEvent('updates:changed', setStatus)
+  if (!status) return null
+  const note =
+    status.state === 'unsupported'
+      ? 'A development build: it doesn’t update itself.'
+      : status.state === 'checking'
+        ? 'Looking for a new version…'
+        : status.state === 'downloading'
+          ? `Downloading ${status.available ?? 'the new version'}${status.progress ? ` · ${status.progress}%` : ''}`
+          : status.state === 'ready'
+            ? `Version ${status.available} is ready. It installs when you restart (or next time you quit).`
+            : status.state === 'error'
+              ? `Couldn’t check for updates: ${status.error ?? 'unknown error'}`
+              : status.checkedAt
+                ? 'You have the latest version.'
+                : 'Updates download in the background and install when you restart.'
+  return (
+    <Card className="gap-0">
+      <CardHeader className="pb-2">
+        <CardTitle>Updates</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <SettingRow title={`Llama Run ${status.version}`} description={note}>
+          {status.state === 'ready' ? (
+            <Button onClick={() => void api.updates.install()}>
+              <Download /> Restart to update
+            </Button>
+          ) : status.state === 'unsupported' ? null : (
+            <Button variant="outline" disabled={status.state === 'checking' || status.state === 'downloading'} onClick={() => void api.updates.check().then(setStatus)}>
+              {status.state === 'checking' || status.state === 'downloading' ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+              Check for updates
+            </Button>
+          )}
+        </SettingRow>
+      </CardContent>
+    </Card>
   )
 }

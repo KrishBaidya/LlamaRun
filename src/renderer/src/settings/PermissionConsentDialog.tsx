@@ -57,10 +57,14 @@ export function PermissionConsentDialog({
                 {request.name} {request.version} by {request.author || 'an unknown author'}
               </DialogDescription>
             </DialogHeader>
+            <p className="text-xs text-muted-foreground">
+              Full access: plugins are Python programs that run on your computer. The permissions below stop accidents and show what it does, but they
+              can't contain a plugin written to get around them, so install plugins you trust.
+            </p>
 
             {request.permissions.length === 0 ? (
               <div className="flex items-center gap-3 rounded-lg border px-3 py-3 text-sm">
-                <ShieldCheck className="size-4 text-emerald-500" />
+                <ShieldCheck className="size-4 text-success" />
                 This plugin doesn't need any permissions. It can only use its own data folder.
               </div>
             ) : (
