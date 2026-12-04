@@ -16,7 +16,7 @@ vi.mock('../src/main/plugins/host', async (importOriginal) => {
 })
 
 import { markFromStore } from '../src/main/plugins/storeOrigin'
-import { answerOffer, appOnAccount, forgetAppOffers, noteAccountApp, offerPending, offerSyncedApp, type OfferDeps } from '../src/main/sync/appOffers'
+import { answerOffer, appOnAccount, forgetAppOffers, noteAccountApp, offerPending, offerSyncedApp, setOffersAccount, type OfferDeps } from '../src/main/sync/appOffers'
 import { pluginsAdapter, syncedPlugins } from '../src/main/sync/kinds'
 import { idOf } from '../src/main/sync/records'
 
@@ -100,5 +100,26 @@ describe('installed apps on the other computer', () => {
     await pluginsAdapter.apply(idOf('plugin', 'radio'), { id: 'radio', version: '2.0.0' })
     expect(offerPending('radio')).toBe(false)
     expect((await syncedPlugins()).find((p) => p.id === 'radio')).toEqual({ id: 'radio', version: '2.0.0' })
+  })
+
+  it("keeps each account's flags and offers to itself, and forgets a removed plugin for all of them", () => {
+    let who: string | null = 'alice'
+    setOffersAccount(() => who)
+    try {
+      noteAccountApp('notes', true, false)
+      expect(offerPending('notes')).toBe(true)
+      who = 'bob'
+      expect(offerPending('notes') || appOnAccount('notes')).toBe(false)
+      noteAccountApp('notes', true, false)
+      answerOffer('notes', false)
+      who = 'alice'
+      expect(offerPending('notes')).toBe(true)
+      forgetAppOffers('notes')
+      expect(offerPending('notes') || appOnAccount('notes')).toBe(false)
+      who = 'bob'
+      expect(appOnAccount('notes')).toBe(false)
+    } finally {
+      setOffersAccount(() => null)
+    }
   })
 })

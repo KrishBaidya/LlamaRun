@@ -9,6 +9,7 @@ import { userDataPath } from '../paths'
  *
  * What this computer lists for a plugin is "an app here, or an app on the account as last pulled", so a
  * computer that hasn't installed the app (or said no) doesn't push the flag away from the account.
+ * All of it is kept per account, so a flag pulled for one account is never offered or sent for another.
  */
 interface Offers {
   /** Plugins the account says are apps somewhere, as last pulled. */
@@ -22,13 +23,25 @@ interface Offers {
 const file = (): string => userDataPath('sync-app-offers.json')
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 
+let signedIn: () => string | null = () => null
+/** Who is signed in: what the account has, and what was offered or declined, are each account's own. */
+export function setOffersAccount(fn: () => string | null): void {
+  signedIn = fn
+}
+
+type Stored = { accounts?: Record<string, Partial<Record<keyof Offers, unknown>>> }
+const all = (): Record<string, Partial<Record<keyof Offers, unknown>>> => {
+  const raw = readJson<Stored>(file(), {})
+  return raw && typeof raw === 'object' && raw.accounts && typeof raw.accounts === 'object' ? raw.accounts : {}
+}
+
 function read(): Offers {
-  const raw = readJson<Partial<Record<keyof Offers, unknown>>>(file(), {})
+  const raw = all()[signedIn() ?? '']
   return { account: strings(raw?.account), pending: strings(raw?.pending), declined: strings(raw?.declined) }
 }
 
 function save(o: Offers): void {
-  writeJson(file(), o)
+  writeJson(file(), { accounts: { ...all(), [signedIn() ?? '']: o } })
 }
 
 const without = (list: string[], id: string): string[] => list.filter((x) => x !== id)
@@ -66,11 +79,17 @@ export function answerOffer(pluginId: string, installed: boolean): void {
   save(o)
 }
 
-/** The plugin left this computer. */
+/** The plugin left this computer: forgotten for every account. */
 export function forgetAppOffers(pluginId: string): void {
-  const o = read()
-  if (![o.account, o.pending, o.declined].some((l) => l.includes(pluginId))) return
-  save({ account: without(o.account, pluginId), pending: without(o.pending, pluginId), declined: without(o.declined, pluginId) })
+  const accounts = all()
+  let changed = false
+  for (const [key, raw] of Object.entries(accounts)) {
+    const o: Offers = { account: strings(raw?.account), pending: strings(raw?.pending), declined: strings(raw?.declined) }
+    if (![o.account, o.pending, o.declined].some((l) => l.includes(pluginId))) continue
+    accounts[key] = { account: without(o.account, pluginId), pending: without(o.pending, pluginId), declined: without(o.declined, pluginId) }
+    changed = true
+  }
+  if (changed) writeJson(file(), { accounts })
 }
 
 export interface OfferDeps {

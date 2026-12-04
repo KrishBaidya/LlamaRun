@@ -9,6 +9,7 @@ import { settings } from '../settings'
 import { skillStore } from '../skills/store'
 import { SyncEngine, type SyncState, type SyncStorage } from './engine'
 import { adapters, localOnlyChats, PREFERENCES_ID, setSyncAccount, SYNCED_SETTINGS } from './kinds'
+import { setOffersAccount } from './appOffers'
 
 /** sync.json: how far each kind has synced, and what each record looked like then. */
 const fileStorage: SyncStorage = {
@@ -17,6 +18,7 @@ const fileStorage: SyncStorage = {
 }
 
 setSyncAccount(() => auth.accountId())
+setOffersAccount(() => auth.accountId())
 
 export const sync = new SyncEngine(
   adapters(),
