@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
-import { BadgeCheck, Globe, KeyRound, LoaderCircle, LogIn, Plug, Plus, RefreshCw, Search, Terminal, Trash2, Wrench } from 'lucide-react'
+import { BadgeCheck, Globe, KeyRound, LoaderCircle, LogIn, LogOut, Plug, Plus, RefreshCw, Search, Terminal, Trash2, Wrench } from 'lucide-react'
 import { toast } from 'sonner'
 import type { McpDirectoryServer, McpServerConfig, McpServerStatus } from '@shared/types'
 import { SEARCH_DEBOUNCE_MS } from '@shared/constants'
@@ -139,6 +139,17 @@ function InstalledServers({ onAdd }: { onAdd: () => void }) {
               {status?.state === 'signin' && (
                 <Button size="sm" variant="outline" onClick={() => void api.mcp.signIn(s.name).catch((err) => toast.error(errorMessage(err)))}>
                   <LogIn /> Sign in
+                </Button>
+              )}
+              {/* Also when it failed or is off: an error may be the saved sign-in being refused, which signing out fixes. */}
+              {s.mcpType !== 'STDIO' && (status?.state === 'connected' || status?.state === 'error' || status?.state === 'disabled' || s.disabled) && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  title="Sign out (forgets this server’s sign-in)"
+                  onClick={() => void api.mcp.signOut(s.name).catch((err) => toast.error(errorMessage(err)))}
+                >
+                  <LogOut />
                 </Button>
               )}
               <Switch

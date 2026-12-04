@@ -6,8 +6,8 @@ LlamaRun plugins are Python packages that hook into chats, talk to your models i
 - Examples:
   - [`examples/plugins/prompt_logger`](../examples/plugins/prompt_logger) uses the chat hooks and a settings page.
   - [`examples/plugins/ui_showcase`](../examples/plugins/ui_showcase) uses every kind of UI and exposes a service to other plugins.
-  - Edith, the voice assistant in the LlamaRunPythonSamples repository, uses `chats`, MCP tools, a HUD, a settings page and a global shortcut.
-  - Plugin Creator, also in LlamaRunPythonSamples, gives models tools to find and add MCP servers, and to write and install plugins.
+  - Edith, the voice assistant in `plugins/edith`, uses `chats`, MCP tools, a HUD, a settings page and a global shortcut.
+  - Plugin Creator, in `plugins/plugin_creator`, gives models tools to find and add MCP servers, and to write and install plugins.
 
 ## Quick start
 
@@ -568,7 +568,7 @@ count = llamarun.plugins.get("ui_showcase").add_note("from another plugin")
 llamarun.plugins.available()              # your dependencies, whether they run, and what they expose
 ```
 
-Arguments and return values must be JSON-serialisable. Errors come back as `PluginError`, and calls time out after 60 s (`plugins.get(module, timeout=…)`).
+Arguments and return values must be JSON-serialisable. Errors come back as `PluginError`, and calls time out after 60 s (`plugins.get(module, timeout=…)`). Inside an exposed method, `llamarun.plugins.caller()` says who called it: `"app"` for Llama Run itself, or the calling plugin's module. A service only Llama Run should use (one that spends your plugin's model allowance, say) can refuse other callers.
 
 ### Events
 

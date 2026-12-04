@@ -7,7 +7,7 @@ import type { McpServerConfig } from '../src/shared/types'
 /** The server's /api/v1/sync/{kind}, in memory, with the same last-writer-wins rule. */
 function fakeServer() {
   let seq = 0
-  const kinds = new Map<string, Map<string, { id: string; updatedAt: number; deleted: boolean; data?: string; seq: number }>>()
+  const kinds = new Map<string, Map<string, { id: string; updatedAt: number; deleted: boolean; data?: string; tooLarge?: boolean; seq: number }>>()
   const kind = (k: string) => kinds.get(k) ?? kinds.set(k, new Map()).get(k)!
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   const fetch = vi.fn(async (input: string, init?: RequestInit) => {
@@ -19,15 +19,19 @@ function fakeServer() {
       const records = [...kind(name).values()].filter((r) => r.seq > after).sort((a, b) => a.seq - b.seq)
       return json({ records: records.map(({ seq: _s, ...r }) => r), cursor: records.at(-1)?.seq ?? after, more: false })
     }
-    const results = (body.records as { id: string; updatedAt: number; deleted?: boolean; data?: string }[]).map((r) => {
+    const results = (body.records as { id: string; updatedAt: number; deleted?: boolean; data?: string }[]).map((pushed) => {
+      // A clock more than five minutes ahead is kept at the server's time, as the real server does.
+      const r = pushed.updatedAt > Date.now() + 5 * 60_000 ? { ...pushed, updatedAt: Date.now() } : pushed
       const old = kind(name).get(r.id)
       if (old && old.updatedAt >= r.updatedAt) return { id: r.id, status: 'stale' }
       kind(name).set(r.id, { id: r.id, updatedAt: r.updatedAt, deleted: !!r.deleted, ...(r.data ? { data: r.data } : {}), seq: ++seq })
-      return { id: r.id, status: 'applied' }
+      return { id: r.id, status: 'applied', updatedAt: r.updatedAt }
     })
     return json({ cursor: seq, results })
   })
-  return { fetch, stored: (k: string) => [...kind(k).values()] }
+  /** A record stored before the size limits: pulled without its data. */
+  const tooLarge = (k: string, id: string) => kind(k).set(id, { id, updatedAt: 1, deleted: false, tooLarge: true, seq: ++seq })
+  return { fetch, tooLarge, stored: (k: string) => [...kind(k).values()] }
 }
 
 interface Chat {
@@ -104,6 +108,25 @@ describe('MCP servers on other computers', () => {
     expect(redactServer({ name: 'x', mcpType: 'SSE', data: { URL: 'https://user:pw@mcp.example.com/sse?api_key=k&team=1' } }).data.URL).toBe('https://mcp.example.com/sse?api_key=&team=1')
   })
 
+  it('leave without credentials in connection strings, positional arguments or oddly named variables', () => {
+    const db: McpServerConfig = {
+      name: 'db',
+      mcpType: 'STDIO',
+      data: {
+        Command: 'npx',
+        Arguments: ['server-postgres', 'postgres://admin:hunter2@db.internal/app', 'ghp_0123456789abcdefABCDEF0123456789abcd', '--dsn=https://k@sentry.io/1', './data'],
+        EnvironmentVariables: { DATABASE_URL: 'postgres://admin:hunter2@db.internal/app', GITHUB_PAT: 'x', SLACK_HOOK: 'https://hooks.slack.com/services/T0/B0/abcdefghijklmnopqrstuvwx1234567890', HOME_URL: 'https://example.com' },
+        URL: null
+      }
+    }
+    const synced = redactServer(db)
+    expect(JSON.stringify(synced)).not.toMatch(/hunter2|ghp_0123|k@sentry/)
+    expect(synced.data.Arguments).toEqual(['server-postgres', 'postgres://db.internal/app', '', '--dsn=', './data'])
+    expect(synced.data.EnvironmentVariables).toMatchObject({ DATABASE_URL: 'postgres://db.internal/app', GITHUB_PAT: '', SLACK_HOOK: '', HOME_URL: 'https://example.com' })
+    // Back on this computer, its own values stay.
+    expect(withLocalSecrets(synced, db).data).toEqual(db.data)
+  })
+
   it('arrive keeping the keys this computer already has', () => {
     const changed = redactServer({ ...server, data: { ...server.data, EnvironmentVariables: { GITHUB_TOKEN: 'other', LOG_LEVEL: 'debug' } } })
     expect(withLocalSecrets(changed, server).data).toMatchObject({
@@ -134,6 +157,46 @@ describe('sync with the account', () => {
     // The computer that signs in takes the account's settings.
     expect(b.prefs.selectedModel).toBe('gemini-4-neon')
     expect(a.engine.status()).toMatchObject({ state: 'idle' })
+  })
+
+  it('measures records in bytes the way the server does, so non-English chats don’t overflow a request', async () => {
+    const server = fakeServer()
+    vi.stubGlobal('fetch', server.fetch)
+    const a = make()
+    // 1.2 million characters but 3.6 MB: over the server's per-record limit.
+    a.chats.set('big', { id: 'big', title: 'Too big', updatedAt: 1000, text: 'あ'.repeat(1_200_000) })
+    // 0.9 million characters each, 1.8 MB: fine alone, but two don't fit in one request.
+    a.chats.set('h1', { id: 'h1', title: 'One', updatedAt: 1000, text: 'é'.repeat(900_000) })
+    a.chats.set('h2', { id: 'h2', title: 'Two', updatedAt: 1000, text: 'é'.repeat(900_000) })
+    await a.engine.syncNow()
+    expect(server.stored('chats').map((r) => r.id).sort()).toEqual(['h1', 'h2'])
+    const chatPushes = server.fetch.mock.calls.filter(([url, init]) => String(url).endsWith('/chats') && init?.method === 'POST')
+    expect(chatPushes.length).toBe(2)
+  })
+
+  it('remembers the version the server kept, so a computer whose clock was ahead still takes later edits', async () => {
+    const server = fakeServer()
+    vi.stubGlobal('fetch', server.fetch)
+    const a = make()
+    const b = make()
+    // A's clock is a day ahead when it saves the chat.
+    a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: Date.now() + 86_400_000, text: 'v1' })
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    b.chats.set('c1', { ...b.chats.get('c1')!, updatedAt: Date.now() + 1000, text: 'v2 from B' })
+    await b.engine.syncNow()
+    await a.engine.syncNow()
+    expect(a.chats.get('c1')?.text).toBe('v2 from B')
+  })
+
+  it('passes a record the account stored before the size limits, and counts it as too large', async () => {
+    const server = fakeServer()
+    vi.stubGlobal('fetch', server.fetch)
+    server.tooLarge('chats', 'huge')
+    const a = make()
+    const status = await a.engine.syncNow()
+    expect(a.chats.has('huge')).toBe(false)
+    expect(status.skipped).toBe(1)
   })
 
   it('does nothing while signed out', async () => {
@@ -209,6 +272,41 @@ describe('sync with the account', () => {
     expect(server.stored('chats')[0].deleted).toBe(false)
   })
 
+  it('stops a round when another account signs in while it runs, so nothing of the first goes to the second', async () => {
+    const server = fakeServer()
+    const a = make('first@example.com')
+    a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: 1000, text: 'mine' })
+    // The second account signs in while the first pull is on its way back.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        const res = await server.fetch(input, init)
+        a.me.account = 'second@example.com'
+        return res
+      })
+    )
+    await a.engine.syncNow()
+    expect(server.fetch.mock.calls.filter((c) => (c[1]?.method ?? 'GET') === 'POST')).toEqual([])
+    expect(a.engine.status().error).toBeUndefined()
+  })
+
+  it('keeps the first account’s record held when the second account has it deleted', async () => {
+    const first = fakeServer()
+    vi.stubGlobal('fetch', first.fetch)
+    const a = make('first@example.com')
+    a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: 1000, text: 'first' })
+    await a.engine.syncNow()
+
+    const second = fakeServer()
+    await second.fetch('https://x/api/v1/sync/chats', { method: 'POST', body: JSON.stringify({ records: [{ id: 'c1', updatedAt: 500, deleted: true }] }) })
+    vi.stubGlobal('fetch', second.fetch)
+    a.me.account = 'second@example.com'
+    await a.engine.syncNow()
+    await a.engine.syncNow()
+    expect(second.stored('chats')).toEqual([expect.objectContaining({ id: 'c1', deleted: true })])
+    expect(a.chats.get('c1')?.text).toBe('first')
+  })
+
   it('starts over when a different account signs in, without deleting anything from the first one', async () => {
     const first = fakeServer()
     vi.stubGlobal('fetch', first.fetch)
@@ -219,9 +317,17 @@ describe('sync with the account', () => {
     const second = fakeServer()
     vi.stubGlobal('fetch', second.fetch)
     a.me.account = 'second@example.com'
-    a.chats.delete('c1')
+    // The first account's chat is still on this computer: it stays here and never reaches the second account.
     await a.engine.syncNow()
     expect(second.stored('chats')).toEqual([])
     expect(first.stored('chats')[0].deleted).toBe(false)
+    expect(a.chats.get('c1')?.text).toBe('v1')
+
+    // Edited while the second account is signed in: still the first account's.
+    a.chats.set('c1', { ...a.chats.get('c1')!, text: 'v2', updatedAt: 2000 })
+    // What the second account makes here is its own.
+    a.chats.set('c2', { id: 'c2', title: 'Mine', updatedAt: 3000, text: 'second' })
+    await a.engine.syncNow()
+    expect(second.stored('chats').map((r) => r.id)).toEqual(['c2'])
   })
 })

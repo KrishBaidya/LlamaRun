@@ -7,7 +7,7 @@ import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.j
 import type { McpAppRef, McpAppResource, McpServerConfig, McpServerStatus, McpToolInfo, SlashCommand } from '@shared/types'
 import { cleanCsp, MCP_APP_MIME, MCP_APPS_EXTENSION, toolUiMeta, type McpAppToolMeta } from '@shared/mcpApps'
 import { loadMcpConfig, saveMcpConfig } from './config'
-import { forgetSignIn, McpOAuthProvider } from './oauth'
+import { endpointOf, forgetSignIn, McpOAuthProvider } from './oauth'
 
 /** A server that needs the user to sign in before it can connect. */
 class SignInNeeded extends Error {}
@@ -117,6 +117,12 @@ const fits = (v: unknown): boolean => {
  * Keeps one live client per configured server and caches its tool list,
  * so prompts and plugins don't reconnect on every generation.
  */
+/** A model-facing tool name pinned to the server and tool it was offered as. */
+export interface McpToolBinding {
+  server: string
+  tool: string
+}
+
 class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
   private connections = new Map<string, Connection>()
   private generation = 0
@@ -130,13 +136,31 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
   }
 
   /**
-   * Every connected server's tools, each name once: when two servers offer the
-   * same name (two copies of one server, say), the first keeps it. Models reject
-   * repeated names, and a call by name could only reach the first anyway.
+   * Every connected server's tools, each name once. When two servers offer the same name (two
+   * services with a `search`), the first keeps it and the others go by `<server>_<name>`, so the model
+   * can reach each one; models reject repeated names.
    */
   tools(): McpToolInfo[] {
+    return this.addressed().map((a) => (a.name === a.tool.name ? a.tool : { ...a.tool, name: a.name }))
+  }
+
+  /** Each model-facing tool name with its connection and the server's own name for the tool. */
+  private addressed(): { name: string; tool: McpToolInfo; conn: Connection }[] {
     const seen = new Set<string>()
-    return [...this.connections.values()].flatMap((c) => c.tools.filter((t) => !seen.has(t.name) && seen.add(t.name)))
+    const out: { name: string; tool: McpToolInfo; conn: Connection }[] = []
+    for (const conn of this.connections.values()) {
+      for (const tool of conn.tools) {
+        let name = tool.name
+        if (seen.has(name)) {
+          const base = `${tool.server.replace(/[^A-Za-z0-9_-]/g, '_')}_${tool.name}`.slice(0, 64)
+          name = base
+          for (let n = 2; seen.has(name); n++) name = `${base.slice(0, 64 - String(n).length - 1)}_${n}`
+        }
+        seen.add(name)
+        out.push({ name, tool, conn })
+      }
+    }
+    return out
   }
 
   /**
@@ -219,16 +243,46 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     await this.connect(config, this.generation, true)
   }
 
-  /** Forgets a server's sign-in and reconnects it (it then asks to sign in again). */
+  /** Forgets a server's sign-in and reconnects that server alone (it then asks to sign in again); the others stay connected. */
   async signOut(name: string): Promise<void> {
     forgetSignIn(name)
-    await this.start()
+    const config = loadMcpConfig().find((s) => s.name === name)
+    const conn = this.connections.get(name)
+    if (!config || !conn || config.disabled) return
+    await conn.client?.close().catch(() => undefined)
+    conn.client = undefined
+    conn.tools = []
+    conn.status = { name, state: 'connecting', toolCount: 0 }
+    this.emitChanged()
+    await this.connect(config, this.generation, false)
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<McpToolResult> {
-    const conn = [...this.connections.values()].find((c) => c.tools.some((t) => t.name === name))
-    if (!conn?.client) throw new Error(`MCP tool not found: ${name}`)
-    const result = await conn.client.callTool({ name, arguments: args })
+  /** Which server, and which of its tools, a model-facing name stands for right now. */
+  binding(called: string): McpToolBinding | undefined {
+    const found = this.addressed().find((a) => a.name === called)
+    return found && { server: found.conn.config.name, tool: found.tool.name }
+  }
+
+  /**
+   * Calls a tool by its model-facing name. With `bound` (what the name stood for when the model was
+   * offered it), the call goes to that server's tool or nowhere: names shift when a server is turned
+   * off or reconnects, and a call must never reach a different service than the one offered.
+   */
+  async callTool(called: string, args: Record<string, unknown>, bound?: McpToolBinding): Promise<McpToolResult> {
+    let conn: Connection | undefined
+    let name: string
+    if (bound) {
+      conn = this.connections.get(bound.server)
+      if (!conn?.client || !conn.tools.some((t) => t.name === bound.tool)) throw new Error(`${called} isn't available anymore: ${bound.server} was turned off or disconnected.`)
+      name = bound.tool
+    } else {
+      const found = this.addressed().find((a) => a.name === called)
+      conn = found?.conn
+      if (!found || !conn?.client) throw new Error(`MCP tool not found: ${called}`)
+      name = found.tool.name
+    }
+    const client = conn.client!
+    const result = await client.callTool({ name, arguments: args })
     const content = (result.content as unknown[]) ?? []
     const uri = conn.ui?.get(name)?.resourceUri
     if (!uri) return { content, isError: Boolean(result.isError) }
@@ -369,7 +423,7 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
       } else {
         if (!config.data.URL) throw new Error('No URL configured')
         const url = new URL(config.data.URL)
-        const auth = new McpOAuthProvider(config.name, interactive)
+        const auth = new McpOAuthProvider(config.name, interactive, undefined, endpointOf(config.data.URL))
         // Waits for the browser, then finishes signing in on the transport that asked.
         const finish = async (transport: { finishAuth(code: string): Promise<void> }): Promise<void> => {
           if (!interactive || !auth.code) throw new SignInNeeded('Sign in to use this server.')
@@ -417,7 +471,20 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
           }
         }
       }
-      const listed = await client.listTools()
+      // Every page of tools and prompts, and tools only from a server that has them: a server with
+      // prompts only (slash commands) may not answer tools/list at all.
+      const caps = client.getServerCapabilities()
+      const listed: { tools: Awaited<ReturnType<typeof client.listTools>>['tools'] } = { tools: [] }
+      if (caps?.tools || !caps?.prompts) {
+        const cursors = new Set<string>()
+        let cursor: string | undefined
+        do {
+          const page = await client.listTools(cursor ? { cursor } : undefined)
+          listed.tools.push(...page.tools)
+          cursor = page.nextCursor && !cursors.has(page.nextCursor) ? page.nextCursor : undefined
+          if (cursor) cursors.add(cursor)
+        } while (cursor)
+      }
       for (const t of listed.tools) {
         ui.set(t.name, toolUiMeta(t._meta))
         const schema = (t.inputSchema ?? {}) as Record<string, unknown>
@@ -439,9 +506,17 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
           inputSchema: t.inputSchema as Record<string, unknown>,
           ...(t.annotations?.readOnlyHint === true ? { readOnly: true } : {})
         }))
-      if (client.getServerCapabilities()?.prompts) {
-        const listed = await client.listPrompts().catch(() => null)
-        prompts = (listed?.prompts ?? []).map((p) => ({
+      if (caps?.prompts) {
+        const all: NonNullable<Awaited<ReturnType<typeof client.listPrompts>>>['prompts'] = []
+        const cursors = new Set<string>()
+        let cursor: string | undefined
+        do {
+          const page = await client.listPrompts(cursor ? { cursor } : undefined).catch(() => null)
+          all.push(...(page?.prompts ?? []))
+          cursor = page?.nextCursor && !cursors.has(page.nextCursor) ? page.nextCursor : undefined
+          if (cursor) cursors.add(cursor)
+        } while (cursor)
+        prompts = all.map((p) => ({
           name: p.name,
           description: p.description ?? '',
           args: (p.arguments ?? []).map((a) => ({ name: a.name, required: Boolean(a.required) }))

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { PluginPermission } from '@shared/types'
@@ -162,7 +162,11 @@ export interface TestRun {
  * Runs the tests against a copy of a plugin (a staged change, a regenerated plugin) in its own process,
  * with every effect refused and recorded. The process gets a fresh data folder.
  */
-export async function runMinedTests(folder: string, tests: MinedTest[], grants: PluginPermission[], settings: Record<string, unknown> = {}): Promise<TestRun> {
+/**
+ * `deps`: the installed plugin's packages (.deps), for a staged copy that has none of its own, so a change
+ * that imports a library the plugin already uses loads the way it will once installed.
+ */
+export async function runMinedTests(folder: string, tests: MinedTest[], grants: PluginPermission[], settings: Record<string, unknown> = {}, deps?: string): Promise<TestRun> {
   const run: TestRun = { passed: 0, failed: [] }
   if (!tests.length) return run
   const data = mkdtempSync(join(tmpdir(), 'llamarun-mined-'))
@@ -170,7 +174,7 @@ export async function runMinedTests(folder: string, tests: MinedTest[], grants: 
   writeFileSync(watchFile, JSON.stringify({ abort: true, home: homedir() }))
   const proc = spawn(
     pythonExecutable(),
-    ['-I', '-X', 'utf8', '-B', '-u', join(sdkDir(), 'plugin_host.py'), '--plugin', folder, '--data', join(data, 'd'), '--grants', grants.join(','), '--watch', watchFile],
+    ['-I', '-X', 'utf8', '-B', '-u', join(sdkDir(), 'plugin_host.py'), '--plugin', folder, '--data', join(data, 'd'), '--grants', grants.join(','), '--watch', watchFile, ...(deps && existsSync(deps) ? ['--deps', deps] : [])],
     { env: pluginEnv(grants, join(data, 'd')), cwd: data, windowsHide: true }
   )
   // The plugin may ask the app for things while it loads or runs: its saved settings, as in a normal run; everything else gets an empty answer.

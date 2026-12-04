@@ -29,6 +29,7 @@ import { attachContextMenu } from './windows/contextMenu'
 import { createOverlay, markQuitting, showOverlay } from './windows/overlay'
 import { stopAll as stopProcesses } from './assistant/processes'
 import { describeDays, describeUsage, usageStore } from './usage'
+import { flushReach } from './plugins/reach'
 import { modelCatalog } from './llm'
 import { openSettings } from './windows/settings'
 import { startApprovalNotices } from './notify'
@@ -169,6 +170,7 @@ if (process.argv.includes(UNINSTALL_SHORTCUTS_ARG)) {
     stopProcesses()
     channelHub.stop()
     usageStore.flush()
+    flushReach()
     // Give plugins their on_unload, close MCP servers, stop the computer-use driver and flush analytics before exiting.
     void Promise.allSettled([pluginHost.stop(), mcp.stop(), closeDriver(), analytics.shutdown()]).finally(() => app.quit())
   })

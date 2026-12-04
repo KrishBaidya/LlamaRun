@@ -33,7 +33,7 @@ import { iconPath, logsDir, pluginDataDir, pluginsDir, pythonExecutable } from '
 import { settings } from '../settings'
 import { openChatWindow } from '../windows/chat'
 import { Broker, type BrokerPeer } from './broker'
-import { installPlugin, removePluginFolder } from './install'
+import { installPlugin, installRequirements, removePluginFolder } from './install'
 import { confirmPluginInstall, directoryServer, listServers, requestMcpServer, searchDirectory } from './installRequests'
 import { searchMarketplace } from './marketplace'
 import { orderPlugins, readManifest, type PluginManifest } from './manifest'
@@ -60,6 +60,7 @@ import { openSettings } from '../windows/settings'
 import { pluginSettings } from './ui/settingsForms'
 import { attachmentFiles, renderedHtml, SurfaceRegistry } from './surfaces'
 import { usageStore } from '../usage'
+import { forgetStorePlugin } from './storeOrigin'
 
 export interface BeforeGenerationResult {
   input_text: string
@@ -690,7 +691,19 @@ class PluginHost extends EventEmitter<{
    * Replaces a plugin's files while it's stopped (an update, a rollback, an improvement),
    * then starts it again. Returns how it came back.
    */
-  async swap(id: string, replace: () => void | Promise<void>): Promise<PluginInfo | undefined> {
+  swap(id: string, replace: () => void | Promise<void>): Promise<PluginInfo | undefined> {
+    // One swap per plugin at a time: an update, a rollback and a repair never stop, copy or restart over each other.
+    const before = this.swaps.get(id) ?? Promise.resolve()
+    const mine = before.catch(() => undefined).then(() => this.swapNow(id, replace))
+    const tail = mine.catch(() => undefined)
+    this.swaps.set(id, tail)
+    void tail.then(() => this.swaps.get(id) === tail && this.swaps.delete(id))
+    return mine
+  }
+
+  private swaps = new Map<string, Promise<unknown>>()
+
+  private async swapNow(id: string, replace: () => void | Promise<void>): Promise<PluginInfo | undefined> {
     await this.start()
     const record = this.records.get(id)
     // An update, repair or change reaches the installed app as it is: its window comes back on the new version.
@@ -740,6 +753,9 @@ class PluginHost extends EventEmitter<{
     const record = this.records.get(id)
     if (!record?.manifest) throw new Error(`Unknown plugin: ${id}`)
     const allowed = effectiveGrants(record.manifest.permissions, grants)
+    // A plugin installed without a review (synced from the user's other computer) gets its packages
+    // only now that it's approved.
+    if (!record.linked && existsSync(join(record.folder, 'requirements.txt')) && !existsSync(join(record.folder, '.deps'))) await installRequirements(record.folder)
     settings.set({ pluginGrants: { ...settings.get('pluginGrants'), [id]: allowed } })
     await this.restartPlugin(record)
     return this.list
@@ -767,6 +783,7 @@ class PluginHost extends EventEmitter<{
     delete enabled[id]
     delete grants[id]
     settings.set({ pluginsEnabled: enabled, pluginGrants: grants })
+    forgetStorePlugin(id)
     this.forget(id)
     return this.reload()
   }

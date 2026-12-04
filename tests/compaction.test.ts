@@ -37,4 +37,30 @@ describe('compaction', () => {
     expect(text).toContain('the end')
     expect(text).toContain('[…earlier part cut…]')
   })
+
+  // A large manual compaction kept only the newest part of what it covered, so the start was lost unread.
+  it('splits a stretch too long for one request into parts, oldest first, losing none of it', async () => {
+    const { transcriptChunks } = await import('../src/main/chats/compact')
+    const messages = ['one', 'two', 'three', 'four'].map((w) => msg('user', w.repeat(10)))
+    const parts = transcriptChunks(messages, 70)
+    expect(parts.length).toBeGreaterThan(1)
+    expect(parts.flat()).toEqual(messages)
+  })
+
+  // Only the transcript was budgeted: with a long summary and instructions added, a full part went over.
+  it('keeps each whole request (summary so far, instructions and part) within the budget, covering every message', async () => {
+    const { nextCompactionRequest } = await import('../src/main/chats/compact')
+    const messages = Array.from({ length: 30 }, (_, i) => msg(i % 2 ? 'assistant' : 'user', `message ${i} `.repeat(40)))
+    const summary = 'Summary so far. '.repeat(300)
+    const max = 8000
+    const seen: number[] = []
+    for (let from = 0; from < messages.length; ) {
+      const { end, request } = nextCompactionRequest(messages, from, summary, 'Focus on the numbers', max)
+      expect(request.length).toBeLessThanOrEqual(max)
+      expect(end).toBeGreaterThan(from)
+      for (let i = from; i < end; i++) seen.push(i)
+      from = end
+    }
+    expect(seen).toEqual(messages.map((_, i) => i))
+  })
 })

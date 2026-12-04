@@ -38,7 +38,7 @@ from pathlib import Path  # noqa: E402
 from typing import Any, Callable, Dict, List, Optional  # noqa: E402
 
 import llamarun  # noqa: E402
-from llamarun import _rpc, _sandbox, app, chats, events, settings, tools, ui  # noqa: E402
+from llamarun import _rpc, _sandbox, app, chats, events, plugins, settings, tools, ui  # noqa: E402
 from llamarun.types import SessionContext, StopContext, TextGenerationContext, TextGenerationResult, ToolCallContext, ToolCallResult  # noqa: E402
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -258,6 +258,8 @@ class PluginRunner:
         #: Where failures go with their signature (the app keeps them in the plugin's health log).
         self._failure = failure
         self.folder = folder
+        #: Folders of installed packages besides the plugin's own .deps (a staged copy being tested uses the installed one's).
+        self.extra_paths: list = []
         self.data_dir = data_dir
         self.grants = frozenset(grants)
         self.debug = debug
@@ -326,7 +328,7 @@ class PluginRunner:
                 self.error = str(exc)
                 return self.info()
             _rpc.set_default_plugin(self.context())
-            for extra in (self.folder / ".deps", self.folder):
+            for extra in (self.folder / ".deps", *self.extra_paths, self.folder):
                 if extra.is_dir() and str(extra) not in sys.path:
                     sys.path.insert(0, str(extra))
             try:
@@ -534,13 +536,18 @@ class PluginRunner:
             f"on_app_open(), or name the action that opens it as \"app\": {{\"action\": ...}} in plugin.json."
         )
 
-    def call_service(self, method: str, args: List[Any], kwargs: Dict[str, Any]) -> Any:
+    def call_service(self, method: str, args: List[Any], kwargs: Dict[str, Any], caller: str = "") -> Any:
         if self.instance is None:
             raise RpcError(f"{self.name} is not loaded")
         attr = self.services.get(method)
         if attr is None:
             raise RpcError(f'{self.module} does not expose "{method}" (mark it with @llamarun.expose)')
-        return getattr(self.instance, attr)(*args, **kwargs)
+        # Who asked (Llama Run's "app" or a dependent plugin's module): llamarun.plugins.caller().
+        token = plugins._caller.set(caller)
+        try:
+            return getattr(self.instance, attr)(*args, **kwargs)
+        finally:
+            plugins._caller.reset(token)
 
     def _tool_specs(self) -> List[dict]:
         if self.instance is None:
@@ -626,6 +633,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--grants", default="unrestricted", help="comma-separated granted permissions")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--watch", default="", help="JSON file: where the plugin has reached before, and whether this version is armed")
+    parser.add_argument("--deps", default="", help="installed packages to use when the plugin folder has none (a staged copy being tested)")
     args = parser.parse_args(argv)
 
     folder = Path(args.plugin).resolve()
@@ -652,6 +660,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"[error] {report['message']}", file=sys.stderr)
 
     runner = PluginRunner(folder, data_dir, grants, debug=args.debug, log=log, failure=failure)
+    deps_dir = Path(args.deps).resolve() if args.deps else None
+    if deps_dir is not None and deps_dir.is_dir() and not (folder / ".deps").is_dir():
+        runner.extra_paths = [deps_dir]
     _rpc.set_default_plugin(runner.context())
 
     handlers: Dict[str, Callable[[dict], Any]] = {
@@ -671,7 +682,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "events.stop": lambda p: runner.stop(str(p.get("chat_id", "")), str(p.get("cwd", "")), str(p.get("response_text", "")), bool(p.get("again"))),
         "events.custom": lambda p: runner.custom(p["action"]),
         "events.deliver": lambda p: events._deliver(p["topic"], p.get("data"), p.get("source", "")),
-        "services.call": lambda p: runner.call_service(p["method"], p.get("args") or [], p.get("kwargs") or {}),
+        "services.call": lambda p: runner.call_service(p["method"], p.get("args") or [], p.get("kwargs") or {},
+                                                       str(p.get("caller") or "")),
         "tools.call": lambda p: runner.call_tool(str(p.get("name", "")), p.get("arguments") or {}),
         "settings.changed": lambda p: list(settings._apply(p.get("values") or {})),
         "ui.event": runner.ui_event,
@@ -714,7 +726,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # From here on the plugin's permissions apply, to the plugin and to the host alike.
     _sandbox.install(
         grants,
-        read_roots=[folder, _HERE, data_dir],
+        read_roots=[folder, _HERE, data_dir, *runner.extra_paths],
         write_roots=[data_dir, tmp],
         on_blocked=lambda permission, what: peer.notify(
             "sandbox.blocked", {"permission": permission, "detail": what}

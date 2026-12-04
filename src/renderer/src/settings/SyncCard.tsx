@@ -50,8 +50,10 @@ export function SyncCard() {
       <CardHeader className="pb-2">
         <CardTitle>Sync</CardTitle>
         <CardDescription>
-          Your settings, chats, MCP servers and skills are saved to your account, so every computer you sign in on has them. Keys, tokens and what may run without
-          asking stay on each computer.
+          Your settings, chats, skills, MCP servers you reach at a web address, and plugins from the store are saved to your account, so every computer you sign in
+          on has them. Local MCP servers (ones that run a command) and plugins built on this computer stay on this computer. Keys, tokens, plugin data and what
+          may run without asking stay on each computer too; a store plugin asks for its permissions on each computer, and a synced skill's scripts don't run until
+          you open the skill there.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col">

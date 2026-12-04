@@ -183,7 +183,7 @@ describe('publisher signatures', () => {
 
   it('accept a version signed with the publisher’s key and remember the key', () => {
     const p = pair()
-    expect(check('signed_one', '1.0.0', p.key, p.sign('signed_one', '1.0.0', sha))).toEqual({ signed: true })
+    expect(check('signed_one', '1.0.0', p.key, p.sign('signed_one', '1.0.0', sha))).toMatchObject({ signed: true })
     // Remembered: a listing that later drops the key still needs the signature.
     expect(() => check('signed_one', '1.0.1', undefined, undefined)).toThrow(/isn't signed/)
   })
@@ -203,13 +203,40 @@ describe('publisher signatures', () => {
     const p = pair()
     check('floored', '2.0.0', p.key, p.sign('floored', '2.0.0', sha, '1.5.0'), { minVersion: '1.5.0' })
     expect(() => check('floored', '1.4.0', p.key, p.sign('floored', '1.4.0', sha))).toThrow(/older than 1.5.0/)
-    expect(check('floored', '1.5.0', p.key, p.sign('floored', '1.5.0', sha))).toEqual({ signed: true })
+    expect(check('floored', '1.5.0', p.key, p.sign('floored', '1.5.0', sha))).toMatchObject({ signed: true })
     // The minimum is part of what's signed: a listing can't raise or drop it.
     expect(() => check('floored', '2.1.0', p.key, p.sign('floored', '2.1.0', sha, '2.0.0'), { minVersion: '1.0.0' })).toThrow(/doesn't match/)
   })
 
+  it('remember the key and floor only once the version installs, not when a download is only looked at', () => {
+    const p = pair()
+    const other = pair()
+    const looked = verifyPublisher({ id: 'looked_at', version: '1.0.0', listedKey: other.key, signature: other.sign('looked_at', '1.0.0', sha, '1.0.0'), sha256: sha, minVersion: '1.0.0' }, false)
+    expect(looked.signed).toBe(true)
+    // Dismissed: the real publisher's build still installs, at any version.
+    expect(check('looked_at', '0.9.0', p.key, p.sign('looked_at', '0.9.0', sha))).toMatchObject({ signed: true })
+    const installed = verifyPublisher({ id: 'looked_later', version: '1.0.0', listedKey: p.key, signature: p.sign('looked_later', '1.0.0', sha), sha256: sha }, false)
+    installed.commit()
+    expect(() => check('looked_later', '1.1.0', other.key, other.sign('looked_later', '1.1.0', sha))).toThrow(/publisher key changed/)
+  })
+
+  it('refuse a review left open while a newer version raised the floor or pinned another key', () => {
+    const p = pair()
+    const other = pair()
+    // v1 reviewed; meanwhile v2 installs with a signed minimum of 2.0.0.
+    const v1 = verifyPublisher({ id: 'stale_review', version: '1.0.0', listedKey: p.key, signature: p.sign('stale_review', '1.0.0', sha), sha256: sha }, false)
+    verifyPublisher({ id: 'stale_review', version: '2.0.0', listedKey: p.key, signature: p.sign('stale_review', '2.0.0', sha, '2.0.0'), sha256: sha, minVersion: '2.0.0' }, false).commit()
+    expect(() => v1.recheck()).toThrow(/older than 2.0.0/)
+    // An unsigned review once a key is pinned, or a review signed by another key.
+    const unsigned = verifyPublisher({ id: 'stale_key', version: '1.0.0', sha256: sha }, false)
+    const elsewhere = verifyPublisher({ id: 'stale_key', version: '1.0.0', listedKey: other.key, signature: other.sign('stale_key', '1.0.0', sha), sha256: sha }, false)
+    verifyPublisher({ id: 'stale_key', version: '1.1.0', listedKey: p.key, signature: p.sign('stale_key', '1.1.0', sha), sha256: sha }, false).commit()
+    expect(() => unsigned.recheck()).toThrow(/key changed/)
+    expect(() => elsewhere.recheck()).toThrow(/key changed/)
+  })
+
   it('let unsigned plugins through a reviewed install, but never update one by itself', () => {
-    expect(check('unsigned', '1.0.0', undefined, undefined)).toEqual({ signed: false })
+    expect(check('unsigned', '1.0.0', undefined, undefined)).toMatchObject({ signed: false })
     expect(() => check('unsigned', '1.0.1', undefined, undefined, { required: true })).toThrow(/can't update by itself/)
   })
 })
@@ -217,5 +244,42 @@ describe('publisher signatures', () => {
 describe('manifest contributes (SDK 1.7)', () => {
   it('lists what a plugin adds, leaving out empty kinds', () => {
     expect(validateManifest(manifest('1.0.0', { contributes: { tools: ['count_words'], commands: [], skills: ['wordsmith'] } })).contributes).toEqual({ tools: ['count_words'], skills: ['wordsmith'] })
+  })
+})
+
+describe('installing a plugin', () => {
+  it('takes requirements that name packages, and refuses ones that change where pip downloads from or how it builds', async () => {
+    const { checkRequirements } = await import('../src/main/plugins/install')
+    expect(() => checkRequirements('requests==2.32.3\nnumpy>=2 ; python_version >= "3.10"  # arrays\n\npillow==11.0 --hash=sha256:abc\n')).not.toThrow()
+    for (const bad of ['--index-url https://evil.example/simple', '-i https://evil.example', '--extra-index-url https://x', '--no-binary :all:', '-r other.txt', '-e .', 'pkg @ https://evil.example/pkg.whl', './local.whl', 'https://evil.example/x.whl', 'pkg --config-settings=x=y'])
+      expect(() => checkRequirements(`requests\n${bad}`), bad).toThrow(/may only list packages/)
+  })
+
+  it('installs a plugin synced from another computer with nothing granted and no packages, so it waits for approval', async () => {
+    const { inspectPlugin, installPlugin } = await import('../src/main/plugins/install')
+    const { settings } = await import('../src/main/settings')
+    const source = join(pluginsDir(), '..', 'synced-src', 'synced_one')
+    mkdirSync(source, { recursive: true })
+    writeFileSync(join(source, 'plugin.json'), JSON.stringify(manifest('1.0.0', { module: 'synced_one', permissions: ['network'] })))
+    writeFileSync(join(source, 'requirements.txt'), 'requests==2.32.3\n')
+    await inspectPlugin(source, 'folder')
+    const id = await installPlugin(source, 'folder', ['network'], { awaitConsent: true })
+    expect(existsSync(join(pluginsDir(), id, 'plugin.json'))).toBe(true)
+    expect(existsSync(join(pluginsDir(), id, '.deps'))).toBe(false)
+    expect(settings.get('pluginGrants')[id]).toBeUndefined()
+  })
+
+  it('remembers grants only when the caller saves them (after the new version has loaded)', async () => {
+    const { inspectPlugin, installPlugin } = await import('../src/main/plugins/install')
+    const { settings } = await import('../src/main/settings')
+    const source = join(pluginsDir(), '..', 'deferred-src', 'deferred_one')
+    mkdirSync(source, { recursive: true })
+    writeFileSync(join(source, 'plugin.json'), JSON.stringify(manifest('1.0.0', { module: 'deferred_one', permissions: ['network'] })))
+    await inspectPlugin(source, 'folder')
+    let save: (() => void) | undefined
+    const id = await installPlugin(source, 'folder', ['network'], { deferRecord: (s) => (save = s) })
+    expect(settings.get('pluginGrants')[id]).toBeUndefined()
+    save!()
+    expect(settings.get('pluginGrants')[id]).toEqual(['network'])
   })
 })

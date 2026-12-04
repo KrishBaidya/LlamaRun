@@ -1,0 +1,27 @@
+{
+  "name": "Edith",
+  "description": "Voice assistant. Say \"Edith\" and your question, or press Ctrl+Alt+Space. She answers out loud, can use your MCP tools, and keeps each conversation in Chats.",
+  "version": "1.0.0",
+  "author": "Krish Baidya",
+  "sdk_version": "1.2",
+  "entry": {
+    "module": "edith_assistant",
+    "class": "Edith"
+  },
+  "permissions": [
+    "chats",
+    "mcp",
+    "llm",
+    "network",
+    "native",
+    "microphone",
+    "subprocess"
+  ],
+  "actions": {
+    "Talk to Edith": "on_talk",
+    "Stop Edith": "on_stop",
+    "Pause or resume listening": "on_toggle_listening",
+    "Open the conversation": "on_open_chat",
+    "Start a new conversation": "on_new_conversation"
+  }
+}

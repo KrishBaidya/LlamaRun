@@ -30,6 +30,14 @@ export interface TokenSource {
 
 let tokens: TokenSource | null = null
 
+/** The account signed in or out while a request that belongs to the earlier one was on its way. */
+export class SessionChangedError extends Error {
+  constructor() {
+    super('Signed in as someone else, or signed out, while this was on its way.')
+    this.name = 'SessionChangedError'
+  }
+}
+
 export function setTokenSource(source: TokenSource | null): void {
   tokens = source
 }
@@ -46,6 +54,11 @@ export interface RequestOptions {
   /** Give up after this long (ms). Streams pass none. */
   timeoutMs?: number
   headers?: Record<string, string>
+  /**
+   * The request belongs to one account's session (a sync round): checked right before every send,
+   * the retry after a 401 included, so it never goes out with another account's token.
+   */
+  still?: () => boolean
 }
 
 export const serverUrl = (path: string): string => `${BASE_SERVER_URL}${path}`
@@ -54,6 +67,9 @@ export const serverUrl = (path: string): string => `${BASE_SERVER_URL}${path}`
 export async function request(path: string, options: RequestOptions = {}): Promise<Response> {
   const auth = options.auth ?? 'optional'
   const send = async (token: string): Promise<Response> => {
+    // Stopped while the token was being read or refreshed: nothing goes out.
+    if (options.signal?.aborted) throw options.signal.reason ?? new DOMException('This operation was aborted', 'AbortError')
+    if (options.still && !options.still()) throw new SessionChangedError()
     const headers: Record<string, string> = { Accept: 'application/json', ...options.headers }
     if (options.body !== undefined) headers['Content-Type'] = 'application/json'
     if (auth !== 'none' && token) headers.Authorization = `Bearer ${token}`
@@ -77,13 +93,14 @@ export async function request(path: string, options: RequestOptions = {}): Promi
         signal: options.signal || timer ? controller.signal : undefined
       })
     } catch (err) {
+      options.signal?.removeEventListener('abort', stop)
       // A stop the caller asked for is theirs to handle, not "offline".
       if (options.signal?.aborted) throw err
       throw new ServerError(timedOut ? 'The LlamaRun server took too long to answer.' : `Could not reach the LlamaRun server: ${(err as Error)?.message ?? err}`, 'OFFLINE')
     } finally {
-      // The timeout covers getting an answer; a stream that follows is the caller's to stop.
+      // The timeout covers getting an answer. The caller's stop keeps reaching the body that follows
+      // (a stream), so Stop ends it there too and not only before the headers arrive.
       clearTimeout(timer)
-      options.signal?.removeEventListener('abort', stop)
     }
   }
   const first = auth === 'none' ? '' : (options.token ?? (await tokens?.token()) ?? '')
@@ -105,7 +122,7 @@ export async function errorOf(res: Response): Promise<ServerError> {
   const code = typeof body?.code === 'string' ? body.code : undefined
   if (res.status === 401 || res.status === 403 || code === 'UNAUTHORIZED') return new ServerError(detail || 'Signed out: sign in again.', 'UNAUTHORIZED', res.status, body)
   if (res.status === 402 || code === 'PLAN_REQUIRED') return new ServerError(detail || 'This needs LlamaRun Pro.', 'PLAN_REQUIRED', res.status, body)
-  if (res.status === 429 || code === 'QUOTA_EXCEEDED') return new ServerError(detail || 'You have used all of this month’s cloud messages.', 'QUOTA_EXCEEDED', res.status, body)
+  if (res.status === 429 || code === 'QUOTA_EXCEEDED') return new ServerError(detail || 'You have used all of this month’s cloud model requests.', 'QUOTA_EXCEEDED', res.status, body)
   if (res.status === 404) return new ServerError(detail || 'Not found on the LlamaRun server.', 'NOT_FOUND', res.status, body)
   if (res.status === 400) return new ServerError(detail || 'The LlamaRun server refused the request.', 'BAD_REQUEST', res.status, body)
   return new ServerError(`LlamaRun server returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`, 'SERVER', res.status, body)

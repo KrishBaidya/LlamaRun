@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { PluginAppPermission, PluginPermission } from '@shared/types'
 import { isPermission } from './permissions'
 
-/** SDK version this app provides. Keep in sync with llamarun.__version__. */
+/** SDK version this app provides. Keep in sync with llamarun.__version__ and sdk/python/pyproject.toml. */
 export const SDK_VERSION = '1.9'
 
 export const APP_PERMISSION_IDS = ['always_on_top', 'shortcut', 'notifications', 'tray'] as const satisfies readonly PluginAppPermission[]
@@ -22,7 +22,7 @@ const text = (field: string) =>
 const schema = z.object({
   name: text('name'),
   description: text('description'),
-  version: text('version'),
+  version: text('version').regex(/^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/, '"version" must look like 1.2.0: letters, digits, dots, +, - and _ only').refine((v) => !v.includes('..'), '"version" must not contain ".."'),
   author: text('author'),
   sdk_version: text('sdk_version'),
   entry: z.object(

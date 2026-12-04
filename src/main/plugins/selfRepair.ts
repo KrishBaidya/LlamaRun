@@ -512,7 +512,11 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
     const why = shouldRegenerate(ledgerOf(id))
     if (why && pluginHost.offersService(CREATOR, 'regenerate')) {
       running.delete(id)
-      return await regeneratePlugin(id, why)
+      const rebuilt = await regeneratePlugin(id, why)
+      // Plugin Creator declined (no llm permission, no model it may use): patch it as usual, on the same attempt.
+      if (rebuilt.status !== 'skipped') return rebuilt
+      if (running.has(id)) return rebuilt
+      running.add(id)
     }
     const context = await buildRepairContext(p, { part: failure.part, signature: sig })
     const reply = parseRepairReply(await writeRepair(context.prompt, model))
@@ -584,7 +588,13 @@ export async function regeneratePlugin(id: string, reason: string): Promise<Repa
       requirements: ledger.requirements.map((r) => r.text),
       tests: describeTests(await minedTests(id, p.folder))
     }
-    const reply = (await pluginHost.callPluginService(CREATOR, 'regenerate', { request }, REGENERATE_TIMEOUT_MS)) as { files?: Record<string, unknown> } | null
+    let reply: { files?: Record<string, unknown> } | null
+    try {
+      reply = (await pluginHost.callPluginService(CREATOR, 'regenerate', { request }, REGENERATE_TIMEOUT_MS)) as typeof reply
+    } catch (err) {
+      // A decline, not a failed fix: the caller patches the plugin instead.
+      return { status: 'skipped', detail: `Plugin Creator didn't rebuild it: ${(err as Error).message}` }
+    }
     const files = Object.fromEntries(Object.entries(reply?.files ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'))
     if (!Object.keys(files).length) return { status: 'failed', detail: 'Plugin Creator returned no files' }
     // Files of the old version that the new one doesn't have go.

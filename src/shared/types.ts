@@ -374,6 +374,8 @@ export interface BundleInfo {
   mcpServers: string[]
   /** False when turned off: its skills, hooks and MCP servers are off too. Absent means on. */
   enabled?: boolean
+  /** While turned off: its skills and MCP servers the user had already turned off, which turning it on leaves off. */
+  offBefore?: { skills: string[]; mcpServers: string[] }
 }
 
 export type HookEvent = 'SessionStart' | 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Stop'
@@ -489,7 +491,7 @@ export interface UpdateStatus {
 }
 
 /** What syncs with the account. */
-export type SyncKind = 'settings' | 'chats' | 'mcp' | 'skills'
+export type SyncKind = 'settings' | 'chats' | 'mcp' | 'skills' | 'plugins'
 
 /** Where sync stands on this computer (Settings > General). Signed in means synced. */
 export interface SyncStatus {
@@ -653,7 +655,7 @@ export interface PlanInfo {
   currentPeriodEnd: string | null
 }
 
-/** Cloud messages used in the current billing period. */
+/** Cloud model requests made in the current billing period (each request to a cloud model counts, tool rounds included). */
 export interface UsageInfo {
   used: number
   limit: number
@@ -723,6 +725,8 @@ export interface SkillInfo {
   enabled: boolean
   /** Its scripts run without asking first. */
   trusted: boolean
+  /** Synced from the user's other computer and not opened here yet: its scripts don't run until it is. */
+  unopenedFromSync?: boolean
   folder: string
   location: SkillLocation
   /** The plugin it comes with (location "plugin"); it goes when the plugin is turned off or removed. */

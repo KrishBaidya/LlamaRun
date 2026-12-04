@@ -122,7 +122,10 @@ function useInstaller(onInstalled?: (list: PluginInfo[]) => void) {
   }
 
   const dialog = (
-    <PermissionConsentDialog request={request} busy={busy} onCancel={() => setInspection(null)} onConfirm={(g) => void confirm(g)} />
+    <PermissionConsentDialog request={request} busy={busy} onCancel={() => {
+        if (inspection) void api.plugins.discard(inspection.source, inspection.kind).catch(() => undefined)
+        setInspection(null)
+      }} onConfirm={(g) => void confirm(g)} />
   )
   return { pick, fromMarketplace, dialog, busy }
 }

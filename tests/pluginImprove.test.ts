@@ -165,7 +165,16 @@ describe('the requirements ledger and rebuilding', () => {
     const l = ledger.ledgerOf('ledgered')
     expect(l.requirements.map((r) => r.source)).toEqual(['prompt', 'ask', 'failure'])
     expect(l.asks).toHaveLength(2)
+    // Made again with a new request: the original brief stays the prompt, the new one is an ask.
+    ledger.recordPrompt('ledgered', 'A clock with a seconds hand')
+    ledger.recordPrompt('ledgered', 'A clock that shows the time in big digits')
+    expect(ledger.ledgerOf('ledgered').prompt).toBe('A clock that shows the time in big digits')
+    expect(ledger.ledgerOf('ledgered').asks.map((a) => a.text)).toEqual(['make the digits bigger', 'Make the digits bigger', 'A clock with a seconds hand'])
     expect(ledger.shouldRegenerate(l)).toBeNull()
+    // A long brief is kept whole: a rebuild works from every word the user wrote.
+    const brief = `A dashboard. ${'Show the weather for each city I add. '.repeat(200)}End with a summary.`
+    ledger.recordPrompt('long_brief', brief)
+    expect(ledger.ledgerOf('long_brief').prompt).toBe(brief.trim())
     for (let i = 0; i < 6; i++) ledger.recordPatch('ledgered', 1, 1000)
     expect(ledger.shouldRegenerate(ledger.ledgerOf('ledgered'))).toBe('6 patches')
     ledger.recordPatch('churned', 400, 1000)
@@ -195,6 +204,18 @@ describe('the requirements ledger and rebuilding', () => {
     expect(() => readFileSync(join(folder, 'names_regen', 'old_helper.py'))).toThrow()
     expect(ledger.ledgerOf('names_regen').patches).toBe(0)
   }, 120_000)
+
+  it('reports a declined rebuild as skipped, so the repair patches instead', async () => {
+    install('names_declined')
+    host.services['plugin_creator.regenerate'] = () => {
+      throw new Error('Plugin Creator needs the llm permission to rebuild plugins')
+    }
+    expect(await repair.regeneratePlugin('names_declined', '6 patches')).toEqual({
+      status: 'skipped',
+      detail: "Plugin Creator didn't rebuild it: Plugin Creator needs the llm permission to rebuild plugins"
+    })
+    delete host.services['plugin_creator.regenerate']
+  })
 
   it('says so when Plugin Creator can’t rebuild yet', async () => {
     install('names_noregen')

@@ -30,7 +30,7 @@ import { channelHub } from './channels'
 import { claudeCodeHooks, loadHooks, saveHooks } from './assistant/hooks'
 import { pluginDataDir, pluginsDir } from './paths'
 import { pluginHost } from './plugins/host'
-import { inspectPlugin, installPlugin } from './plugins/install'
+import { discardReview, inspectPlugin, installPlugin } from './plugins/install'
 import { isPermission, PERMISSIONS } from './plugins/permissions'
 import { getDialog, resolveDialog, sizeDialog } from './plugins/ui/dialogs'
 import { hudHost } from './plugins/ui/hud'
@@ -150,7 +150,10 @@ export function registerIpc(): void {
       'computerAllowedApps',
       'computerBlockedApps',
       'telemetryEnabled',
-      'tintedGlass'
+      'tintedGlass',
+      // Settings > Plugins "Update verified plugins automatically", and an MCP app's "Always allow".
+      'pluginAutoUpdate',
+      'mcpAppsTrusted'
     ]
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k as keyof Settings)))
     return settings.set(clean)
@@ -272,6 +275,7 @@ export function registerIpc(): void {
   handle('skills:openFolder', (_e, id) => {
     const folder = id ? skillStore.list().find((s) => s.id === id)?.folder : skillsDir()
     if (!folder) return
+    if (id) skillStore.markOpened(id)
     mkdirSync(folder, { recursive: true })
     void shell.openPath(folder)
   })
@@ -431,6 +435,7 @@ export function registerIpc(): void {
     analytics.track('plugin_installed', { plugin: pluginLabel(id), kind: String(kind), permissions: approved.length })
     return pluginHost.reload()
   })
+  handle('plugins:discard', (_e, source, kind) => discardReview(String(source), kind))
   handle('plugins:setGrants', (_e, id, grants) => pluginHost.setGrants(id, (grants ?? []).filter(isPermission)))
   handle('plugins:permissionCatalog', () => Object.values(PERMISSIONS))
   handle('plugins:settings', (_e, id) => pluginHost.settingsView(id))
@@ -523,9 +528,8 @@ export function registerIpc(): void {
   pluginSettings.on('changed', (id) => broadcast('plugins:settingsChanged', id))
   chatService.on('event', (event) => broadcast('chat:event', event))
   chatService.on('changed', (list) => broadcast('chats:changed', list))
-  if (process.platform === 'win32') {
-    systemPreferences.on('accent-color-changed', () => broadcast('settings:changed', settings.all))
-    updates.on('changed', (status) => broadcast('updates:changed', status))
+  updates.on('changed', (status) => broadcast('updates:changed', status))
   sync.on('changed', (status) => broadcast('sync:changed', status))
-  }
+  // Only the accent color is a Windows thing.
+  if (process.platform === 'win32') systemPreferences.on('accent-color-changed', () => broadcast('settings:changed', settings.all))
 }

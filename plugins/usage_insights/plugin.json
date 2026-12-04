@@ -1,7 +1,7 @@
 {
   "name": "Usage Insights",
   "description": "How many tokens your chats used, by model and by day (the last 30 days unless you choose): /insights, /insights 7, or open the panel.",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "Llama Run",
   "sdk_version": "1.8",
   "entry": {
@@ -20,7 +20,7 @@
       "type": "integer",
       "default": 30,
       "min": 1,
-      "max": 365,
+      "max": 90,
       "step": 1,
       "label": "Days to show",
       "description": "How far back /insights and the panel look. /insights 7 shows 7 days once.",

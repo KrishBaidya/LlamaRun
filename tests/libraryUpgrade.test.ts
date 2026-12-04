@@ -84,6 +84,7 @@ interface FakeRelease {
   yanked?: boolean
   publisher?: Publisher | null
   closure?: string[]
+  unmet?: string[]
   wheel: Dist
   filename?: string
 }
@@ -103,6 +104,7 @@ function registry(project: string, releases: FakeRelease[]): Registry & { instal
     releases: async () => releases.map((r) => ({ version: r.version, files: [fileOf(r)] })),
     publisher: async (_p, version) => releases.find((r) => r.version === version)?.publisher ?? null,
     closure: async (_p, version) => releases.find((r) => r.version === version)?.closure ?? [project],
+    unmet: async (_p, version) => releases.find((r) => r.version === version)?.unmet ?? [],
     installWheel: async (_p, version, _f, target) => {
       installed.push(version)
       installDist(target, releases.find((r) => r.version === version)!.wheel)
@@ -287,6 +289,12 @@ describe('the backtest: supply-chain incidents are refused', () => {
     })
     const fromPyPI = await lib.planUpgrade(reg, deps, 'torch', 'torch\n', NOW)
     expect(fromPyPI).toMatchObject({ status: 'refuse', reasons: ['it changes the packages it needs (+torchtriton)'] })
+    // The same dependencies, but newer ones than .deps has: the wheel goes in alone, so it's refused too.
+    const newer = registry('torch', [
+      { version: '2.0.0', uploadedAt: NOW - 100 * DAY, closure: ['torch', 'filelock'], wheel: { name: 'torch', version: '2.0.0', files: { 'torch/__init__.py': '' } } },
+      { version: '2.0.1', uploadedAt: NOW - 30 * DAY, closure: ['torch', 'filelock'], unmet: ['filelock>=3.13 (has 3.0)'], wheel: { name: 'torch', version: '2.0.1', files: { 'torch/__init__.py': '' } } }
+    ])
+    expect(await lib.planUpgrade(newer, deps, 'torch', 'torch\n', NOW)).toMatchObject({ status: 'refuse', reasons: ['it needs newer versions of packages it uses (filelock>=3.13 (has 3.0))'] })
     expect(lib.wheelDiff({ files: ['torch/__init__.py'], entryPoints: [], imports: [] }, { files: ['torch/__init__.py', 'torch/_C.cp313-win_amd64.pyd'], entryPoints: [], imports: [] })).toEqual([
       'adds native code (torch/_C.cp313-win_amd64.pyd)'
     ])

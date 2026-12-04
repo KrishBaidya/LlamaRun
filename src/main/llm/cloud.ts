@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { request, serverUrl } from '../server/client'
-import { clearOldResults, keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
+import { clearOldResults, fitRequestImages, keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
 import { JsonObjectStreamParser } from './streamParser'
 import { SupersededResults, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
@@ -34,7 +34,7 @@ async function responseError(res: Response): Promise<GenerationError> {
     return new GenerationError(detail || 'This model needs LlamaRun Pro.', 'PLAN_REQUIRED')
   }
   if (res.status === 429 || code === 'QUOTA_EXCEEDED') {
-    return new GenerationError(detail || 'You have used all of this month’s cloud messages.', 'QUOTA_EXCEEDED')
+    return new GenerationError(detail || 'You have used all of this month’s cloud model requests.', 'QUOTA_EXCEEDED')
   }
   return new GenerationError(`LlamaRun server returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`)
 }
@@ -197,7 +197,7 @@ export async function generateCloud(
       turns.push(turn)
     })
     keepNewestImages(turns)
-    clearOldResults(turns)
+    clearOldResults(turns, undefined, undefined, (name) => bridge?.tools.some((t) => t.name === name && t.readOnly === true) === true)
   }
 
   let output = ''
@@ -207,7 +207,7 @@ export async function generateCloud(
   for (let round = 0; ; round++) {
     let structured = structuredSupported
     const bodyFor = (): Record<string, unknown> => {
-      const body: Record<string, unknown> = { ...cloudBody(turns, system, structured), model: opts.model }
+      const body: Record<string, unknown> = { ...cloudBody(fitRequestImages(turns), system, structured), model: opts.model }
       // A level only: off/on are Ollama's, and the server takes levels.
       if (opts.thinking && opts.thinking !== 'off' && opts.thinking !== 'on') body.thinking = opts.thinking
       if (opts.source) body.source = opts.source
