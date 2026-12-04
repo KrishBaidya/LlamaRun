@@ -20,7 +20,8 @@ const EXIT_PLAN = 'exit_plan'
 
 /**
  * What a chat in plan mode may still do: read, look up, plan out loud, ask, hand read-only tasks
- * to helpers, and ask to leave plan mode. MCP tools their server marks read-only stay too.
+ * to helpers, and ask to leave plan mode. Not MCP tools their server calls read-only: that's the
+ * server's word, and a tool it got wrong (one that makes a draft) would act before the plan is approved.
  */
 const PLAN_TOOLS = new Set([...READ_ONLY_TOOLS, 'ask_user', 'agent_run', EXIT_PLAN])
 

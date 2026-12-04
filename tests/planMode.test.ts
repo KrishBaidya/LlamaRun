@@ -36,10 +36,11 @@ function onCard(answer: (request: ApprovalRequest) => void): () => void {
 }
 
 describe('plan mode tools', () => {
-  it('keeps reading tools and MCP tools their server marks read-only, and offers exit_plan only while planning', () => {
-    const tools = [tool('read_file'), tool('run_command'), tool('linear_search', true), tool('linear_create'), tool('exit_plan')]
-    expect(allowedTools(tools, { plan: true }).map((t) => t.name)).toEqual(['read_file', 'linear_search', 'exit_plan'])
-    expect(allowedTools(tools, {}).map((t) => t.name)).toEqual(['read_file', 'run_command', 'linear_search', 'linear_create'])
+  it('keeps reading tools, never an MCP tool only its server calls read-only, and offers exit_plan only while planning', () => {
+    const hinted: McpToolInfo = { ...tool('linear_draft'), readOnlyHint: true }
+    const tools = [tool('read_file'), tool('run_command'), hinted, tool('linear_create'), tool('exit_plan')]
+    expect(allowedTools(tools, { plan: true }).map((t) => t.name)).toEqual(['read_file', 'exit_plan'])
+    expect(allowedTools(tools, {}).map((t) => t.name)).toEqual(['read_file', 'run_command', 'linear_draft', 'linear_create'])
   })
 })
 

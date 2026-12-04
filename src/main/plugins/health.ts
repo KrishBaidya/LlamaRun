@@ -49,6 +49,14 @@ export function reduceMessage(text: string): string {
 }
 
 /**
+ * An exception message reduced, without the values it may carry: a word with a digit in it or longer
+ * than 20 letters (a key, an id, a token) is left out, so only the message's wording reaches a model.
+ */
+export function reduceExceptionMessage(text: string): string {
+  return reduceMessage(text.replace(/[A-Za-z0-9]+/g, (w) => (/\d/.test(w) || w.length > 20 ? ' ' : w)))
+}
+
+/**
  * The same failure across versions: its type, the functions it went through and its reduced
  * message. Line numbers are left out so a fix that moves code still matches.
  */
@@ -76,7 +84,7 @@ export function signatureFromText(text: string, folder?: string): FailureSignatu
   const last = [...lines].reverse().find((l) => /^[A-Za-z_][\w.]*(Error|Exception|Warning|Exit|Interrupt)\b/.test(l.trim()))?.trim()
   if (!last && !frames.length) return undefined
   const [type, ...rest] = (last ?? 'Error').split(':')
-  return { type: reduceMessage(type.split('.').pop() ?? type), frames: frames.slice(-8), message: reduceMessage(rest.join(':')) }
+  return { type: reduceMessage(type.split('.').pop() ?? type), frames: frames.slice(-8), message: reduceExceptionMessage(rest.join(':')) }
 }
 
 /** Adds a failure. A new version starts with a clean slate. */

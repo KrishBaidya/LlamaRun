@@ -26,6 +26,13 @@ export interface TokenSource {
   token(): Promise<string>
   /** Gets a new access token after a 401; false when that isn't possible (signed out). */
   refresh(): Promise<boolean>
+  /** Which sign-in is current: it changes at every sign-in and sign-out (a refresh keeps it). */
+  session?(): number
+}
+
+/** The sign-in that is current now, for a request (or a reply of several requests) that must stay with it. */
+export function currentSession(): number | undefined {
+  return tokens?.session?.()
 }
 
 let tokens: TokenSource | null = null
@@ -59,6 +66,8 @@ export interface RequestOptions {
    * the retry after a 401 included, so it never goes out with another account's token.
    */
   still?: () => boolean
+  /** The sign-in (currentSession()) the request belongs to; by default the one current when it starts. */
+  session?: number
 }
 
 export const serverUrl = (path: string): string => `${BASE_SERVER_URL}${path}`
@@ -103,9 +112,16 @@ export async function request(path: string, options: RequestOptions = {}): Promi
       clearTimeout(timer)
     }
   }
+  // The sign-in the request belongs to: the one current when it started, or the caller's (a reply of
+  // several rounds). A 401 refreshes and retries only while it is still current, so a retry never
+  // goes out with the token of someone who signed in since.
+  const session = options.session ?? currentSession()
+  const same = (): boolean => session === undefined || currentSession() === session
+  if (auth !== 'none' && !same()) throw new SessionChangedError()
   const first = auth === 'none' ? '' : (options.token ?? (await tokens?.token()) ?? '')
   const res = await send(first)
-  if (res.status !== 401 || auth === 'none' || !tokens || !(await tokens.refresh())) return res
+  if (res.status !== 401 || auth === 'none' || !tokens || !same()) return res
+  if (!(await tokens.refresh()) || !same()) return res
   return send(await tokens.token())
 }
 

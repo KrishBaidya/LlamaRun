@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { attachArgs, recentFailures, recordHealth, reduceMessage, signatureFromText } from './health'
+import { attachArgs, recentFailures, recordHealth, reduceExceptionMessage, reduceMessage, signatureFromText } from './health'
 import { isEvolved } from './versions'
 import { recordReach, writeWatchFile, type ReachEntry } from './reach'
 import { recordCall } from './minedTests'
@@ -1380,7 +1380,7 @@ class PluginHost extends EventEmitter<{
           sig && typeof sig.type === 'string' && Array.isArray(sig.frames)
             ? {
                 type: reduceMessage(sig.type),
-                message: reduceMessage(String(sig.message ?? '')),
+                message: reduceExceptionMessage(String(sig.message ?? '')),
                 ...(typeof sig.package === 'string' && sig.package ? { package: reduceMessage(sig.package) } : {}),
                 frames: (sig.frames as { file?: unknown; line?: unknown; function?: unknown }[]).slice(-8).map((f) => ({
                   file: String(f.file ?? '').replace(/[^A-Za-z0-9_./-]/g, '_'),

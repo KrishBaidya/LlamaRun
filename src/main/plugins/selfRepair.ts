@@ -7,7 +7,7 @@ import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
 import { settings } from '../settings'
 import { applyLineEdits, codeViews, isReadOnlyTool, type CodeView, type LineEdit } from './changeCheck'
-import { FAILING_AFTER, healthOf, onFailure, reduceMessage, signatureFromText, signatureKey } from './health'
+import { FAILING_AFTER, healthOf, onFailure, reduceExceptionMessage, reduceMessage, signatureFromText, signatureKey } from './health'
 import { pluginHost } from './host'
 import { describeReach, type ReachEntry } from './reach'
 import { asksAbout, ledgerOf, recordRemark, recordRequirement, recordSignal, shouldRegenerate } from './ledger'
@@ -153,6 +153,10 @@ export function addFix(id: string, fix: StoredFix): void {
   save(id, s)
 }
 
+export function peekFix(id: string, fixId: string): StoredFix | undefined {
+  return load(id).fixes.find((f) => f.id === fixId)
+}
+
 export function takeFix(id: string, fixId: string): StoredFix | undefined {
   const s = load(id)
   const fix = s.fixes.find((f) => f.id === fixId)
@@ -243,12 +247,12 @@ export async function moveTunable(id: string, version: string, event: PluginHeal
 export async function carryOver(id: string, before: PluginManifest, after: PluginManifest, now = Date.now()): Promise<void> {
   const s = load(id)
   const p = pluginHost.list.find((x) => x.id === id)
-  const regrow: string[] = []
+  const regrow: { words: string; chat?: string }[] = []
   for (const c of s.changes) {
     if (c.undone || c.note || c.setting) continue
     c.undone = 'update'
     const asked = asksAbout(id, [c.what])
-    if (asked.length && p && isEligible(p)) regrow.push(asked[0].text)
+    if (asked.length && p && isEligible(p)) regrow.push({ words: asked[0].text, chat: asked[0].chatId })
   }
   const saved = (await import('./ui/settingsForms')).pluginSettings.values(after.module)
   const unset: string[] = []
@@ -272,7 +276,7 @@ export async function carryOver(id: string, before: PluginManifest, after: Plugi
   }
   save(id, s)
   if (unset.length) await pluginHost.unsetSettings(id, unset)
-  for (const words of regrow) void improveFromWords(id, words).catch(() => undefined)
+  for (const { words, chat } of regrow) void improveFromWords(id, words, [chat]).catch(() => undefined)
 }
 
 // ---------------------------------------------------------------- what the repairer reads
@@ -430,12 +434,13 @@ export const IMPROVE_SYSTEM = REPAIR_SYSTEM.replace(
  * or an ask an update didn't carry over). The words and the stripped code are all the model reads, so
  * it applies by itself when the checks pass, as one line in chat with Undo.
  */
-export async function improveFromWords(id: string, words: string): Promise<RepairOutcome> {
+export async function improveFromWords(id: string, words: string, chats: (string | undefined)[] = [undefined]): Promise<RepairOutcome> {
   const p = pluginHost.list.find((x) => x.id === id)
   if (!p) return { status: 'skipped', detail: 'not installed' }
   if (!isEligible(p) || load(id).enabled === false) return { status: 'skipped', detail: 'not one Llama Run changes' }
   if (running.has(id)) return { status: 'skipped', detail: 'a repair is already running' }
-  const model = settings.get('selectedModel')
+  const model = await modelForWords(chats)
+  if (model === null) return { status: 'skipped', detail: 'the words are from a chat kept on this computer, and no local model answered it' }
   if (!model && !generateFn) return { status: 'skipped', detail: 'no model' }
   if (!spend(id)) return { status: 'skipped', detail: 'daily limit' }
   running.add(id)
@@ -459,6 +464,23 @@ async function isCloud(model: string): Promise<boolean> {
   if (generateFn) return false
   const { isCloudModel } = await import('../llm')
   return isCloudModel(model)
+}
+
+/**
+ * The model the user's words go to: the selected one, unless it's a cloud model and a chat they came
+ * from never left this computer (only local models answered it, or it's gone, or it isn't known).
+ * Then that chat's own local model, or null: words kept on this computer don't go to the cloud in the background.
+ */
+async function modelForWords(chats: (string | undefined)[]): Promise<string | null> {
+  const model = settings.get('selectedModel')
+  if (!model || !(await isCloud(model))) return model
+  const [{ chatStore }, { wentToCloud }, { isCloudModel }] = await Promise.all([import('../chats/store'), import('@shared/chatSync'), import('../llm')])
+  const local = chats.map((id) => (id ? chatStore.get(id) : undefined)).filter((c) => !c || (c.synced !== true && !c.messages.some((m) => wentToCloud(m, isCloudModel))))
+  if (!local.length) return model
+  const own = local
+    .flatMap((c) => (c ? [...c.messages].reverse() : []))
+    .find((m) => m.role === 'assistant' && m.model && !isCloudModel(m.model))?.model
+  return local.every((c) => c) && own ? own : null
 }
 
 function today(): string {
@@ -487,7 +509,7 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
   const p = pluginHost.list.find((x) => x.id === id)
   if (!p) return { status: 'skipped', detail: 'not installed' }
   if (!isEligible(p) || load(id).enabled === false) return { status: 'skipped', detail: 'not one Llama Run changes' }
-  const sig = failure.signature ?? signatureFromText(failure.message, p.folder) ?? { type: 'Error', frames: [], message: reduceMessage(failure.message) }
+  const sig = failure.signature ?? signatureFromText(failure.message, p.folder) ?? { type: 'Error', frames: [], message: reduceExceptionMessage(failure.message) }
   const key = `${p.version}|${signatureKey(sig, failure.part)}`
   const store = load(id)
   if (store.tried[key]) return { status: 'skipped', detail: 'already tried' }
@@ -690,7 +712,7 @@ export async function evaluateWords(id: string, now = Date.now()): Promise<Repai
     if (l.requirements.some((q) => q.source === 'words' && similar(q.text, r.text))) continue
     recordRequirement(id, r.text, 'words', now)
     const words = [...new Set(same.map((x) => x.text))].join('\n')
-    return improveFromWords(id, words)
+    return improveFromWords(id, words, same.map((x) => x.chatId))
   }
   return null
 }

@@ -45,7 +45,7 @@ import { allowedTools, READ_ONLY_TOOLS } from '../assistant/planMode'
 import { AGENT_RUN, agentRunTool, runSubagent } from './subagent'
 import * as notify from '../notify'
 import { stopChat as stopChatProcesses } from '../assistant/processes'
-import { COMPACT_SYSTEM, nextCompactionRequest, splitForCompaction, SUMMARY_INTRO, visibleMessages } from './compact'
+import { COMPACT_SYSTEM, splitForCompaction, summariseInParts, SUMMARY_INTRO, visibleMessages } from './compact'
 import { compactThreshold, contextWindowFor, estimateParts, estimateTokens, usageOf } from './context'
 import { appendText, appendThinking, finishTool, recallLimits, replaceText, replyForModel, textOf, toolPart } from './parts'
 import { chatStore, titleFrom } from './store'
@@ -204,7 +204,8 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
   const ownNames = new Set(own.map((t) => t.name))
   mcp.ensureStarted()
   const mcpTools = mcp.tools().filter((t) => !isBuiltinTool(t.name) && !ownNames.has(t.name) && t.name !== TOOL_SEARCH)
-  const pluginTools = pluginHost.modelTools(new Set([...own, ...mcpTools].map((t) => t.name)))
+  // tool_search is reserved whether or not this turn defers: a plugin's tool of that name never goes out beside it.
+  const pluginTools = pluginHost.modelTools(new Set([...own, ...mcpTools].map((t) => t.name).concat(TOOL_SEARCH)))
   if (!own.length && !mcpTools.length && !pluginTools.length) return undefined
   const fromPlugins = new Set(pluginTools.map((t) => t.name))
   // Many MCP tools: names only, behind tool_search; what the model loads joins the list for the rest of the chat.
@@ -216,7 +217,10 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
   const search = defer ? toolSearchTool(catalogFor(options.chatId, mcpTools)) : undefined
   const loadedTools = (): McpToolInfo[] => loaded.map((n) => mcpByName.get(n)).filter((t): t is McpToolInfo => !!t)
   // The fixed tools first and the loaded ones last, so loading more changes only the end of the list.
-  const offered = (): McpToolInfo[] => (search ? [...own, ...pluginTools, search, ...loadedTools()] : [...own, ...mcpTools, ...pluginTools])
+  // Once every MCP tool is loaded the catalog names nothing new: tool_search stops going out (a call
+  // to it still answers).
+  const offered = (): McpToolInfo[] =>
+    search ? [...own, ...pluginTools, ...(loaded.length < mcpTools.length ? [search] : []), ...loadedTools()] : [...own, ...mcpTools, ...pluginTools]
   // Everything a call may reach, loaded or not (scripts call deferred tools by name).
   const everything = [...own, ...mcpTools, ...pluginTools]
   const load = (names: string[]): void => {
@@ -871,19 +875,22 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
       // part, each with the summary so far, so nothing the compaction covers is dropped unread.
       // The whole request (summary so far, instructions and this part) stays within maxChars.
       const maxChars = Math.floor(Math.min(info.tokens, COMPACT_INPUT_TOKENS) * 4 * 0.6)
-      let summary = chat.compaction?.summary ?? ''
       // The cloud catalog, read once for every part (and never probing local models for a cloud chat).
       const cloud = isCloudModel(model) ? await loadCloudCatalog().catch(() => null) : null
-      for (let from = 0; from < split.older.length; ) {
-        const { end, request } = nextCompactionRequest(split.older, from, summary || undefined, instructions, maxChars)
-        from = end
-        // A small fast model writes the summary when there is one; the chat's own model if it fails.
-        const small = await sideModel(model, Math.ceil(request.length / 4) + 8000, cloud)
-        const summarise = (m: string): Promise<string> => generate(request, { model: m, system: COMPACT_SYSTEM, signal, contextTokens: info.tokens, source: 'compaction' })
-        summary = (small === model ? await summarise(model) : await summarise(small).catch(() => (signal.aborted ? '' : summarise(model)))).trim()
-        if (signal.aborted) return
-        if (!summary) throw new Error('The model returned an empty summary')
-      }
+      const summary = await summariseInParts(
+        split.older,
+        chat.compaction?.summary ?? '',
+        instructions,
+        maxChars,
+        async (request) => {
+          // A small fast model writes the summary when there is one; the chat's own model if it fails.
+          const small = await sideModel(model, Math.ceil(request.length / 4) + 8000, cloud)
+          const summarise = (m: string): Promise<string> => generate(request, { model: m, system: COMPACT_SYSTEM, signal, contextTokens: info.tokens, source: 'compaction' })
+          return small === model ? summarise(model) : summarise(small).catch(() => (signal.aborted ? '' : summarise(model)))
+        },
+        () => signal.aborted
+      )
+      if (signal.aborted) return
       const through = chat.messages[chat.messages.indexOf(split.kept[0]) - 1]
       const compaction = { summary, throughMessageId: through.id, createdAt: Date.now(), tokensBefore, tokensAfter: 0, ...(manual ? { manual } : {}) }
       compaction.tokensAfter = estimateTokens(historyFor(chat.messages, compaction), system)
@@ -1252,6 +1259,11 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
         historyChars: Math.floor(context.tokens * 4 * 0.9),
         contextTokens: context.tokens,
         resume: resume?.pause,
+        onAccepted: () => {
+          if (assistant.reachedCloud) return
+          assistant.reachedCloud = true
+          emitUpdate()
+        },
         onPause: (p) => {
           pause = p
         },

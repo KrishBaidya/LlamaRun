@@ -82,6 +82,27 @@ describe('Claude Code plugin bundles', () => {
     await removeBundle('Code Kit', deps)
   }, 20_000)
 
+  // A hook that runs a program on PATH doesn't name the plugin's folder: it stayed on when the plugin was turned off, and doubled when turned back on.
+  it('turns off every hook it added, those that don’t name its folder too, without doubling them', async () => {
+    const original = readFileSync(join(plugin, 'hooks', 'hooks.json'), 'utf8')
+    put('hooks/hooks.json', JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'prettier --check .' }] }] } }))
+    try {
+      const { token } = await inspectBundle(plugin)
+      const deps = { addMcpServer: async () => {}, removeMcpServer: async () => {}, setMcpServerEnabled: async () => {} }
+      await installBundle(token, deps)
+      expect(loadHooks().PreToolUse).toHaveLength(1)
+      await setBundleEnabled('Code Kit', false, deps)
+      expect(loadHooks().PreToolUse).toBeUndefined()
+      await setBundleEnabled('Code Kit', true, deps)
+      await setBundleEnabled('Code Kit', true, deps)
+      expect(loadHooks().PreToolUse).toHaveLength(1)
+      await removeBundle('Code Kit', deps)
+      expect(loadHooks().PreToolUse).toBeUndefined()
+    } finally {
+      put('hooks/hooks.json', original)
+    }
+  }, 20_000)
+
   // Turning a plugin back on turned on every skill of it, ones the user had turned off themselves too.
   it('leaves what the user had turned off on its own off when the plugin comes back on', async () => {
     const { token } = await inspectBundle(plugin)

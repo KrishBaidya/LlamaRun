@@ -121,6 +121,20 @@ describe('tests mined from successful calls', () => {
     expect(() => readFileSync(join(saves, 'names.txt'))).toThrow()
   }, 90_000)
 
+  // A save tool that stopped saving (or vanished) left no effects behind, and passed.
+  it('catch a tool that no longer does what it did, or is gone', async () => {
+    const folder = install('names_noop')
+    recordHistory('names_noop')
+    const tests = (await mined.minedTests('names_noop', folder)).filter((t) => t.kind === 'effects')
+    const noop = join(scratch, 'noop')
+    mkdirSync(join(noop, 'names_noop'), { recursive: true })
+    writeFileSync(join(noop, 'plugin.json'), readFileSync(join(folder, 'plugin.json')))
+    writeFileSync(join(noop, 'names_noop', '__init__.py'), PLUGIN(GOOD_LOOKUP, saves).replace(/        with open\(.*\n.*fh\.write\(name\)\n/, ''))
+    expect((await mined.runMinedTests(noop, tests, ['tools', 'filesystem'])).failed).toEqual([{ tool: 'save', why: expect.stringMatching(/^it no longer reaches write /) }])
+    const gone = await mined.runMinedTests(noop, [{ ...tests[0], tool: 'missing' }], ['tools', 'filesystem'])
+    expect(gone.failed).toEqual([{ tool: 'missing', why: expect.stringMatching(/^it fails/) }])
+  }, 90_000)
+
   it('catch a version that returns a different shape or writes somewhere new', async () => {
     const folder = install('names_broken')
     recordHistory('names_broken')

@@ -25,11 +25,18 @@ function redactUrl(url: string | null | undefined): string | null | undefined {
       u.password = ''
       changed = true
     }
-    for (const name of [...u.searchParams.keys()]) {
-      if (SECRET.test(name) || looksLikeToken(u.searchParams.get(name) ?? '')) {
+    // Every value of a repeated parameter (?id=public&id=<token>), not just the first.
+    for (const name of new Set(u.searchParams.keys())) {
+      if (SECRET.test(name) || u.searchParams.getAll(name).some(looksLikeToken)) {
         u.searchParams.set(name, '')
         changed = true
       }
+    }
+    // A fragment written as parameters (#access_token=...) goes whole if any of them is a secret.
+    const fragment = new URLSearchParams(u.hash.replace(/^#/, ''))
+    if (u.hash.includes('=') && [...fragment].some(([name, value]) => SECRET.test(name) || looksLikeToken(value))) {
+      u.hash = ''
+      changed = true
     }
     // Unchanged URLs stay exactly as written (no added slash).
     return changed ? u.toString() : url

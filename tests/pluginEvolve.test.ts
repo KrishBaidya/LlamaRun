@@ -83,6 +83,14 @@ describe('plugins that improve themselves', () => {
     expect(listVersions('word_count').map((v) => v.version)).toEqual(['1.0.0'])
   }, 30_000)
 
+  // A fix queued for 1.0.0 wrote its old files over a store update that landed meanwhile.
+  it('never apply a fix written for another version over the one installed', async () => {
+    const folder = install('moved_on')
+    await expect(evolvePlugin({ plugin: 'moved_on', goal: 'Faster', files: { 'word_count.py': 'X = 1\n' }, mode: 'you', baseVersion: '0.9.0' })).rejects.toThrow(/written for .* 0\.9\.0/)
+    expect(readFileSync(join(folder, 'word_count.py'), 'utf8')).toContain('text.split()')
+    expect(asked.requests).toHaveLength(0)
+  }, 30_000)
+
   it('change nothing when the new version doesn’t compile, and tell the model why', async () => {
     const folder = install('broken_fix')
     const result = await evolvePlugin({ plugin: 'broken_fix', goal: 'Faster', files: { 'word_count.py': 'def count(text)\n    return 0\n' } })

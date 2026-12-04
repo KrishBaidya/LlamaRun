@@ -197,7 +197,12 @@ export interface EvolveArgs {
   verb?: 'fixed' | 'changed'
   /** auto: a whole new version Plugin Creator rebuilt from the plugin's requirements. */
   regenerate?: boolean
+  /** The version the files were written against (a fix waiting in the plugin's Fix list): another version isn't overwritten with them. */
+  baseVersion?: string
 }
+
+/** The plugin changed (an update, another fix) between reading it and replacing it: nothing was replaced. */
+class MovedOn extends Error {}
 
 interface Change {
   rel: string
@@ -249,6 +254,9 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
   if (!entries.length && !remove.length) throw new Error('Give the new contents of at least one file (files), or files to delete (remove).')
   if (entries.length + remove.length > MAX_FILES) throw new Error(`Change at most ${MAX_FILES} files at a time.`)
   const before = readManifest(p.folder)
+  if (args.baseVersion && before.version !== args.baseVersion) {
+    throw new Error(`This change was written for ${p.name} ${args.baseVersion}, and it's ${before.version} now, so it wasn't applied: its files would replace the newer code. Dismiss it; Llama Run writes a new one if it's still needed.`)
+  }
 
   mkdirSync(userDataPath('PluginStaging'), { recursive: true })
   const staging = mkdtempSync(join(userDataPath('PluginStaging'), `${safe(p.id)}-`))
@@ -366,11 +374,14 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
     let installError: string | undefined
     try {
       info = await pluginHost.swap(p.id, async () => {
+        // Still the version the copy was made from: an update that landed meanwhile isn't overwritten.
+        if (readManifest(p.folder).version !== before.version) throw new MovedOn(`${p.name} changed to ${readManifest(p.folder).version} while this change was being checked, so it wasn't applied.`)
         backupVersion(p.id, p.folder)
         replaceFolder(p.folder, staging)
         if (requirementsChanged) await installRequirements(p.folder)
       })
     } catch (err) {
+      if (err instanceof MovedOn) throw err
       // Its packages didn't install (say): the version it replaced comes back below.
       installError = (err as Error).message
     }

@@ -68,6 +68,8 @@ export interface SyncState {
    * entry yet is listed on its next round. Absent when nobody else was signed in before.
    */
   held?: Partial<Record<SyncKind, string[]>>
+  /** Records the server turned down as too large, by the hash of what was sent: not sent again until they change. */
+  tooLarge?: Partial<Record<SyncKind, Record<string, string>>>
   lastSyncedAt?: number
 }
 
@@ -140,6 +142,21 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
       ...(this.conflicts ? { conflicts: this.conflicts } : {}),
       ...this.extra()
     }
+  }
+
+  /** Whether the account has these records as they are here now, or they still wait, or are too large to sync. */
+  async uploaded(kind: SyncKind, ids: string[]): Promise<NonNullable<SyncStatus['requested']>> {
+    const out = { synced: 0, waiting: 0, tooLarge: 0 }
+    const adapter = this.adapters.get(kind)
+    const locals = new Map(adapter ? (await adapter.list()).map((r) => [r.id, r]) : [])
+    const known = this.account() === this.state.account ? (this.state.known[kind] ?? {}) : {}
+    for (const id of ids) {
+      const local = locals.get(id)
+      if (local?.tooLarge || this.skipped.has(`${kind}:${id}`)) out.tooLarge++
+      else if (local && known[id]?.hash === hashOf(local.payload)) out.synced++
+      else out.waiting++
+    }
+    return out
   }
 
   /** Records that a record without a timestamp of its own (settings) changed here. */
@@ -270,9 +287,24 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
     for (;;) {
       const page = await requestJson<PullPage>(`/api/v1/sync/${kind}?after=${after}`, { auth: 'required', timeoutMs: 60_000, still: this.still })
       this.check()
+      // What's here now, not before the fetch: an edit made while the page was on its way (a chat renamed)
+      // isn't taken for unchanged and replaced. A reply that started meanwhile stops the pull where it
+      // is, with the cursor left before this page, and the kind syncs again once it's done.
+      if (page.records.length) locals = await listLocal()
+      let interrupted = false
       for (const record of page.records) {
+        if (adapter.busy?.()) {
+          interrupted = true
+          break
+        }
         seen.add(record.id)
         if (await this.merge(adapter, record, locals, known, stamps, held)) pulled = true
+      }
+      if (interrupted) {
+        this.persist()
+        if (pulled) await this.whileApplying(() => adapter.changed?.())
+        this.request('change')
+        return
       }
       // A page the server filtered down to nothing still moves the cursor: keep going while it does.
       const moved = page.cursor > after
@@ -295,6 +327,12 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
         continue
       }
       const hash = hashOf(local.payload)
+      const rejected = this.state.tooLarge?.[kind]
+      if (rejected?.[local.id] === hash) {
+        this.skipped.add(`${kind}:${local.id}`)
+        continue
+      }
+      if (rejected?.[local.id]) delete rejected[local.id]
       const k = known[local.id]
       if (k?.hash === hash && !(full && !seen.has(local.id))) continue
       const data = stableJson(local.payload)
@@ -324,8 +362,10 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
         const push = batch[i]
         if (!push || push.record.id !== result.id) return
         if (result.status === 'too_large') {
-          // Over what the server keeps for one record: skipped, like one found too large here.
+          // Over what the server keeps for one record: skipped, like one found too large here, and not
+          // sent again (every round) until it changes.
           this.skipped.add(`${kind}:${result.id}`)
+          if (push.hash) ((this.state.tooLarge ??= {})[kind] ??= {})[result.id] = push.hash
           return
         }
         if (result.status !== 'applied') {
@@ -450,7 +490,8 @@ function batches<T extends { record: { data?: string } }>(items: T[]): T[][] {
   let current: T[] = []
   let bytes = 0
   for (const item of items) {
-    const size = item.record.data === undefined ? 0 : wireBytes(item.record.data)
+    // As it goes in the request: the record's JSON (its data escaped) and the comma between records.
+    const size = wireBytes(JSON.stringify(item.record)) + 1
     if (current.length && (current.length >= MAX_PUSH_RECORDS || bytes + size > MAX_PUSH_BYTES)) {
       out.push(current)
       current = []

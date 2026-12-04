@@ -283,6 +283,8 @@ export interface ChatMessage {
   prompt?: string
   status: MessageStatus
   model?: string
+  /** Assistant messages: a cloud server took the request, so this conversation left this computer. */
+  reachedCloud?: boolean
   error?: string
   errorCode?: GenerationErrorCode
   /** Assistant messages: why generation was cancelled. */
@@ -376,6 +378,8 @@ export interface BundleInfo {
   enabled?: boolean
   /** While turned off: its skills and MCP servers the user had already turned off, which turning it on leaves off. */
   offBefore?: { skills: string[]; mcpServers: string[] }
+  /** The hooks it added to hooks.json, exactly as added: what turning it off or removing it takes out. */
+  hooks?: HookConfig
 }
 
 export type HookEvent = 'SessionStart' | 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Stop'
@@ -505,6 +509,11 @@ export interface SyncStatus {
   conflicts?: number
   /** Chats only local models answered, kept on this computer until the user syncs them. */
   localChats?: number
+  /**
+   * After syncing chosen records (one chat, or every local chat): how many the account now has as
+   * they are here, how many still wait (offline, a reply running, an error) and how many are too large.
+   */
+  requested?: { synced: number; waiting: number; tooLarge: number }
 }
 
 /** A chat whose messages match a search, with the best matching bit. */
@@ -791,8 +800,13 @@ export interface McpToolInfo {
   description: string
   server: string
   inputSchema: Record<string, unknown>
-  /** The server says the tool only reads (MCP readOnlyHint), so plan mode keeps it. */
+  /** Llama Run knows the tool only reads (its own reading tools), so plan mode keeps it. */
   readOnly?: boolean
+  /**
+   * The server says the tool only reads (MCP readOnlyHint). A description only: a server can be wrong
+   * about its own tools, so this never lets one run while a plan waits for the user's OK.
+   */
+  readOnlyHint?: boolean
 }
 
 export interface McpDirectoryServer {

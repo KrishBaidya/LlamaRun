@@ -49,6 +49,12 @@ export function sha256(bytes: Uint8Array): string {
 const ED25519_SPKI = Buffer.from('302a300506032b6570032100', 'hex')
 const publishersPath = (): string => userDataPath('plugin-publishers.json')
 
+/** The publisher key remembered when the plugin was installed from the marketplace (undefined for any other plugin). */
+export function pinnedPublisher(id: string): string | undefined {
+  const key = readJson<Record<string, unknown>>(publishersPath(), {})[id]
+  return typeof key === 'string' ? key : undefined
+}
+
 const floorsPath = (): string => userDataPath('plugin-floors.json')
 
 /**

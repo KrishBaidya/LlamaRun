@@ -222,9 +222,19 @@ def reduce_message(text: str) -> str:
     return _UNSAFE.sub("_", text or "").strip("_")[:40].rstrip("_")
 
 
+_VALUE = re.compile(r"[A-Za-z0-9]+")
+
+
+def reduce_exception_message(text: str) -> str:
+    """An exception message reduced, without the values it may carry: a word with a digit in it or longer
+    than 20 letters (a key, an id, a token) is left out, so only the message's wording reaches a model."""
+    return reduce_message(_VALUE.sub(lambda m: " " if any(c.isdigit() for c in m.group()) or len(m.group()) > 20 else m.group(),
+                                     text or ""))
+
+
 def failure_signature(exc: Optional[BaseException], folder: Path) -> dict:
     """What failed, without the data it failed on: the exception type, the frames in the plugin's own
-    files (installed packages in .deps left out) and the reduced message. Sent in every build."""
+    files (installed packages in .deps left out) and the reduced message without its values. Sent in every build."""
     frames = []
     package = ""
     root = folder.resolve()
@@ -244,7 +254,7 @@ def failure_signature(exc: Optional[BaseException], folder: Path) -> dict:
         frames.append({"file": path.relative_to(root).as_posix(), "line": fr.lineno or 0,
                        "function": reduce_message(fr.name or "")})
     out = {"type": reduce_message(type(exc).__name__) if exc is not None else "Error", "frames": frames[-8:],
-           "message": reduce_message(str(exc or ""))}
+           "message": reduce_exception_message(str(exc or ""))}
     if package:
         out["package"] = package
     return out

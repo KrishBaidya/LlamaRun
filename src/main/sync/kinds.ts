@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve, sep } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { wentToCloud } from '@shared/chatSync'
 import type { Chat, ChatAttachment, ChatMessage, McpServerConfig, Settings } from '@shared/types'
 import { chatService } from '../chats/service'
@@ -18,6 +18,7 @@ import { readJson, writeJson } from '../jsonFile'
 import { SKILL_META, skillsDir, skillStore, type SkillMeta } from '../skills/store'
 import { idOf } from './records'
 import { redactServer, urlHasPathSecret, withLocalSecrets } from './secrets'
+import { SessionChangedError } from '../server/client'
 import type { LocalRecord, SyncAdapter } from './engine'
 
 /**
@@ -157,6 +158,24 @@ const ownSkills = () => {
 
 const isScript = (rel: string): boolean => /\.py$/i.test(rel)
 
+/**
+ * Whether the skill folder and every part of `rel` below it that exists are plain folders and files,
+ * not links or junctions: sync never reads through one (uploading what it points at) or writes
+ * through one (overwriting what it points at).
+ */
+function linkFree(root: string, rel: string): boolean {
+  let at = root
+  for (const part of ['', ...rel.split(/[\\/]/).filter(Boolean)]) {
+    at = part ? join(at, part) : at
+    try {
+      if (lstatSync(at).isSymbolicLink()) return false
+    } catch {
+      return true // not there yet: nothing below it can be a link either
+    }
+  }
+  return true
+}
+
 const skillCache = new Map<string, { stamp: string; payload: SkillPayload }>()
 
 export const skillsAdapter: SyncAdapter = {
@@ -169,8 +188,10 @@ export const skillsAdapter: SyncAdapter = {
       let bytes = 0
       let updatedAt = 0
       const stamps: string[] = []
-      for (const rel of skill.files) {
-        const stat = statSync(join(skill.folder, rel))
+      // A link inside the skill (or the skill folder itself) isn't synced: what it points at isn't the skill's.
+      const files = skill.files.filter((rel) => linkFree(skill.folder, rel))
+      for (const rel of files) {
+        const stat = lstatSync(join(skill.folder, rel))
         bytes += stat.size
         updatedAt = Math.max(updatedAt, stat.mtimeMs)
         stamps.push(`${rel}:${stat.size}:${stat.mtimeMs}`)
@@ -186,9 +207,9 @@ export const skillsAdapter: SyncAdapter = {
         out.push({ id, updatedAt: Math.floor(updatedAt), payload: cached.payload })
         continue
       }
-      const files: Record<string, string> = {}
-      for (const rel of skill.files) files[rel] = readFileSync(join(skill.folder, rel)).toString('base64')
-      const payload = { name: skill.id, files } satisfies SkillPayload
+      const contents: Record<string, string> = {}
+      for (const rel of files) contents[rel] = readFileSync(join(skill.folder, rel)).toString('base64')
+      const payload = { name: skill.id, files: contents } satisfies SkillPayload
       skillCache.set(skill.folder, { stamp, payload })
       out.push({ id, updatedAt: Math.floor(updatedAt), payload })
     }
@@ -205,12 +226,17 @@ export const skillsAdapter: SyncAdapter = {
       const full = resolve(root, rel)
       return full.startsWith(root + sep) && !rel.split(/[\\/]/).some((part) => KEEP.has(part)) ? full : null
     }
+    // The whole incoming tree is checked before anything changes: every path inside the skill, every
+    // file text, and no link on the way to any of them (the skill folder included).
+    const entries = Object.entries(p.files)
+    if (!linkFree(dirname(root), basename(root))) return
+    if (entries.some(([rel, data]) => typeof data !== 'string' || !inside(rel) || !linkFree(root, rel))) return
     mkdirSync(root, { recursive: true })
     // Files the synced version no longer has go; its own dependencies and metadata stay.
     const wanted = new Set(Object.keys(p.files).map((rel) => inside(rel)).filter(Boolean))
     const sweep = (dir: string): void => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (KEEP.has(entry.name)) continue
+        if (KEEP.has(entry.name) || entry.isSymbolicLink()) continue
         const full = join(dir, entry.name)
         if (entry.isDirectory()) sweep(full)
         else if (!wanted.has(full)) rmSync(full, { force: true })
@@ -259,11 +285,34 @@ const PLUGIN_ID = /^[a-z0-9][a-z0-9_-]{1,63}$/
  * Plugins on the account that aren't installed here on purpose (one of the same id built here, or a
  * download that couldn't install): kept so this computer doesn't take their absence for a removal.
  */
+let syncAccount: () => string | null = () => null
+/** Who is signed in: the plugins not here and the installs waiting are each account's own. */
+export function setSyncAccount(fn: () => string | null): void {
+  syncAccount = fn
+}
+const accountKey = (): string => syncAccount() ?? ''
+
+/**
+ * Per account. A file from before that (a bare list or map) isn't known to be this account's: its ids
+ * still keep their records from being taken for removed, but nothing in it is installed.
+ */
+type PerAccount<T> = { accounts?: Record<string, T> }
+const legacy = (file: string): unknown => {
+  const raw = readJson<unknown>(file, {})
+  return raw && typeof raw === 'object' && !('accounts' in raw) ? raw : undefined
+}
+const ofAccount = <T>(file: string, empty: T): T => readJson<PerAccount<T>>(file, {}).accounts?.[accountKey()] ?? empty
+const setOfAccount = <T>(file: string, value: T): void => {
+  const raw = readJson<PerAccount<T>>(file, {})
+  const accounts = raw && typeof raw === 'object' && 'accounts' in raw ? (raw.accounts ?? {}) : {}
+  writeJson(file, { accounts: { ...accounts, [accountKey()]: value } })
+}
+
 const notHereFile = (): string => userDataPath('sync-plugins-not-here.json')
-const notHere = (): string[] => readJson<string[]>(notHereFile(), []).filter((x) => typeof x === 'string')
+const notHere = (): string[] => ofAccount<string[]>(notHereFile(), []).filter((x) => typeof x === 'string')
 const setNotHere = (id: string, missing: boolean): void => {
   const rest = notHere().filter((x) => x !== id)
-  writeJson(notHereFile(), missing ? [...rest, id] : rest)
+  setOfAccount(notHereFile(), missing ? [...rest, id] : rest)
 }
 
 /**
@@ -277,12 +326,21 @@ interface Pending {
   at: number
 }
 const pendingFile = (): string => userDataPath('sync-plugins-pending.json')
-const pendingPlugins = (): Record<string, Pending> => readJson<Record<string, Pending>>(pendingFile(), {})
+const pendingPlugins = (): Record<string, Pending> => ofAccount<Record<string, Pending>>(pendingFile(), {})
 const setPending = (pluginId: string, version: string | null): void => {
   const all = pendingPlugins()
   if (version === null) delete all[pluginId]
   else all[pluginId] = { version, tries: all[pluginId]?.version === version ? all[pluginId].tries + 1 : 1, at: Date.now() }
-  writeJson(pendingFile(), all)
+  setOfAccount(pendingFile(), all)
+}
+/** Ids an old, unscoped file names. */
+const legacyIds = (): string[] => {
+  const notHereOld = legacy(notHereFile())
+  const pendingOld = legacy(pendingFile())
+  return [
+    ...(Array.isArray(notHereOld) ? notHereOld.filter((x): x is string => typeof x === 'string') : []),
+    ...(pendingOld && !Array.isArray(pendingOld) ? Object.keys(pendingOld as object).map((p) => idOf('plugin', p)) : [])
+  ]
 }
 /** 10 minutes after the first failure, doubling up to a day. */
 const retryGap = (tries: number): number => Math.min(10 * 60_000 * 2 ** Math.max(0, tries - 1), 24 * 60 * 60_000)
@@ -302,6 +360,11 @@ export async function syncedPlugins(): Promise<PluginPayload[]> {
 /** Installs (or updates to) a store version the other computer has; false when it couldn't. */
 async function installSynced(p: PluginPayload): Promise<boolean> {
   const id = idOf('plugin', p.id)
+  // Installed only for the account that asked: another signing in during the download stops it.
+  const account = syncAccount()
+  const same = (): void => {
+    if (syncAccount() !== account) throw new SessionChangedError()
+  }
   const { pluginHost } = await import('../plugins/host')
   const installed = pluginHost.list.find((x) => x.id === p.id)
   const store = storePlugins()
@@ -322,6 +385,7 @@ async function installSynced(p: PluginPayload): Promise<boolean> {
     const { discardReview, installPlugin } = await import('../plugins/install')
     const inspection = await downloadPlugin(p.id, p.version, true)
     try {
+      same()
       if (inspection.id !== p.id || inspection.version !== p.version) throw new Error(`the download is ${inspection.id} ${inspection.version}`)
       // Nothing is granted and no packages are installed until the user approves it here (Settings › Plugins).
       await installPlugin(inspection.source, 'zip', [], { awaitConsent: true })
@@ -333,6 +397,8 @@ async function installSynced(p: PluginPayload): Promise<boolean> {
     setPending(p.id, null)
     return true
   } catch (err) {
+    // Not this account's to record (or retry) anymore.
+    if (err instanceof SessionChangedError) throw err
     if (!installed) setNotHere(id, true)
     setPending(p.id, p.version)
     pluginHost.log('warning', `couldn't install ${p.id} ${p.version} from your other computer: ${(err as Error).message}`)
@@ -343,7 +409,7 @@ async function installSynced(p: PluginPayload): Promise<boolean> {
 export const pluginsAdapter: SyncAdapter = {
   kind: 'plugins',
   list: async () => (await syncedPlugins()).map((payload) => ({ id: idOf('plugin', payload.id), updatedAt: 0, payload })),
-  exists: (id) => notHere().includes(id) || Object.keys(pendingPlugins()).some((p) => idOf('plugin', p) === id),
+  exists: (id) => notHere().includes(id) || Object.keys(pendingPlugins()).some((p) => idOf('plugin', p) === id) || legacyIds().includes(id),
   retry: async () => {
     for (const [pluginId, p] of Object.entries(pendingPlugins())) {
       if (Date.now() - p.at >= retryGap(p.tries)) await installSynced({ id: pluginId, version: p.version })
