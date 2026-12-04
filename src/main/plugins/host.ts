@@ -44,6 +44,8 @@ import { hudHost } from './ui/hud'
 import {
   appWindowOpen,
   closePanel,
+  focusAppWindow,
+  setAppBadge,
   closePluginPanels,
   openPanel,
   refreshAppWindows,
@@ -53,7 +55,7 @@ import {
   setPanelState,
   setPanelTitle
 } from './ui/panels'
-import { APP_PERMISSIONS as APP_PERMISSION_LABELS, AppExtras, appSpec, pluginApps, realExtrasDeps, type AppPanelHint, type AppSpec } from './apps'
+import { APP_PERMISSIONS as APP_PERMISSION_LABELS, AppExtras, appSpec, pluginApps, realExtrasDeps, windowsOf, type AppPanelHint, type AppSpec } from './apps'
 import { openSettings } from '../windows/settings'
 import { pluginSettings } from './ui/settingsForms'
 import { attachmentFiles, renderedHtml, SurfaceRegistry } from './surfaces'
@@ -205,6 +207,10 @@ class PluginHost extends EventEmitter<{
   readonly broker = new Broker(() => this.peers())
   /** Plugins asked to open their app window: the first window each opens is it. */
   private readonly appOpening = new Set<string>()
+  /** Apps a shortcut opened as Llama Run started (see expectApp). */
+  private readonly appExpected = new Set<string>()
+  /** Opens in progress, so overlapping ones share one. */
+  private readonly appOpens = new Map<string, Promise<void>>()
   private extras: AppExtras | null = null
 
   constructor() {
@@ -216,6 +222,12 @@ class PluginHost extends EventEmitter<{
 
   get status(): PluginRuntimeStatus {
     return this.runtime
+  }
+
+  /** Drops a plugin's record and its place in the order together, so a refresh in between never finds half of it. */
+  private forget(id: string): void {
+    this.records.delete(id)
+    this.order = this.order.filter((x) => x !== id)
   }
 
   get list(): PluginInfo[] {
@@ -264,7 +276,7 @@ class PluginHost extends EventEmitter<{
       if (!folders.has(id)) {
         void this.stopPlugin(record)
         record.watcher?.close()
-        this.records.delete(id)
+        this.forget(id)
       }
     }
     for (const [id, { folder, linked }] of folders) {
@@ -295,7 +307,9 @@ class PluginHost extends EventEmitter<{
       // An update may rename the app or change its icon: its shortcuts follow.
       if (record.manifest && pluginApps.get(id)) {
         try {
-          if (pluginApps.refresh(this.appSpecOf(record)!)) this.extras?.sync()
+          pluginApps.refresh(this.appSpecOf(record)!)
+          // Also new or renamed actions: its jump list follows (only what changed is rewritten).
+          this.extras?.sync()
         } catch (err) {
           this.log('warning', `couldn't refresh its app shortcuts: ${(err as Error).message}`, record.manifest.name)
         }
@@ -740,6 +754,7 @@ class PluginHost extends EventEmitter<{
     }
     // Its app goes with it: shortcuts, icon, keyboard shortcut and tray icon.
     if (pluginApps.remove(id)) this.extras?.sync()
+    pluginApps.forgetWindows(id)
     if (record?.linked) {
       const links = { ...settings.get('pluginLinks') }
       delete links[id]
@@ -752,7 +767,7 @@ class PluginHost extends EventEmitter<{
     delete enabled[id]
     delete grants[id]
     settings.set({ pluginsEnabled: enabled, pluginGrants: grants })
-    this.records.delete(id)
+    this.forget(id)
     return this.reload()
   }
 
@@ -771,12 +786,24 @@ class PluginHost extends EventEmitter<{
 
   private appSpecOf(record: PluginRecord): AppSpec | null {
     if (!record.manifest) return null
-    return appSpec({ id: record.id, name: record.manifest.name, folder: record.folder, app: record.manifest.app })
+    return appSpec({
+      id: record.id,
+      name: record.manifest.name,
+      folder: record.folder,
+      app: record.manifest.app,
+      windows: windowsOf(record.manifest?.panels, pluginApps.hasSeenWindow(record.id)),
+      actions: Object.keys(record.manifest.actions ?? {})
+    })
   }
 
-  /** Sets up the keyboard shortcuts and tray icons of installed apps (with those app permissions). */
+  /** Sets up installed apps' keyboard shortcuts and tray icons (with those app permissions) and their jump lists (their actions). */
   startApps(): void {
-    this.extras ??= new AppExtras(pluginApps, realExtrasDeps((message) => this.log('warning', message)), (id) => void this.openApp(id))
+    this.extras ??= new AppExtras(
+      pluginApps,
+      realExtrasDeps((message) => this.log('warning', message)),
+      (id) => void this.openApp(id),
+      (id) => Object.keys(this.records.get(id)?.manifest?.actions ?? {})
+    )
     this.extras.sync()
   }
 
@@ -785,13 +812,36 @@ class PluginHost extends EventEmitter<{
   }
 
   /**
-   * Opens a plugin's app window (from its shortcut, keyboard shortcut, tray icon or notification). The plugin
-   * opens it itself (`app.open`), so it is the plugin's own window. No model is called.
+   * A shortcut is opening this app as Llama Run starts (before plugins load): the first window its plugin opens,
+   * even while it loads, is the app's. openApp follows.
    */
-  async openApp(id: string): Promise<void> {
+  expectApp(id: string): void {
+    if (this.records.get(id)?.process?.running) return
+    this.appOpening.add(id)
+    this.appExpected.add(id)
+  }
+
+  /**
+   * Opens a plugin's app window (from its shortcut, keyboard shortcut, tray icon or notification). The plugin
+   * opens it itself (`app.open`), so it is the plugin's own window. With `action` (a task on its jump list), that
+   * action runs instead, starting the plugin first if needed. No model is called.
+   */
+  openApp(id: string, options: { action?: string } = {}): Promise<void> {
+    if (options.action !== undefined) return this.openAppNow(id, options)
+    // Two quick launches (a double-click, the shortcut and the tray) open one window.
+    const pending = this.appOpens.get(id)
+    if (pending) return pending
+    const opening = this.openAppNow(id, options).finally(() => this.appOpens.delete(id))
+    this.appOpens.set(id, opening)
+    return opening
+  }
+
+  private async openAppNow(id: string, options: { action?: string }): Promise<void> {
     const installed = pluginApps.get(id)
     await this.start()
     const record = this.records.get(id)
+    const expected = this.appExpected.delete(id)
+    if (!record?.manifest || !installed || options.action !== undefined) this.appOpening.delete(id)
     if (!record?.manifest) {
       if (installed) {
         // Its plugin was deleted outside Llama Run: the app's shortcuts go too.
@@ -807,17 +857,49 @@ class PluginHost extends EventEmitter<{
       openSettings(`/plugins/${id}`)
       return
     }
+    // Started for this: the first window it opens as it starts is the app's (and nothing more is asked of it).
+    const fresh = expected || !record.process?.running
+    // Its window already opened while it loaded (expectApp): it is shown, nothing more to do below.
+    const opened = expected && !this.appOpening.has(id) && !!record.process?.running
+    if (fresh && !opened && options.action === undefined) this.appOpening.add(id)
     if (!record.process?.running) await this.startPlugin(record)
     if (!record.process?.running) {
+      this.appOpening.delete(id)
       const why = record.state === 'needs-consent' ? 'It needs your approval first.' : record.state === 'disabled' ? 'Its plugin is turned off.' : record.error ?? record.problem ?? 'Its plugin didn’t start.'
       hudHost.toast('Llama Run', { message: `${name} couldn’t open`, description: why, kind: 'error' })
       openSettings(`/plugins/${id}`)
       return
     }
+    if (options.action !== undefined) {
+      this.appOpening.delete(id)
+      const action = options.action
+      if (!(action in (record.manifest.actions ?? {}))) {
+        hudHost.toast('Llama Run', { message: `${name} has no “${action.slice(0, 80)}” any more`, description: 'Its jump list is updated.', kind: 'info' })
+        this.extras?.sync()
+        return
+      }
+      try {
+        await this.runAction(id, action)
+      } catch (err) {
+        hudHost.toast('Llama Run', { message: `${name}: ${action} failed`, description: (err as Error).message.slice(0, 300), kind: 'error' })
+      }
+      return
+    }
     const spec = this.appSpecOf(record)!
+    const opener = pluginApps.openerOf(id, spec.action, spec.actions)
+    // The user chose what opens it: only a window that came from that choice is its app window.
+    const chosen = pluginApps.hasChosenOpener(id)
+    // Already open: bring that window forward instead of asking the plugin (which might open a second one).
+    if (!fresh && focusAppWindow(id, chosen ? opener : undefined)) return
+    // Opened already as it started (its first Llama Run window became the app's)?
+    if (fresh && !this.appOpening.has(id)) return
     this.appOpening.add(id)
     try {
-      await record.process.request('app.open', { hint: installed.panel ?? {}, action: spec.action ?? null }, CLICK_TIMEOUT_MS)
+      // A remembered window is offered only when it came from the opener now in use: one from another action
+      // (still registered in the plugin, even closed) must not win over the user's choice.
+      const { action: rememberedBy, ...remembered } = installed.panel ?? {}
+      const hint = !chosen || (rememberedBy ?? null) === opener ? remembered : {}
+      await record.process.request('app.open', { hint, action: opener }, CLICK_TIMEOUT_MS)
     } catch (err) {
       this.log('warning', `couldn't open its app window: ${(err as Error).message}`, name)
       hudHost.toast('Llama Run', { message: `${name} couldn’t open its window`, description: (err as Error).message.slice(0, 300), kind: 'error' })
@@ -830,7 +912,7 @@ class PluginHost extends EventEmitter<{
    * Installs a plugin as an app: Start menu and desktop shortcuts. App permissions it declares are asked
    * about once, here (unless `granted` says already), in Llama Run's own dialog; with none, nothing is asked.
    */
-  async installApp(id: string, options: { granted?: PluginAppPermission[]; hint?: AppPanelHint } = {}): Promise<PluginInfo[]> {
+  async installApp(id: string, options: { granted?: PluginAppPermission[]; hint?: AppPanelHint; opener?: string | null } = {}): Promise<PluginInfo[]> {
     const record = this.records.get(id)
     const spec = record ? this.appSpecOf(record) : null
     if (!record || !spec) throw new Error(`Unknown plugin: ${id}`)
@@ -854,7 +936,9 @@ class PluginHost extends EventEmitter<{
       granted = spec.permissions.filter((p) => answer[p] !== false)
     }
     pluginApps.install(spec, granted ?? pluginApps.get(id)?.granted ?? [])
-    if (options.hint) pluginApps.setPanel(id, options.hint)
+    const hint = options.hint?.action && !(options.hint.action in (record.manifest?.actions ?? {})) ? { ...options.hint, action: undefined } : options.hint
+    if (hint) pluginApps.setPanel(id, hint)
+    if (options.opener !== undefined) pluginApps.setOpener(id, options.opener !== null && options.opener in (record.manifest?.actions ?? {}) ? options.opener : null)
     this.log('info', `installed as an app (${pluginApps.get(id)!.shortcuts.length} shortcuts)`, spec.name)
     this.extras?.sync()
     refreshAppWindows(id)
@@ -870,6 +954,17 @@ class PluginHost extends EventEmitter<{
       refreshAppWindows(id)
       this.emitChanged()
     }
+    return this.list
+  }
+
+  /** Which action opens an installed app's window (null: the window it opens as it starts, or its app panel), from the plugin page. */
+  async setAppAction(id: string, action: string | null): Promise<PluginInfo[]> {
+    const record = this.records.get(id)
+    if (!record?.manifest) throw new Error(`Unknown plugin: ${id}`)
+    if (action !== null && !(action in (record.manifest.actions ?? {}))) throw new Error(`${record.manifest.name} has no action "${action}"`)
+    if (!pluginApps.get(id)) throw new Error(`${record.manifest.name} isn't installed as an app`)
+    pluginApps.setOpener(id, action)
+    this.emitChanged()
     return this.list
   }
 
@@ -1590,15 +1685,22 @@ class PluginHost extends EventEmitter<{
       case 'ui.toast':
         hudHost.toast(name, params)
         return
+      case 'ui.badge':
+        // A count on its app's taskbar button: only for an installed app the user let notify.
+        if (pluginApps.allows(record.id, 'notifications')) setAppBadge(record.id, Number(params.count) || 0)
+        else this.log('info', 'ui.badge needs it installed as an app with the "notifications" app permission', name)
+        return
       case 'ui.panel.open': {
         // The app's window: the plugin marked it, it is the first one opened for app.open, or it opened as the app before.
         const opening = this.appOpening.delete(record.id)
+        // It opens Llama Run windows: it can be installed as an app from now on.
+        if (pluginApps.sawWindow(record.id)) this.emitChanged()
         const asApp = opening || pluginApps.isAppPanel(record.id, params)
         const spec = asApp ? this.appSpecOf(record) : null
         void openPanel(this.panelPlugin(record), params, {
           app: asApp,
           ...(spec ? { appSize: { width: spec.width, height: spec.height } } : {}),
-          ...(record.action ? { openedBy: record.action } : opening && spec?.action ? { openedBy: spec.action } : {})
+          ...(record.action ? { openedBy: record.action } : opening && spec && pluginApps.openerOf(record.id, spec.action, spec.actions) ? { openedBy: pluginApps.openerOf(record.id, spec.action, spec.actions)! } : {})
         }).catch((err) => this.log('error', `panel: ${(err as Error).message}`, name))
         return
       }

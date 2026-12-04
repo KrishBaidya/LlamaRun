@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp, Clock, MessageSquare, Power, Settings } from 'lucide-react'
 import type { ModelCatalog } from '@shared/types'
+import { AppTiles, useInstalledApps } from '@/components/AppTiles'
 import { findModel } from '@/components/chat/ModelPicker'
 import { useChatList } from '@/hooks/use-chat'
 import { api, useIpcEvent, useSettings } from '@/hooks/use-llamarun'
@@ -8,12 +9,14 @@ import { cn, relativeTime } from '@/lib/utils'
 
 /**
  * The tray flyout, opened from the tray icon: whether Ollama is running and which
- * model is chosen, a quick ask box, recent chats, Open Llama Run and Quit. The
+ * model is chosen, a quick ask box, plugins installed as apps, recent chats, Open Llama Run and Quit. The
  * native Windows layout, in the app's glass.
  */
 export function TrayApp() {
   const [settings] = useSettings()
   const chats = useChatList()
+  const apps = useInstalledApps()
+  const [allApps, setAllApps] = useState(false)
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null)
   const [text, setText] = useState('')
   const input = useRef<HTMLInputElement>(null)
@@ -105,6 +108,19 @@ export function TrayApp() {
           <ArrowUp className="size-3.5" strokeWidth={2.2} />
         </button>
       </form>
+      {!!apps?.length && (
+        <div className="border-t border-border p-1.5">
+          <div className="flex items-center px-2.5 pt-1.5 pb-0.5">
+            <h4 className="flex-1 text-xs font-semibold text-muted-foreground">Apps</h4>
+            {apps.length > 8 && (
+              <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setAllApps((v) => !v)}>
+                {allApps ? 'Fewer' : `All ${apps.length}`}
+              </button>
+            )}
+          </div>
+          <AppTiles apps={apps} max={allApps ? undefined : 8} onOpened={() => void api.tray.hide()} />
+        </div>
+      )}
       <div className="border-t border-border p-1.5">
         <h4 className="px-2.5 pt-1.5 pb-0.5 text-xs font-semibold text-muted-foreground">Recent</h4>
         {recent.length === 0 && <p className="px-2.5 py-2 text-[13px] text-muted-foreground">Your chats appear here.</p>}

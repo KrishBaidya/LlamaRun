@@ -7,6 +7,7 @@ import { iconPath, userDataPath } from '../../paths'
 import { appearance, chromeOptions, materialOptions, trackThemeForTitlebar } from '../../windows/load'
 import { aumidFor, commandLine, driftOf, fitBounds, pluginApps, withoutDrift, type AppBounds, type AppPanelHint } from '../apps'
 import { compilePanel, PanelCompileError, type CompiledPanel } from './compile'
+import { badgeBitmap, badgeText } from '../monogram'
 
 export const PANEL_SCHEME = 'llamarun-plugin'
 const ORIGIN = `${PANEL_SCHEME}://view`
@@ -221,14 +222,36 @@ function dressAsApp(entry: PanelEntry): void {
     if (timer) clearTimeout(timer)
     timer = setTimeout(save, 400)
   }
+  // Looking at the app clears its badge, but not the focus it gets as it opens: a count set while it was closed
+  // shows on its new taskbar button until the user comes back to it (or the plugin clears it).
+  // Only the first focus within 1.5s of opening is the window's own; anything later is the user.
+  let firstFocusBy = win.isVisible() ? 0 : Date.now() + 1500
+  const shown = (): void => {
+    firstFocusBy = Date.now() + 1500
+    // The taskbar button exists only now.
+    setImmediate(() => showBadge(entry))
+  }
+  const seen = (): void => {
+    const opening = Date.now() < firstFocusBy
+    firstFocusBy = 0
+    if (opening) return
+    if (!badges.has(record.id)) return
+    badges.delete(record.id)
+    showBadge(entry)
+  }
   win.on('move', later)
   win.on('resize', later)
   win.on('close', save)
+  win.on('focus', seen)
+  win.on('show', shown)
+  showBadge(entry)
   entry.untrack = () => {
     if (timer) clearTimeout(timer)
     win.off('move', later)
     win.off('resize', later)
     win.off('close', save)
+    win.off('focus', seen)
+    win.off('show', shown)
   }
 }
 
@@ -243,6 +266,8 @@ function undressApp(entry: PanelEntry): void {
   }
   entry.win.setAlwaysOnTop(false)
   entry.win.setTitle(windowTitle(entry))
+  if (process.platform === 'win32') entry.win.setOverlayIcon(null, '')
+  badges.delete(entry.plugin.id)
 }
 
 /** After the app was installed, removed or its permissions changed: update its open windows. */
@@ -259,6 +284,49 @@ export function refreshAppWindows(pluginId: string, hint?: { viewId: string }): 
 /** Whether the plugin's app window is open (so it can come back after the plugin restarts). */
 export function appWindowOpen(pluginId: string): boolean {
   return [...panels.values()].some((e) => e.plugin.id === pluginId && e.app && !e.win.isDestroyed())
+}
+
+/** Each app's taskbar badge count (ui.badge), kept until its window gets focus, so it shows once the window opens. */
+const badges = new Map<string, number>()
+
+// Notifications turned off or the app removed (its window open or not): its badge goes.
+pluginApps.on('changed', (id) => {
+  if (pluginApps.allows(id, 'notifications') || !badges.delete(id)) return
+  for (const e of panels.values()) if (e.plugin.id === id && e.app) showBadge(e)
+})
+
+function showBadge(entry: PanelEntry): void {
+  if (process.platform !== 'win32' || entry.win.isDestroyed()) return
+  // Checked again as it is drawn: only while the user lets the app notify.
+  const count = pluginApps.allows(entry.plugin.id, 'notifications') ? badges.get(entry.plugin.id) ?? 0 : 0
+  const pixels = count > 0 ? badgeBitmap(count, 32) : null
+  if (!pixels) {
+    entry.win.setOverlayIcon(null, '')
+    return
+  }
+  const image = nativeImage.createFromBitmap(pixels, { width: 32, height: 32 })
+  entry.win.setOverlayIcon(image, `${badgeText(count)} new`)
+}
+
+/** Sets an app's taskbar badge (0 clears it). Shown on its app window's taskbar button. */
+export function setAppBadge(pluginId: string, count: number): void {
+  const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
+  // The user is looking at the app already: nothing to flag.
+  const looking = [...panels.values()].some((e) => e.plugin.id === pluginId && e.app && !e.win.isDestroyed() && e.win.isFocused())
+  if (n && !looking) badges.set(pluginId, n)
+  else badges.delete(pluginId)
+  for (const e of panels.values()) if (e.plugin.id === pluginId && e.app) showBadge(e)
+}
+
+/** Brings the plugin's open app window to the front (restoring it if minimized). Returns whether there was one. */
+export function focusAppWindow(pluginId: string, openedBy?: string | null): boolean {
+  // With `openedBy`: only a window opened that way (null: not by an action) counts.
+  const entry = [...panels.values()].find((e) => e.plugin.id === pluginId && e.app && !e.win.isDestroyed() && (openedBy === undefined || (e.openedBy ?? null) === openedBy))
+  if (!entry) return false
+  if (entry.win.isMinimized()) entry.win.restore()
+  entry.win.show()
+  entry.win.focus()
+  return true
 }
 
 export async function openPanel(plugin: PanelPlugin, params: Record<string, unknown>, options: OpenPanelOptions = {}): Promise<void> {

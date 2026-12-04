@@ -518,7 +518,7 @@ class PluginRunner:
                 return True
             panel = ui._app_panel(hint)
             if panel is None:
-                action = hint.get("action") or params.get("action")
+                action = params.get("action") if "action" in params else hint.get("action")
                 if action and action in actions:
                     getattr(inst, actions[action])()
                     return True

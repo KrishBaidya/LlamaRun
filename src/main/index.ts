@@ -21,7 +21,7 @@ import { pluginHost } from './plugins/host'
 import { startRoutines } from './routines/scheduler'
 import { hudHost } from './plugins/ui/hud'
 import { registerPanelScheme } from './plugins/ui/panels'
-import { pluginAppArg, profileArg } from './plugins/apps'
+import { LLAMARUN_AUMID, pluginActionArg, pluginAppArg, profileArg, removeAllAppShortcuts, UNINSTALL_SHORTCUTS_ARG } from './plugins/apps'
 import { settings } from './settings'
 import { createTray } from './tray'
 import { openOnboarding } from './windows/onboarding'
@@ -62,6 +62,9 @@ if (profile) {
 
 /** `--plugin-app=<id>`: started from a plugin app's shortcut, to open just that app's window. */
 const launchApp = pluginAppArg(process.argv)
+/** With it, `--plugin-action=<action>`: a task from the app's jump list, run instead of opening its window. */
+const launchAction = launchApp ? pluginActionArg(process.argv) : null
+const appOptions = (action: string | null): { action?: string } => (action === null ? {} : { action })
 
 // Plugin panels load from their own scheme; it must be registered before 'ready'.
 registerPanelScheme()
@@ -115,7 +118,20 @@ function handleProtocolUrl(rawUrl: string): void {
 
 // ---------------------------------------------------------- single instance
 
-if (!app.requestSingleInstanceLock()) {
+if (process.argv.includes(UNINSTALL_SHORTCUTS_ARG)) {
+  // Run by the uninstaller (resources/installer.nsh) before it deletes this folder: remove the plugin app
+  // shortcuts, then quit. Nothing else starts, and the exit code says whether it worked.
+  void app
+    .whenReady()
+    .then(() => {
+      removeAllAppShortcuts()
+      app.exit(0)
+    })
+    .catch((err) => {
+      logCrash('uninstall shortcuts', err)
+      app.exit(1)
+    })
+} else if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   if (process.defaultApp && process.argv.length >= 2) {
@@ -130,7 +146,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', (_e, argv) => {
     const url = protocolUrlIn(argv)
     const pluginApp = pluginAppArg(argv)
-    if (pluginApp) void pluginHost.openApp(pluginApp).catch((err) => logCrash('plugin app', err))
+    if (pluginApp) void pluginHost.openApp(pluginApp, appOptions(pluginActionArg(argv))).catch((err) => logCrash('plugin app', err))
     else if (url) handleProtocolUrl(url)
     else if (settings.get('isFirstRun')) openOnboarding()
     else showOverlay('second-instance')
@@ -158,7 +174,7 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
-    if (process.platform === 'win32') app.setAppUserModelId('com.krishbaidya.llamarun')
+    if (process.platform === 'win32') app.setAppUserModelId(LLAMARUN_AUMID)
     analytics.start(settings.get('isFirstRun'))
     registerIpc()
     createTray()
@@ -182,11 +198,13 @@ if (!app.requestSingleInstanceLock()) {
     later(2500, () => mcp.ensureStarted())
     // A plugin app's shortcut: its plugin starts right away and opens its window; nothing else is shown.
     later(launchApp ? 0 : 3000, async () => {
+      // Its first window, even one opened while its plugin installs or loads, is the app's.
+      if (launchApp && !launchAction) pluginHost.expectApp(launchApp)
       await installBundledPlugins()
       await pluginHost.start()
       // Installed apps' keyboard shortcuts and tray icons (the ones the user allowed).
       pluginHost.startApps()
-      if (launchApp) void pluginHost.openApp(launchApp)
+      if (launchApp) void pluginHost.openApp(launchApp, appOptions(launchAction))
       // Then keep them up to date with the marketplace.
       startPluginUpdates()
       // And repair the AI-built ones when they fail (and what failed before this version of Llama Run).
