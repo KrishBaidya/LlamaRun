@@ -5,7 +5,7 @@ import { recordReach, writeWatchFile, type ReachEntry } from './reach'
 import { recordCall } from './minedTests'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
-import { app, globalShortcut, Notification, shell } from 'electron'
+import { app, dialog, globalShortcut, Notification, shell } from 'electron'
 import type {
   PluginAppPermission,
   ChatAttachment,
@@ -411,6 +411,8 @@ class PluginHost extends EventEmitter<{
     record.starting = run().finally(() => {
       record.starting = null
       this.emitChanged()
+      // An app on the user's other computer: asked once, now that it runs here.
+      if (record.state === 'running') void this.offerSyncedApp(record.id)
     })
     return record.starting
   }
@@ -771,6 +773,7 @@ class PluginHost extends EventEmitter<{
     // Its app goes with it: shortcuts, icon, keyboard shortcut and tray icon.
     if (pluginApps.remove(id)) this.extras?.sync()
     pluginApps.forgetWindows(id)
+    ;(await import('../sync/appOffers')).forgetAppOffers(id)
     if (record?.linked) {
       const links = { ...settings.get('pluginLinks') }
       delete links[id]
@@ -814,6 +817,33 @@ class PluginHost extends EventEmitter<{
   }
 
   /** Sets up installed apps' keyboard shortcuts and tray icons (with those app permissions) and their jump lists (their actions). */
+  /** "Install it as an app here too?" for a store plugin the account has as an app (sync/appOffers.ts). */
+  private async offerSyncedApp(id: string): Promise<void> {
+    const { offerSyncedApp } = await import('../sync/appOffers')
+    await offerSyncedApp(id, {
+      candidate: (pluginId) => {
+        const record = this.records.get(pluginId)
+        const spec = record?.state === 'running' ? this.appSpecOf(record) : null
+        return spec && !pluginApps.get(pluginId) ? spec.name : null
+      },
+      ask: async (name) => {
+        const { response } = await dialog.showMessageBox({
+          type: 'question',
+          title: 'Llama Run',
+          message: `Install ${name} as an app here too?`,
+          detail: "It's installed as an app on your other computer. As an app it gets its own Start menu and desktop shortcuts and opens in its own window.",
+          buttons: ['Install as app', 'No thanks'],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true
+        })
+        return response === 0
+      },
+      install: async (pluginId) => void (await this.installApp(pluginId)),
+      log: (message) => this.log('warning', message)
+    })
+  }
+
   startApps(): void {
     this.extras ??= new AppExtras(
       pluginApps,
@@ -960,6 +990,9 @@ class PluginHost extends EventEmitter<{
     this.extras?.sync()
     refreshAppWindows(id)
     this.emitChanged()
+    // Installed here however it was asked for: the offer from the other computer is answered.
+    const offers = await import('../sync/appOffers')
+    if (offers.offerPending(id)) offers.answerOffer(id, true)
     hudHost.toast('Llama Run', { message: `${spec.name} is installed as an app`, description: 'Open it from the Start menu or the desktop.', kind: 'success' })
     return this.list
   }

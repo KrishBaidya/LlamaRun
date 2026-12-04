@@ -388,6 +388,8 @@ class Notes(llamarun.Plugin):
 
 **Removing.** "Remove app" on the window's menu or the plugin page deletes the shortcuts and keeps the plugin. Uninstalling the plugin removes its app too, and uninstalling Llama Run deletes every app shortcut it wrote. Llama Run only deletes shortcut files it wrote that still open that app. If a file of the same name already exists and belongs to something else, Llama Run leaves it and names its shortcut "Name (Llama Run)".
 
+**On your other computers.** With sync on, a marketplace plugin installed as an app is marked as an app on your account, never copied as shortcuts. Your other computer installs the plugin with nothing granted, as for any synced plugin, and once it runs there asks once: "Install it as an app here too?" Only a yes writes shortcuts there. Removing the app on one computer doesn't remove it on another, and plugins built on one computer stay there.
+
 **Under the hood.** Shortcuts run Llama Run with `--plugin-app=<plugin id>` (jump-list tasks add `--plugin-action=<action>`) and carry an AppUserModelID of `com.krishbaidya.llamarun.app.<id>`, which the window uses too. A second launch goes to the running Llama Run. For testing, `LLAMARUN_SHORTCUTS_DIR` puts the shortcuts in `<dir>/Start Menu` and `<dir>/Desktop` instead of the real ones. Shortcuts made with `LLAMARUN_USER_DATA` set carry `--llamarun-user-data=<profile>`, so they open that profile and not the user's own.
 
 ### The chat window and Settings (SDK 1.6)

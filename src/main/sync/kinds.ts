@@ -14,6 +14,7 @@ import { settings } from '../settings'
 import { isNewer } from '@shared/semver'
 import { listBundles } from '../plugins/claudeBundle'
 import { storePlugins } from '../plugins/storeOrigin'
+import { appOnAccount, forgetAppOffers, noteAccountApp } from './appOffers'
 import { readJson, writeJson } from '../jsonFile'
 import { SKILL_META, skillsDir, skillStore, type SkillMeta } from '../skills/store'
 import { idOf } from './records'
@@ -251,6 +252,8 @@ export const skillsAdapter: SyncAdapter = {
 interface PluginPayload {
   id: string
   version: string
+  /** Installed as an app on one of the user's computers: the others offer it (sync/appOffers.ts). */
+  app?: true
 }
 
 const PLUGIN_ID = /^[a-z0-9][a-z0-9_-]{1,63}$/
@@ -295,7 +298,8 @@ export async function syncedPlugins(): Promise<PluginPayload[]> {
     .filter((p) => !p.linked && PLUGIN_ID.test(p.id) && store[p.id])
     .map((p) => {
       const waiting = pending[p.id]?.version
-      return { id: p.id, version: waiting && isNewer(waiting, store[p.id]) ? waiting : store[p.id] }
+      const version = waiting && isNewer(waiting, store[p.id]) ? waiting : store[p.id]
+      return p.app?.installed || appOnAccount(p.id) ? { id: p.id, version, app: true as const } : { id: p.id, version }
     })
 }
 
@@ -352,13 +356,17 @@ export const pluginsAdapter: SyncAdapter = {
   apply: async (id, payload) => {
     const p = payload as PluginPayload
     if (!p || typeof p.id !== 'string' || !PLUGIN_ID.test(p.id) || typeof p.version !== 'string' || idOf('plugin', p.id) !== id) return
-    await installSynced(p)
+    // Noted before the install, so the offer is waiting when the plugin first runs here.
+    const { pluginHost } = await import('../plugins/host')
+    noteAccountApp(p.id, p.app === true, !!pluginHost.list.find((x) => x.id === p.id)?.app?.installed)
+    await installSynced({ id: p.id, version: p.version })
   },
   remove: async (id) => {
     setNotHere(id, false)
     for (const p of Object.keys(pendingPlugins())) if (idOf('plugin', p) === id) setPending(p, null)
     const plugin = (await syncedPlugins()).find((p) => idOf('plugin', p.id) === id)
     if (!plugin) return
+    forgetAppOffers(plugin.id)
     const { pluginHost } = await import('../plugins/host')
     await pluginHost.remove(plugin.id) // its data (PluginData) stays
   }
