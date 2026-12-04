@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import type { Settings } from '@shared/types'
+import type { Settings, SyncStatus } from '@shared/types'
 import { auth } from '../auth'
 import { chatStore } from '../chats/store'
 import { readJson, writeJson } from '../jsonFile'
@@ -8,13 +8,15 @@ import { userDataPath } from '../paths'
 import { settings } from '../settings'
 import { skillStore } from '../skills/store'
 import { SyncEngine, type SyncState, type SyncStorage } from './engine'
-import { adapters, localOnlyChats, PREFERENCES_ID, SYNCED_SETTINGS } from './kinds'
+import { adapters, localOnlyChats, PREFERENCES_ID, setSyncAccount, SYNCED_SETTINGS } from './kinds'
 
 /** sync.json: how far each kind has synced, and what each record looked like then. */
 const fileStorage: SyncStorage = {
   load: () => readJson<Partial<SyncState>>(userDataPath('sync.json'), {}),
   save: (state) => writeJson(userDataPath('sync.json'), state)
 }
+
+setSyncAccount(() => auth.accountId())
 
 export const sync = new SyncEngine(
   adapters(),
@@ -27,11 +29,16 @@ export const sync = new SyncEngine(
   }
 )
 
-/** Syncs every chat that's only on this computer (it ran on local models), then syncs now. */
-export async function syncLocalChats(): Promise<void> {
+/**
+ * Syncs chats only on this computer (they ran on local models): every one, or the one given. Marking
+ * them is the user's choice and stays; what comes back says how many the account actually has now.
+ */
+export async function syncLocalChats(chatId?: string): Promise<SyncStatus> {
   const { chatService } = await import('../chats/service')
-  for (const chat of localOnlyChats()) chatService.setSynced(chat.id)
-  await sync.syncNow()
+  const ids = chatId ? [chatId] : localOnlyChats().map((c) => c.id)
+  for (const id of ids) chatService.setSynced(id)
+  const status = await sync.syncNow()
+  return { ...status, requested: await sync.uploaded('chats', ids) }
 }
 
 const SYNCED = new Set<keyof Settings>(SYNCED_SETTINGS)
@@ -50,9 +57,14 @@ export function startSync(): void {
   skillStore.on('changed', changed)
   mcp.on('changed', changed)
   app.on('browser-window-focus', () => sync.request('focus'))
+  // A round when an account becomes ready or another signs in; a routine profile refresh (cloud usage
+  // after a reply, a new avatar) changes neither and starts none.
+  let readyFor: string | null = null
   auth.on('changed', (profile) => {
     sync.emitChanged()
-    if (profile.signedIn) sync.request('timer', 2000)
+    const account = profile.signedIn ? auth.accountId() : null
+    if (account && account !== readyFor) sync.request('timer', 2000)
+    readyFor = account
   })
   sync.start()
 }

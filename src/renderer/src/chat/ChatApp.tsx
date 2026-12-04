@@ -1,4 +1,5 @@
 import { wentToCloud } from '@shared/chatSync'
+import { syncOutcome } from '@shared/syncOutcome'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CloudUpload, Download, Ellipsis, FoldVertical, Folder, ListTodo, Monitor, PanelLeft, PanelRight, Plus, Share, Trash2, Wrench, X } from 'lucide-react'
 import type { ApprovalRequest, ChatAttachment, ChatSetup, ThinkingChoice } from '@shared/types'
@@ -493,7 +494,11 @@ function ChatTitle({
               onClick={() =>
                 void api.sync
                   .chat(chatId)
-                  .then(() => toast.success('Chat synced to your account'))
+                  .then((status) => {
+                    const outcome = syncOutcome(status)
+                    if (outcome.ok) toast.success(outcome.message)
+                    else toast.error(outcome.message)
+                  })
                   .catch((err) => toast.error(errorMessage(err)))
               }
               className="glass-chip no-drag ms-1.5 inline-flex h-[30px] items-center gap-1.5 rounded-[10px] px-3 text-[13px] font-medium transition-colors hover:bg-accent"

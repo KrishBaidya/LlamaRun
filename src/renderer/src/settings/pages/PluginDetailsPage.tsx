@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { AppWindow, ArrowLeft, Blocks, ChevronDown, FolderOpen, History, LoaderCircle, MoreHorizontal, Play, RefreshCw, ShieldAlert, Sparkles, Trash2, Wand2 } from 'lucide-react'
+import { AppWindow, ArrowLeft, Blocks, ChevronDown, FolderOpen, HardDrive, History, LoaderCircle, MoreHorizontal, Play, RefreshCw, ShieldAlert, Sparkles, Trash2, Wand2 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { PermissionInfo, PluginAppPermission, PluginHealth, PluginInfo, PluginPermission, PluginRepairState, PluginSettingsView, PluginVersionInfo } from '@shared/types'
 import {
@@ -340,6 +340,21 @@ function SelfRepair({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (lis
             checked={state.enabled}
             onCheckedChange={(on) => void act('switch', async () => setState(await api.plugins.setRepairEnabled(plugin.id, on)))}
             aria-label="Let Llama Run improve this plugin"
+          />
+        </Card>
+      )}
+
+      {state.eligible && state.enabled && (
+        <Card className="flex-row items-center gap-3 px-5 py-3">
+          <HardDrive className="size-4 text-muted-foreground" />
+          <div className="flex-1 text-sm">
+            Keep this plugin on this computer
+            <p className="text-xs text-muted-foreground">Its fixes and rebuilds run on a local model only, even when a cloud model is selected. With no local model installed, they wait.</p>
+          </div>
+          <Switch
+            checked={state.local}
+            onCheckedChange={(on) => void act('local', async () => setState(await api.plugins.setRepairLocal(plugin.id, on)))}
+            aria-label="Keep this plugin on this computer"
           />
         </Card>
       )}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { CloudUpload, LoaderCircle, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
+import { syncOutcome } from '@shared/syncOutcome'
 import type { SyncStatus } from '@shared/types'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -33,11 +34,16 @@ export function SyncCard() {
   useIpcEvent('sync:changed', setStatus)
   if (!status || status.state === 'off') return null
 
-  const run = async (task: () => Promise<SyncStatus>, done?: string): Promise<void> => {
+  const run = async (task: () => Promise<SyncStatus>, report = false): Promise<void> => {
     setBusy(true)
     try {
-      setStatus(await task())
-      if (done) toast.success(done)
+      const next = await task()
+      setStatus(next)
+      if (report) {
+        const outcome = syncOutcome(next)
+        if (outcome.ok) toast.success(outcome.message)
+        else toast.error(outcome.message)
+      }
     } catch (err) {
       toast.error(errorMessage(err))
     } finally {
@@ -67,7 +73,7 @@ export function SyncCard() {
             title={`${status.localChats} chat${status.localChats === 1 ? '' : 's'} on this computer only`}
             description="Only local models answered in them, so they weren’t uploaded. Sync them to have them everywhere."
           >
-            <Button disabled={busy} onClick={() => void run(() => api.sync.localChats(), 'Local chats synced')}>
+            <Button disabled={busy} onClick={() => void run(() => api.sync.localChats(), true)}>
               <CloudUpload /> Sync them
             </Button>
           </SettingRow>

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { McpServerConfig } from '../src/shared/types'
@@ -31,12 +32,23 @@ vi.mock('../src/main/assistant/approval', async (importOriginal) => {
   }
 })
 
+/** Plugin downloads from the store: each one asked for, and whether it fails. */
+const store = vi.hoisted(() => ({ downloads: [] as string[], fail: true }))
+vi.mock('../src/main/plugins/marketplace', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  downloadPlugin: async (id: string) => {
+    store.downloads.push(id)
+    if (store.fail) throw new Error('offline')
+    throw new Error('not in this test')
+  }
+}))
+
 import { loadMcpConfig, saveMcpConfig } from '../src/main/mcp/config'
 import { markFromStore } from '../src/main/plugins/storeOrigin'
 import { setTokenSource } from '../src/main/server/client'
 import { skillsDir, skillStore } from '../src/main/skills/store'
 import { SyncEngine, type SyncState } from '../src/main/sync/engine'
-import { mcpAdapter, skillsAdapter, syncedPlugins } from '../src/main/sync/kinds'
+import { mcpAdapter, pluginsAdapter, setSyncAccount, skillsAdapter, syncedPlugins } from '../src/main/sync/kinds'
 import { idOf } from '../src/main/sync/records'
 
 const local: McpServerConfig = { name: 'files', mcpType: 'STDIO', data: { Command: 'npx', Arguments: ['server-files', 'C:\\Users'] } }
@@ -176,5 +188,45 @@ describe('what leaves this computer', () => {
     spy.mockRestore()
     expect(ids).toContain(idOf('skill', 'tidy'))
     expect(ids).not.toContain(idOf('skill', 'review-pr'))
+  })
+
+  // A download that failed under one account was retried, and installed, in the next account's round.
+  it('keeps a plugin install waiting to be retried for the account that asked for it', async () => {
+    let account = 'alice'
+    setSyncAccount(() => account)
+    host.list = []
+    await pluginsAdapter.apply(idOf('plugin', 'weather_pro'), { id: 'weather_pro', version: '2.0.0' })
+    expect(store.downloads).toEqual(['weather_pro'])
+    expect(pluginsAdapter.exists!(idOf('plugin', 'weather_pro'))).toBe(true)
+    account = 'bob'
+    expect(pluginsAdapter.exists!(idOf('plugin', 'weather_pro'))).toBe(false)
+    vi.useFakeTimers({ now: Date.now() + 2 * 24 * 60 * 60_000 })
+    try {
+      await pluginsAdapter.retry!()
+      expect(store.downloads).toEqual(['weather_pro'])
+      account = 'alice'
+      await pluginsAdapter.retry!()
+      expect(store.downloads).toEqual(['weather_pro', 'weather_pro'])
+    } finally {
+      vi.useRealTimers()
+      setSyncAccount(() => null)
+    }
+  })
+
+  // A skill with a linked folder uploaded what the link pointed at, and an edit from another computer wrote through it.
+  it('never reads or writes through a link inside a skill', () => {
+    const outside = mkdtempSync(join(tmpdir(), 'llamarun-outside-'))
+    writeFileSync(join(outside, 'secret.txt'), 'private')
+    const folder = join(skillsDir(), 'linked')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'SKILL.md'), ['---', 'name: linked', 'description: Has a link', '---', ''].join(String.fromCharCode(10)))
+    symlinkSync(outside, join(folder, 'config'), 'junction')
+    const record = (skillsAdapter.list() as { id: string; payload: { files: Record<string, string> } }[]).find((r) => r.id === idOf('skill', 'linked'))!
+    expect(Object.keys(record.payload.files)).toEqual(['SKILL.md'])
+    skillsAdapter.apply(idOf('skill', 'linked'), {
+      name: 'linked',
+      files: { 'SKILL.md': record.payload.files['SKILL.md'], 'config/secret.txt': Buffer.from('overwritten').toString('base64') }
+    })
+    expect(readFileSync(join(outside, 'secret.txt'), 'utf8')).toBe('private')
   })
 })

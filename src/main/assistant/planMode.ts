@@ -19,12 +19,28 @@ export const READ_ONLY_TOOLS = [
 const EXIT_PLAN = 'exit_plan'
 
 /**
- * What a chat in plan mode may still do: read, look up, plan out loud, ask, hand read-only tasks
- * to helpers, and ask to leave plan mode. MCP tools their server marks read-only stay too.
+ * What a chat in plan mode may still run: read, look up, plan out loud, ask, hand read-only tasks
+ * to helpers, ask to leave plan mode, and MCP tools their server marks read-only (readOnlyHint).
  */
 const PLAN_TOOLS = new Set([...READ_ONLY_TOOLS, 'ask_user', 'agent_run', EXIT_PLAN])
 
-/** The tools a turn keeps: in plan mode only PLAN_TOOLS and read-only tools; exit_plan only in plan mode. Enforced on the tools offered and again on every call. */
-export function allowedTools<T extends { name: string; readOnly?: boolean }>(tools: T[], options: { plan?: boolean }): T[] {
-  return options.plan ? tools.filter((t) => PLAN_TOOLS.has(t.name) || t.readOnly === true) : tools.filter((t) => t.name !== EXIT_PLAN)
+type PlanTool = { name: string; readOnly?: boolean; readOnlyHint?: boolean }
+
+/** Whether a tool may run while a plan waits for the user's OK. */
+export function runsInPlan(tool: PlanTool): boolean {
+  return PLAN_TOOLS.has(tool.name) || tool.readOnly === true || tool.readOnlyHint === true
+}
+
+/**
+ * The tools a turn is offered. In plan mode: the ones that run in plan mode, plus every MCP tool (named
+ * in mcp), so the model knows what it can put in the plan; a call to one that changes things is refused
+ * until the plan is approved. exit_plan only in plan mode.
+ */
+export function allowedTools<T extends PlanTool>(tools: T[], options: { plan?: boolean; mcp?: ReadonlySet<string> }): T[] {
+  return options.plan ? tools.filter((t) => runsInPlan(t) || options.mcp?.has(t.name) === true) : tools.filter((t) => t.name !== EXIT_PLAN)
+}
+
+/** What a tool call answers in plan mode when the tool changes things. */
+export function waitsForPlan(name: string): string {
+  return `${name} can change things, so it can't run until the plan is approved. Put it in the plan as a step; it runs once the user approves.`
 }

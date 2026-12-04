@@ -297,13 +297,20 @@ export function registerIpc(): void {
     repair.setRepairEnabled(String(id), Boolean(enabled))
     return repair.repairState(findPlugin(String(id)))
   })
+  handle('plugins:setRepairLocal', async (_e, id, local) => {
+    const repair = await import('./plugins/selfRepair')
+    repair.setRepairLocal(String(id), Boolean(local))
+    return repair.repairState(findPlugin(String(id)))
+  })
   handle('plugins:applyFix', async (_e, id, fixId) => {
     const repair = await import('./plugins/selfRepair')
-    const fix = repair.takeFix(String(id), String(fixId))
+    // Kept in the list until it's in: a fix that fails to apply can still be tried again or dismissed.
+    const fix = repair.peekFix(String(id), String(fixId))
     if (!fix) throw new Error('That fix is gone')
     const { evolvePlugin } = await import('./plugins/evolve')
-    const result = await evolvePlugin({ plugin: String(id), goal: fix.what, files: fix.files, remove: fix.remove, mode: 'you', allow: fix.allow })
+    const result = await evolvePlugin({ plugin: String(id), goal: fix.what, files: fix.files, remove: fix.remove, mode: 'you', allow: fix.allow, baseVersion: fix.version })
     if (!result.startsWith('Applied')) throw new Error(result.split('. Read')[0])
+    repair.takeFix(String(id), String(fixId))
     return repair.repairState(findPlugin(String(id)))
   })
   handle('plugins:dismissFix', async (_e, id, fixId) => {
@@ -328,14 +335,8 @@ export function registerIpc(): void {
   handle('updates:install', () => updates.install())
   handle('sync:status', () => sync.status())
   handle('sync:now', () => sync.syncNow())
-  handle('sync:localChats', async () => {
-    await syncLocalChats()
-    return sync.status()
-  })
-  handle('sync:chat', (_e, chatId) => {
-    chatService.setSynced(String(chatId))
-    return sync.syncNow()
-  })
+  handle('sync:localChats', () => syncLocalChats())
+  handle('sync:chat', (_e, chatId) => syncLocalChats(String(chatId)))
   handle('tray:resize', (_e, height) => resizeTrayFlyout(Number(height)))
   handle('overlay:holdOpen', (e) => holdOverlayOpen(e.sender))
   handle('overlay:resize', (_e, height) => resizeOverlay(Number(height)))

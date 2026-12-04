@@ -119,3 +119,33 @@ export function searchResultText(found: McpToolInfo[], alreadyLoaded: Set<string
   const lines = found.map((t) => `- ${t.name} (${t.server})${alreadyLoaded.has(t.name) ? ' [already loaded]' : ''}: ${oneLine(t.description) || 'no description'}`)
   return `Loaded ${found.length} tool${found.length === 1 ? '' : 's'}; call ${found.length === 1 ? 'it' : 'them'} from your next step:\n${lines.join('\n')}`
 }
+
+/**
+ * A loaded tool as sent after a compaction: its description's first sentence, and its input schema
+ * with each field's description cut the same way and examples and titles left out. Every field, type
+ * and required name stays, so calls are as valid as before. tool_search brings the full text back.
+ * Applied at a compaction because the prompt cache starts over there anyway.
+ */
+export function shortForm(tool: McpToolInfo): McpToolInfo {
+  return { ...tool, description: oneLine(tool.description), inputSchema: shortSchema(tool.inputSchema) as Record<string, unknown> }
+}
+
+const DROPPED = new Set(['examples', 'example', 'title', '$comment'])
+
+function shortSchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(shortSchema)
+  if (!node || typeof node !== 'object') return node
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (DROPPED.has(key)) continue
+    // Under properties (and the like) the keys are field names: a field called "description" or "title" stays.
+    if ((key === 'properties' || key === 'patternProperties' || key === '$defs' || key === 'definitions') && value && typeof value === 'object' && !Array.isArray(value)) {
+      out[key] = Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([name, v]) => [name, shortSchema(v)]))
+    } else if (key === 'description' && typeof value === 'string') {
+      out[key] = oneLine(value)
+    } else {
+      out[key] = shortSchema(value)
+    }
+  }
+  return out
+}

@@ -7,7 +7,7 @@ const SECRET_FLAG = /^--?[\w-]*(key|token|secret|passw|pwd|auth|credential|dsn|w
 const SECRET_FLAG_VALUE = /^(--?[\w-]*(?:key|token|secret|passw|pwd|auth|credential|dsn|webhook)[\w-]*=).+$/i
 /** Values that are credentials whatever they're called: well-known token prefixes, JWTs, and long unbroken random-looking strings. */
 const TOKEN_LIKE = /^(gh[pousr]_|github_pat_|glpat-|sk-|sk_live_|rk_live_|xox[abprs]-|AKIA|AIza|ya29\.|eyJ[\w-]+\.[\w-]+\.)/
-const looksLikeToken = (value: string): boolean => {
+export const looksLikeToken = (value: string): boolean => {
   const v = value.trim()
   if (TOKEN_LIKE.test(v)) return true
   // 32+ characters of letters, digits and -_ with both letters and digits, no path separators or dots: an API key's shape, not a word or path.
@@ -25,11 +25,18 @@ function redactUrl(url: string | null | undefined): string | null | undefined {
       u.password = ''
       changed = true
     }
-    for (const name of [...u.searchParams.keys()]) {
-      if (SECRET.test(name) || looksLikeToken(u.searchParams.get(name) ?? '')) {
+    // Every value of a repeated parameter (?id=public&id=<token>), not just the first.
+    for (const name of new Set(u.searchParams.keys())) {
+      if (SECRET.test(name) || u.searchParams.getAll(name).some(looksLikeToken)) {
         u.searchParams.set(name, '')
         changed = true
       }
+    }
+    // A fragment written as parameters (#access_token=...) goes whole if any of them is a secret.
+    const fragment = new URLSearchParams(u.hash.replace(/^#/, ''))
+    if (u.hash.includes('=') && [...fragment].some(([name, value]) => SECRET.test(name) || looksLikeToken(value))) {
+      u.hash = ''
+      changed = true
     }
     // Unchanged URLs stay exactly as written (no added slash).
     return changed ? u.toString() : url

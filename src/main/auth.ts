@@ -192,6 +192,11 @@ class AuthService extends EventEmitter<{ changed: [UserProfile] }> {
     return this.session ? this.session.expiresAt : this.read().expiresAt
   }
 
+  /** Which sign-in is current: changes at every sign-in and sign-out, not at a refresh. */
+  get signInId(): number {
+    return this.epoch
+  }
+
   /** The access token to send, refreshed first when it is about to expire. */
   async validToken(): Promise<string> {
     const at = this.expiresAt
@@ -416,4 +421,4 @@ class AuthService extends EventEmitter<{ changed: [UserProfile] }> {
 export const auth = new AuthService()
 
 // Every server request gets the account's token through this, refreshed when needed.
-setTokenSource({ token: () => auth.validToken(), refresh: () => auth.refresh() })
+setTokenSource({ token: () => auth.validToken(), refresh: () => auth.refresh(), session: () => auth.signInId })

@@ -106,6 +106,10 @@ describe('MCP servers on other computers', () => {
     expect(synced.data.EnvironmentVariables).toEqual({ GITHUB_TOKEN: '', LOG_LEVEL: 'info' })
     expect(synced.data.Arguments).toEqual(['server-github', '--token', '', '--api-key='])
     expect(redactServer({ name: 'x', mcpType: 'SSE', data: { URL: 'https://user:pw@mcp.example.com/sse?api_key=k&team=1' } }).data.URL).toBe('https://mcp.example.com/sse?api_key=&team=1')
+    // A token in the second value of a repeated parameter, or in a fragment, stays here too.
+    const repeated = 'https://mcp.example.com/sse?id=docs&id=Zq8fK2mN4pR7tW1xY5bC9dE3gH6jL0aQ&team=1'
+    expect(redactServer({ name: 'x', mcpType: 'SSE', data: { URL: repeated } }).data.URL).toBe('https://mcp.example.com/sse?id=&team=1')
+    expect(redactServer({ name: 'x', mcpType: 'SSE', data: { URL: 'https://mcp.example.com/sse#access_token=abc' } }).data.URL).toBe('https://mcp.example.com/sse')
   })
 
   it('leave without credentials in connection strings, positional arguments or oddly named variables', () => {
@@ -251,6 +255,70 @@ describe('sync with the account', () => {
     await a.engine.syncNow()
     await b.engine.syncNow()
     expect(b.chats.has('c1-copy')).toBe(false)
+  })
+
+  // A record the server turned down as too large went out again, megabytes at a time, every round.
+  it('doesn’t send a record the server turned down as too large again until it changes', async () => {
+    const server = fakeServer()
+    const sent: string[] = []
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return server.fetch(input, init)
+      const body = JSON.parse(String(init.body)) as { records: { id: string }[] }
+      sent.push(...body.records.map((r) => r.id))
+      if (!body.records.some((r) => r.id === 'big')) return server.fetch(input, init)
+      return new Response(JSON.stringify({ cursor: 0, results: body.records.map((r) => ({ id: r.id, status: 'too_large' })) }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+    const a = make()
+    a.chats.set('big', { id: 'big', title: 'Big', updatedAt: 1000, text: 'x'.repeat(1000) })
+    await a.engine.syncNow()
+    await a.engine.syncNow()
+    expect(sent.filter((id) => id === 'big')).toHaveLength(1)
+    expect(a.engine.status().skipped).toBe(1)
+    a.chats.set('big', { id: 'big', title: 'Big', updatedAt: 2000, text: 'y'.repeat(1000) })
+    await a.engine.syncNow()
+    expect(sent.filter((id) => id === 'big')).toHaveLength(2)
+  })
+
+  it('says which chosen records the account has as they are here, and which still wait', async () => {
+    const server = fakeServer()
+    const a = make()
+    a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: 1000, text: 'v1' })
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('fetch failed')
+    })
+    await a.engine.syncNow()
+    expect(await a.engine.uploaded('chats', ['c1'])).toEqual({ synced: 0, waiting: 1, tooLarge: 0 })
+    vi.stubGlobal('fetch', server.fetch)
+    await a.engine.syncNow()
+    expect(await a.engine.uploaded('chats', ['c1'])).toEqual({ synced: 1, waiting: 0, tooLarge: 0 })
+    a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: 2000, text: 'v2' })
+    expect(await a.engine.uploaded('chats', ['c1'])).toEqual({ synced: 0, waiting: 1, tooLarge: 0 })
+  })
+
+  // The pull compared against what was here before its fetch, so a rename made meanwhile looked unchanged and was replaced.
+  it('keeps an edit made while a pull was on its way', async () => {
+    const server = fakeServer()
+    const a = make()
+    const b = make()
+    vi.stubGlobal('fetch', server.fetch)
+    a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: 1000, text: 'v1' })
+    await a.engine.syncNow()
+    await b.engine.syncNow()
+    a.chats.set('c1', { id: 'c1', title: 'Notes', updatedAt: 2000, text: 'edited on A' })
+    await a.engine.syncNow()
+    // B renames the chat while its pull of A's edit is in flight.
+    let renamed = false
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const res = await server.fetch(input, init)
+      if (!renamed && (init?.method ?? 'GET') === 'GET' && input.includes('/chats')) {
+        renamed = true
+        b.chats.set('c1', { ...b.chats.get('c1')!, title: 'Renamed on B', updatedAt: 2500 })
+      }
+      return res
+    })
+    await b.engine.syncNow()
+    expect(b.chats.get('c1')?.text).toBe('edited on A')
+    expect(b.chats.get('c1-copy')?.title).toBe('Renamed on B (this device)')
   })
 
   it('keeps local chats on the computer until they’re synced, and never deletes one elsewhere for staying local', async () => {

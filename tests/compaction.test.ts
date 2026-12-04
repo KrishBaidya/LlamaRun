@@ -39,12 +39,25 @@ describe('compaction', () => {
   })
 
   // A large manual compaction kept only the newest part of what it covered, so the start was lost unread.
-  it('splits a stretch too long for one request into parts, oldest first, losing none of it', async () => {
-    const { transcriptChunks } = await import('../src/main/chats/compact')
-    const messages = ['one', 'two', 'three', 'four'].map((w) => msg('user', w.repeat(10)))
-    const parts = transcriptChunks(messages, 70)
-    expect(parts.length).toBeGreaterThan(1)
-    expect(parts.flat()).toEqual(messages)
+  // Then: the summary and /compact instructions could fill the budget and the part still got 1,000 characters.
+  it('summarises a long stretch part by part, every request within the budget even when the summary and instructions are long', async () => {
+    const { summariseInParts } = await import('../src/main/chats/compact')
+    const messages = Array.from({ length: 12 }, (_, i) => msg(i % 2 ? 'assistant' : 'user', `message ${i} `.repeat(60)))
+    for (const [summary, focus] of [
+      ['Short.', 'numbers'],
+      ['Summary so far. '.repeat(1000), 'Focus on the numbers. '.repeat(200)]
+    ]) {
+      const requests: string[] = []
+      // Each summary the model writes is as long as the last: it never shrinks on its own.
+      const last = await summariseInParts(messages, summary, focus, 4000, async (request) => (requests.push(request), summary))
+      expect(last).toBe(summary.trim())
+      expect(requests.length).toBeGreaterThan(1)
+      for (const r of requests) expect(r.length).toBeLessThanOrEqual(4000)
+      // Every message's start reaches some request, oldest first.
+      const firsts = messages.map((m) => requests.findIndex((r) => r.includes(m.content.slice(0, 30))))
+      expect(firsts.every((i) => i >= 0)).toBe(true)
+      expect([...firsts].sort((a, b) => a - b)).toEqual(firsts)
+    }
   })
 
   // Only the transcript was budgeted: with a long summary and instructions added, a full part went over.

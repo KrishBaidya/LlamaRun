@@ -123,7 +123,14 @@ const parse = (text: string): { ok: true; value: unknown } | { ok: false } => {
 
 export type MinedTest =
   | { tool: string; kind: 'shape'; shape: Shape | 'text'; samples: Record<string, unknown>[] }
-  | { tool: string; kind: 'effects'; allowed: Effect[]; samples: Record<string, unknown>[] }
+  | {
+      tool: string
+      kind: 'effects'
+      allowed: Effect[]
+      samples: Record<string, unknown>[]
+      /** What each sample reached when it ran for real: the new version has to at least try one of them. */
+      expected?: Effect[][]
+    }
 
 /** The tests a plugin has earned so far (tools with MIN_SAMPLES successful calls). */
 export async function minedTests(id: string, folder: string): Promise<MinedTest[]> {
@@ -138,7 +145,7 @@ export async function minedTests(id: string, folder: string): Promise<MinedTest[
     } else {
       const allowed = new Map<string, Effect>()
       for (const s of samples) for (const e of s.effects) allowed.set(e.join('\u0000'), e)
-      out.push({ tool, kind: 'effects', allowed: [...allowed.values()], samples: recent })
+      out.push({ tool, kind: 'effects', allowed: [...allowed.values()], samples: recent, expected: samples.slice(-MIN_SAMPLES).map((s) => s.effects) })
     }
   }
   return out
@@ -191,7 +198,7 @@ export async function runMinedTests(folder: string, tests: MinedTest[], grants: 
     if (!info.loaded) return { passed: 0, failed: [{ tool: '(load)', why: `it doesn't load: ${info.error ?? 'unknown error'}` }] }
     for (const t of tests) {
       let why: string | null = null
-      for (const args of t.samples) {
+      for (const [i, args] of t.samples.entries()) {
         const result = await withTimeout(peer.request<{ content?: unknown[]; isError?: boolean; _effects?: Effect[] }>('tools.call', { name: t.tool, arguments: args })).catch((err: Error) => ({
           content: [{ type: 'text', text: err.message }],
           isError: true,
@@ -209,7 +216,14 @@ export async function runMinedTests(folder: string, tests: MinedTest[], grants: 
         } else {
           const allowed = new Set(t.allowed.map((e) => e.join('\u0000')))
           const stray = effects.find((e) => !allowed.has(e.join('\u0000')))
+          // Refused effects end the call with an error, so an error with an attempt recorded is the sandbox's;
+          // one with none is the tool's own (it's gone, it timed out, it throws). And a tool that did
+          // something for this call before has to try it again: an empty run isn't a pass.
+          const expected = t.expected?.[i] ?? []
+          const wanted = new Set(expected.map((e) => e.join('\u0000')))
           if (stray) why = `it now reaches ${stray.join(' ')}`
+          else if (!effects.length && result.isError) why = `it fails: ${textOf(result.content ?? []).slice(0, 200)}`
+          else if (expected.length && !effects.some((e) => wanted.has(e.join('\u0000')))) why = `it no longer reaches ${expected[0].join(' ')}`
         }
         if (why) break
       }

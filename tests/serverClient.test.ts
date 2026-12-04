@@ -38,4 +38,32 @@ describe('server requests', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     setTokenSource(null)
   })
+
+  // A reply's retry after a 401 took the token of whoever was signed in by then.
+  it('retry a 401 only while the sign-in it started under is current', async () => {
+    const sent: (string | undefined)[] = []
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      sent.push((init.headers as Record<string, string>).Authorization)
+      return new Response('{}', { status: 401 })
+    })
+    let session = 1
+    let token = 'alice'
+    setTokenSource({
+      token: async () => token,
+      refresh: async () => {
+        // Alice signed out and Bob signed in while her request was out.
+        session = 2
+        token = 'bob'
+        return true
+      },
+      session: () => session
+    })
+    const res = await request('/api/v1/llm/generate', { body: {}, auth: 'optional', session: 1 })
+    expect(res.status).toBe(401)
+    expect(sent).toEqual(['Bearer alice'])
+    // A later round of Alice's reply, now that Bob is signed in, sends nothing.
+    await expect(request('/api/v1/llm/generate', { body: {}, auth: 'optional', session: 1 })).rejects.toBeInstanceOf(SessionChangedError)
+    expect(sent).toHaveLength(1)
+    setTokenSource(null)
+  })
 })

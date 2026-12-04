@@ -61,6 +61,10 @@ interface Connection {
   defs?: Map<string, AppToolDef>
   /** The server's prompts, offered as /server:prompt commands like Claude Code's /mcp__server__prompt. */
   prompts?: McpPrompt[]
+  /** The connection attempt that may fill this entry: an older one (turned off, signed in again) never does. */
+  attempt?: number
+  /** That attempt's client while it's still connecting, so turning the server off closes it at once. */
+  connecting?: Client
 }
 
 const slug = (s: string): string =>
@@ -126,6 +130,7 @@ export interface McpToolBinding {
 class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
   private connections = new Map<string, Connection>()
   private generation = 0
+  private attempts = 0
 
   servers(): McpServerConfig[] {
     return loadMcpConfig()
@@ -201,7 +206,7 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     saveMcpConfig(servers)
     if (!this.started) return void this.emitChanged()
     const old = this.connections.get(name)
-    await old?.client?.close().catch(() => undefined)
+    await Promise.allSettled([old?.client?.close(), old?.connecting?.close()])
     this.connections.set(name, { config, tools: [], status: { name, state: enabled ? 'connecting' : 'disabled', toolCount: 0 } })
     this.emitChanged()
     if (enabled) await this.connect(config, this.generation)
@@ -408,6 +413,17 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     const defs = new Map<string, AppToolDef>()
     let prompts: McpPrompt[] = []
     const stderr = new StderrTail()
+    // This attempt owns the entry until another starts or the entry is replaced (the server turned off).
+    const attempt = ++this.attempts
+    const entry = this.connections.get(config.name)
+    if (entry) {
+      entry.attempt = attempt
+      entry.connecting = client
+    }
+    const current = (): Connection | undefined => {
+      const conn = this.connections.get(config.name)
+      return gen === this.generation && conn && conn === entry && conn.attempt === attempt ? conn : undefined
+    }
     try {
       if (config.mcpType === 'STDIO') {
         if (!config.data.Command) throw new Error('No command configured')
@@ -427,7 +443,7 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
         // Waits for the browser, then finishes signing in on the transport that asked.
         const finish = async (transport: { finishAuth(code: string): Promise<void> }): Promise<void> => {
           if (!interactive || !auth.code) throw new SignInNeeded('Sign in to use this server.')
-          this.setStatus(config.name, gen, { name: config.name, state: 'signin', toolCount: 0, error: 'Finish signing in in your browser.' })
+          this.setStatus(current(), { name: config.name, state: 'signin', toolCount: 0, error: 'Finish signing in in your browser.' })
           await transport.finishAuth(await auth.code)
         }
         const streamable = new StreamableHTTPClientTransport(url, { authProvider: auth })
@@ -448,7 +464,7 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
             const result = await authorize(auth, url, metadata)
             if (result === 'REDIRECT') {
               if (!auth.code) throw new SignInNeeded('Sign in to use this server.')
-              this.setStatus(config.name, gen, { name: config.name, state: 'signin', toolCount: 0, error: 'Finish signing in in your browser.' })
+              this.setStatus(current(), { name: config.name, state: 'signin', toolCount: 0, error: 'Finish signing in in your browser.' })
               await authorize(auth, url, metadata, await auth.code)
             }
             try {
@@ -504,7 +520,7 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
           description: t.description ?? '',
           server: config.name,
           inputSchema: t.inputSchema as Record<string, unknown>,
-          ...(t.annotations?.readOnlyHint === true ? { readOnly: true } : {})
+          ...(t.annotations?.readOnlyHint === true ? { readOnlyHint: true } : {})
         }))
       if (caps?.prompts) {
         const all: NonNullable<Awaited<ReturnType<typeof client.listPrompts>>>['prompts'] = []
@@ -541,9 +557,10 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
       }
     }
 
-    const conn = this.connections.get(config.name)
-    if (gen !== this.generation || !conn) {
-      // A newer start() replaced this connection while we were connecting.
+    const conn = current()
+    if (entry?.connecting === client) entry.connecting = undefined
+    if (!conn) {
+      // A newer start(), a newer attempt, or turning the server off replaced this connection while it connected.
       await client.close().catch(() => undefined)
       return
     }
@@ -557,9 +574,8 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
   }
 
   /** A status while still connecting, if this connection is still the current one. */
-  private setStatus(name: string, gen: number, status: McpServerStatus): void {
-    const conn = this.connections.get(name)
-    if (gen !== this.generation || !conn) return
+  private setStatus(conn: Connection | undefined, status: McpServerStatus): void {
+    if (!conn) return
     conn.status = status
     this.emitChanged()
   }

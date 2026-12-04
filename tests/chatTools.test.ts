@@ -31,7 +31,7 @@ describe('chatTools', () => {
     const bridge = chatTools()!
     expect(bridge.tools.map((t) => t.name)).toEqual(['search', 'create_plugin'])
     // Plugins can't take a name an MCP server already uses.
-    expect(modelTools).toHaveBeenCalledWith(new Set(['search']))
+    expect(modelTools).toHaveBeenCalledWith(new Set(['search', 'tool_search']))
     await bridge.call('search', { q: 1 })
     await bridge.call('create_plugin', { name: 'x' })
     // Bound to the server it was offered from, for the whole reply.
@@ -52,7 +52,7 @@ describe('chatTools', () => {
 
     const bridge = chatTools()!
     expect(bridge.tools.map((t) => `${t.server}:${t.name}`)).toEqual(['Llama Run:memory_save', 'github:search'])
-    expect(modelTools).toHaveBeenCalledWith(new Set(['memory_save', 'search']))
+    expect(modelTools).toHaveBeenCalledWith(new Set(['memory_save', 'search', 'tool_search']))
     expect(await bridge.call('memory_save', { text: 'x' })).toEqual({ content: [{ type: 'text', text: 'own memory_save' }] })
     expect(callMcp).not.toHaveBeenCalled()
     ownTools.list = []

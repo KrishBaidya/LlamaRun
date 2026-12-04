@@ -5,13 +5,19 @@ import { CallToolRequestSchema, ListToolsRequestSchema, ReadResourceRequestSchem
 
 const server = new Server({ name: 'weather', version: '1.0.0' }, { capabilities: { tools: {}, resources: {} } })
 const ui = { resourceUri: 'ui://weather/dash' }
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
+// MCP_LIST_DELAY_MS holds tools/list open that long (a slow server still discovering its tools).
+const listDelay = Number(process.env.MCP_LIST_DELAY_MS ?? 0)
+server.setRequestHandler(ListToolsRequestSchema, async () => {
+  if (listDelay) await new Promise((r) => setTimeout(r, listDelay))
+  return listed()
+})
+const listed = () => ({
   tools: [
     { name: 'get_weather', description: 'Weather for a city', inputSchema: { type: 'object', properties: { city: { type: 'string' } } }, _meta: { ui } },
     { name: 'refresh_weather', description: 'Refresh the dashboard', inputSchema: { type: 'object' }, _meta: { ui: { ...ui, visibility: ['app'] } } },
     { name: 'model_only', description: 'Not for apps', inputSchema: { type: 'object' }, _meta: { ui: { visibility: ['model'] } } }
   ]
-}))
+})
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   const supported = Boolean(server.getClientCapabilities()?.extensions?.['io.modelcontextprotocol/ui'])
   return { content: [{ type: 'text', text: `${req.params.name}: Sunny (ui ${supported})` }], structuredContent: { temp: 31, city: req.params.arguments?.city } }

@@ -74,6 +74,8 @@ export interface GenerateOptions {
   source?: string
   signal?: AbortSignal
   onToken?: (text: string) => void
+  /** Cloud models: the server took the request (answered it with a reply stream), so the conversation left this computer. */
+  onAccepted?: () => void
   /** A thinking model's summary of its reasoning, as it streams (shown to the user, not part of the reply). */
   onThinking?: (text: string) => void
   /** A tool call is about to run. */

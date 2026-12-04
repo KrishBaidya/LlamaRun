@@ -222,9 +222,40 @@ def reduce_message(text: str) -> str:
     return _UNSAFE.sub("_", text or "").strip("_")[:40].rstrip("_")
 
 
+_URL = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I)
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_QUOTED = re.compile(r"""(['"`])([^'"`\n]{0,400})\1""")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,39}")
+_PATH = re.compile(r"""(?:[A-Za-z]:)?(?:[\\/][^\s\\/:'"]+){2,}[\\/]?""")
+_TOKEN_PREFIX = re.compile(r"(gh[pousr]_|github_pat_|glpat-|sk-|sk_live_|rk_live_|xox[abprs]-|AKIA|AIza|ya29\.|eyJ[\w-]+\.[\w-]+\.)")
+_TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_-]{32,}")
+_LONG_NUMBER = re.compile(r"\d{4,}")
+
+
+def _looks_like_token(value: str) -> bool:
+    """A credential's shape, whatever it's called (as the app's sync/secrets.ts reads it)."""
+    v = value.strip()
+    if _TOKEN_PREFIX.match(v):
+        return True
+    return bool(_TOKEN_SHAPE.fullmatch(v)) and any(c.isdigit() for c in v) and any(c.isalpha() for c in v)
+
+
+def reduce_exception_message(text: str) -> str:
+    """An exception message reduced to its wording, without the data it failed on (as the app's health.ts
+    does it). Gone first: URLs, email addresses, file paths, anything shaped like a key or token, numbers
+    of 4+ digits, and quoted text that isn't a plain name. Each leaves a placeholder word."""
+    s = _URL.sub(" url ", text or "")
+    s = _EMAIL.sub(" email ", s)
+    s = _QUOTED.sub(lambda m: f" {m.group(2)} " if _NAME.fullmatch(m.group(2)) and not _looks_like_token(m.group(2)) else " value ", s)
+    s = _PATH.sub(" path ", s)
+    s = re.sub(r"\S+", lambda m: "value" if _looks_like_token(m.group()) else m.group(), s)
+    s = _LONG_NUMBER.sub(" number ", s)
+    return _UNSAFE.sub("_", s).strip("_")[:160].rstrip("_")
+
+
 def failure_signature(exc: Optional[BaseException], folder: Path) -> dict:
     """What failed, without the data it failed on: the exception type, the frames in the plugin's own
-    files (installed packages in .deps left out) and the reduced message. Sent in every build."""
+    files (installed packages in .deps left out) and the reduced message without its values. Sent in every build."""
     frames = []
     package = ""
     root = folder.resolve()
@@ -244,7 +275,7 @@ def failure_signature(exc: Optional[BaseException], folder: Path) -> dict:
         frames.append({"file": path.relative_to(root).as_posix(), "line": fr.lineno or 0,
                        "function": reduce_message(fr.name or "")})
     out = {"type": reduce_message(type(exc).__name__) if exc is not None else "Error", "frames": frames[-8:],
-           "message": reduce_message(str(exc or ""))}
+           "message": reduce_exception_message(str(exc or ""))}
     if package:
         out["package"] = package
     return out
