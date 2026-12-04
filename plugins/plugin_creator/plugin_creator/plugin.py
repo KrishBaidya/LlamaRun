@@ -5,18 +5,25 @@ When you ask for something no tool can do, the model can:
 1. look for an MCP server in the MCP directory, and add it (you confirm);
 2. look for a plugin on the plugin marketplace (not open yet, so it says so);
 3. write a plugin itself and install it (you see its permissions and confirm).
+
+Llama Run repairs the plugins it makes. Each one ships test cases, declares its knobs as bounded
+settings and is written in a shape Llama Run's checks can follow, and Llama Run is told what it was
+built from. When one has been patched too often, Llama Run asks for a rebuild (``regenerate``),
+which runs on the model the plugin was made with.
 """
 
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import llamarun
-from llamarun import app, mcp, plugins, storage
+from llamarun import app, llm, mcp, plugins, storage
 
-from .builder import BuildError, Draft, build, module_name, next_version, write
+from . import regen
+from .builder import BuildError, Draft, build, module_name, next_version, surface, write
 
 GUIDE = Path(__file__).with_name("guide.md")
 DESCRIPTION_LIMIT = 220
@@ -35,6 +42,9 @@ def _words(text: str) -> List[str]:
 class PluginCreator(llamarun.Plugin):
     def on_load(self) -> None:
         self.drafts = app.get_data_dir() / "drafts"
+        """The last version of each plugin the user installed: what a rebuild must stay compatible with."""
+        self.staging = app.get_data_dir() / "staging"
+        """A version waiting for the user's OK; it becomes the draft once installed."""
         self._guide_read = False
 
     def on_show_drafts(self) -> None:
@@ -174,9 +184,10 @@ class PluginCreator(llamarun.Plugin):
         return GUIDE.read_text(encoding="utf-8")
 
     @llamarun.tool
-    def create_plugin(self, name: str, description: str, code: str, reason: str,
+    def create_plugin(self, name: str, description: str, code: str, reason: str, request: str,
                       permissions: Optional[List[str]] = None, requirements: Optional[List[str]] = None,
-                      actions: Optional[Dict[str, str]] = None, files: Optional[Dict[str, str]] = None) -> str:
+                      actions: Optional[Dict[str, str]] = None, files: Optional[Dict[str, str]] = None,
+                      tunables: Optional[Dict[str, dict]] = None, tests: Optional[List[dict]] = None) -> str:
         """Write a plugin and ask the user to install it. Calling it again with the same name updates it.
 
         Only when no MCP server or existing plugin can do the job. Call plugin_authoring_guide first.
@@ -186,36 +197,57 @@ class PluginCreator(llamarun.Plugin):
             description: One sentence on what it does, shown to the user.
             code: The whole Python source of the plugin's __init__.py.
             reason: One sentence for the user on why you're making it.
+            request: The user's request it's for, word for word from their message.
             permissions: Permission ids it needs, e.g. ["network"]. Ones the code clearly needs are added for you.
             requirements: pip packages, only if the standard library can't do it.
             actions: Menu label -> method name, for things the user starts by hand.
             files: Extra files, relative path -> content.
+            tunables: Declared settings (timeouts, counts), name -> spec. See the guide.
+            tests: Test cases, at least one per tool. See the guide.
         """
         if not self._guide_read:
             raise llamarun.ToolError("Call plugin_authoring_guide first, then write the plugin following it.")
         created: Dict[str, str] = storage.get("created", {})
-        module = self._check_name(name, created)
+        module, installed_version = self._check_name(name, created)
         draft = Draft(name=name, description=description, code=code, permissions=list(permissions or []),
                       requirements=list(requirements or []), actions=dict(actions or {}), files=dict(files or {}),
-                      version=next_version(created.get(module)))
+                      version=next_version(created.get(module), installed_version),
+                      tunables=dict(tunables or {}), tests=list(tests or []))
         try:
             built = build(draft)
         except BuildError as exc:
             raise llamarun.ToolError(f"{exc}\nFix it and call create_plugin again.")
 
-        folder = self.drafts / built.module
-        write(folder, built.files)
-        app.log("info", f"wrote {name} {draft.version} to {folder}")
+        # Staged until the user installs it: a declined version never becomes what a rebuild must keep.
+        staged = self.staging / built.module
+        write(staged, built.files)
+        app.log("info", f"wrote {name} {draft.version} to {staged}")
         try:
-            result = plugins.install(str(folder), reason=reason)
+            # What the user asked for, word for word: Llama Run keeps it as the start of the plugin's requirements.
+            result = plugins.install(str(staged), reason=reason, prompt=(request or "").strip())
         except llamarun.PluginError as exc:
             raise llamarun.ToolError(f"Couldn't install it: {exc}")
         if result is None:
-            return f"The user didn't install it. The files are in {folder}."
+            return f"The user didn't install it. The files are in {staged}."
+        folder = self.drafts / built.module
+        write(folder, built.files)
+        shutil.rmtree(staged, ignore_errors=True)
 
         created[built.module] = draft.version
         storage.set("created", created)
+        # The model the request went to: a rebuild sends the request and the test cases to it and no other.
+        models: Dict[str, str] = storage.get("models", {})
+        try:
+            model = llm.get_selected_model()
+        except llamarun.PluginError:
+            model = ""
+        if model:
+            models[built.module] = model
+        else:
+            models.pop(built.module, None)
+        storage.set("models", models)
         added = "".join(f"\nAdded the {p} permission because {why}." for p, why in built.added.items())
+        notes = "".join(f"\nNote: {n}." for n in built.notes)
         if result.state != "running":
             return (f"Installed {result.name} {draft.version}, but it failed to start: {result.error or result.state}.{added}\n"
                     "Fix the code and call create_plugin again with the same name.")
@@ -225,18 +257,90 @@ class PluginCreator(llamarun.Plugin):
         refused = [p for p in built.permissions if p not in result.granted and p != "tools"]
         if refused:
             tools += f" The user didn't allow: {', '.join(refused)}, so parts of it may not work."
-        return f"Installed {result.name} {draft.version} and it's running.{tools}{added}\nFiles: {folder}"
+        checks = ""
+        # Llama Run reports test results from SDK 1.8 with self-repair; an SDK without them says nothing.
+        failed = getattr(result, "tests_failed", None) or []
+        passed = getattr(result, "tests_passed", None) or 0
+        if failed:
+            checks = (f"\n{len(failed)} of its test cases failed when Llama Run ran them:\n- "
+                      + "\n- ".join(failed)
+                      + "\nEvery later repair must pass them, so fix the code (or a case that expects the wrong thing) "
+                        "and call create_plugin again with the same name.")
+        elif passed:
+            checks = f" Its {passed} test cases pass."
+        elif built.cases:
+            # A Llama Run that doesn't run authored cases at install reports nothing: say so, don't imply they pass.
+            checks = (f" Llama Run didn't run its {len(built.cases)} test cases when it installed it, so they're "
+                      "unchecked: tell the user it hasn't been tested yet.")
+        return f"Installed {result.name} {draft.version} and it's running.{tools}{checks}{added}{notes}\nFiles: {folder}"
 
-    def _check_name(self, name: str, created: Dict[str, str]) -> str:
-        """The plugin's module name, if it's free or one this plugin made before."""
+    def _check_name(self, name: str, created: Dict[str, str]) -> Tuple[str, Optional[str]]:
+        """The plugin's module name, if it's free or one this plugin made before, and its installed version."""
         try:
             module = module_name(name)
         except BuildError as exc:
             raise llamarun.ToolError(str(exc))
-        if module in created:
-            return module
         for p in plugins.installed():
-            if module in (p.module, p.id) or p.name.lower() == name.strip().lower():
+            if module not in (p.module, p.id) and p.name.lower() != name.strip().lower():
+                continue
+            if module in created and p.module == module:
+                return module, p.version  # Llama Run may have repaired it since: carry on from its version
+            if module not in created:
                 raise llamarun.ToolError(
                     f'A plugin called "{p.name}" is already installed and wasn\'t made here. Pick another name.')
-        return module
+        return module, None
+
+    # ------------------------------------------------------- rebuilding for Llama Run
+
+    @llamarun.expose
+    def regenerate(self, request: dict) -> dict:
+        """Llama Run's rebuild of a plugin this made, from its requirements (Llama Run's docs/plugin-regeneration.md).
+
+        Returns ``{"files": {relative path: text}}``: the complete new version. Raises to decline;
+        Llama Run then keeps patching the plugin.
+        """
+        try:
+            # Only Llama Run: a plugin that depends on this one mustn't spend its model allowance. Llama Run
+            # always names a calling plugin; older SDKs have no caller() and say nothing.
+            who = getattr(plugins, "caller", None)
+            if who is not None and who() not in ("app", ""):
+                raise regen.Declined("Only Llama Run can ask Plugin Creator to rebuild a plugin")
+            req = regen.Request.parse(request)
+            created: Dict[str, str] = storage.get("created", {})
+            current = next((p for p in plugins.installed() if p.id == req.id and p.module == req.module), None)
+            if req.module not in created or current is None:
+                raise regen.Declined(f"{req.name} isn't an installed plugin Plugin Creator made")
+            model = self._rebuild_model(req.module, req.name)
+            draft = surface(self.drafts / req.module, req.module)
+            keep_tools = list(dict.fromkeys([*(t.name for t in draft.tools)] if draft else []))
+            keep_tools += [t for t in current.tools if t not in keep_tools]
+            built = regen.rebuild(req, draft, keep_tools, GUIDE.read_text(encoding="utf-8"),
+                                  lambda prompt: self._generate(prompt, model))
+        except regen.Declined as exc:
+            app.log("info", f"didn't rebuild a plugin for Llama Run: {exc}")
+            raise llamarun.PluginError(str(exc)) from None
+        app.log("info", f"rebuilt {req.name} for Llama Run ({req.reason or 'patched often'})")
+        return {"files": built.files}
+
+    def _rebuild_model(self, module: str, name: str) -> str:
+        """The model the plugin was made with, if it's still there: a rebuild goes to no other."""
+        model = storage.get("models", {}).get(module)
+        if not model:
+            raise regen.Declined(f"Plugin Creator didn't record which model made {name}, so it won't send its "
+                                 "requirements to one it may not have gone to. Making it again records it")
+        try:
+            available = llm.get_available_models()
+        except llamarun.PluginError as exc:
+            raise regen.Declined(f"Couldn't list the models: {exc}") from exc
+        if model not in available:
+            raise regen.Declined(f"{model}, the model that made {name}, isn't available any more")
+        return model
+
+    def _generate(self, prompt: str, model: Optional[str] = None) -> str:
+        try:
+            return llm.generate(prompt, model=model)
+        except (PermissionError, llamarun.PluginError) as exc:
+            if isinstance(exc, PermissionError) or "permission" in str(exc).lower():
+                raise regen.Declined("Plugin Creator needs the llm permission to rebuild plugins "
+                                     "(Settings > Plugins > Plugin Creator)") from exc
+            raise regen.Declined(f"The model couldn't write it: {exc}") from exc
