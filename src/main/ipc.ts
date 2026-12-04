@@ -296,6 +296,11 @@ export function registerIpc(): void {
     repair.setRepairEnabled(String(id), Boolean(enabled))
     return repair.repairState(findPlugin(String(id)))
   })
+  handle('plugins:setRepairLocal', async (_e, id, local) => {
+    const repair = await import('./plugins/selfRepair')
+    repair.setRepairLocal(String(id), Boolean(local))
+    return repair.repairState(findPlugin(String(id)))
+  })
   handle('plugins:applyFix', async (_e, id, fixId) => {
     const repair = await import('./plugins/selfRepair')
     // Kept in the list until it's in: a fix that fails to apply can still be tried again or dismissed.

@@ -23,7 +23,7 @@ import {
 import { toolResultToText } from '../llm/types'
 import { isCloudModel, loadCloudCatalog } from '../llm/models'
 import { mcp, type McpToolResult } from '../mcp/manager'
-import { catalogSize, catalogText, searchResultText, searchTools, shouldDefer, TOOL_SEARCH, toolSearchTool } from './deferredTools'
+import { catalogSize, catalogText, searchResultText, searchTools, shortForm, shouldDefer, TOOL_SEARCH, toolSearchTool } from './deferredTools'
 import { forgetSpilled, spillResult } from './spill'
 import { pluginHost } from '../plugins/host'
 import { settings } from '../settings'
@@ -41,7 +41,7 @@ import { createCommandHooks } from '../assistant/hooks'
 import { appContext } from '../mcp/appContext'
 import { appTools } from '../mcp/appTools'
 import { BUNDLE_INSTALL, bundleInstallTool, runBundleInstall } from '../plugins/bundleTool'
-import { allowedTools, READ_ONLY_TOOLS } from '../assistant/planMode'
+import { allowedTools, READ_ONLY_TOOLS, runsInPlan, waitsForPlan } from '../assistant/planMode'
 import { AGENT_RUN, agentRunTool, runSubagent } from './subagent'
 import * as notify from '../notify'
 import { stopChat as stopChatProcesses } from '../assistant/processes'
@@ -215,7 +215,13 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
   const mcpBound = new Map(mcpTools.map((t) => [t.name, mcp.binding(t.name)]))
   const loaded = defer ? loadedToolsOf(options.chatId) : []
   const search = defer ? toolSearchTool(catalogFor(options.chatId, mcpTools)) : undefined
-  const loadedTools = (): McpToolInfo[] => loaded.map((n) => mcpByName.get(n)).filter((t): t is McpToolInfo => !!t)
+  // Tools loaded before a compaction go out short (first sentences, no examples); a search for one brings it back in full.
+  const short = new Set(defer && options.chatId ? (chatStore.get(options.chatId)?.shortTools ?? []) : [])
+  const loadedTools = (): McpToolInfo[] =>
+    loaded.flatMap((n) => {
+      const t = mcpByName.get(n)
+      return t ? [short.has(n) ? shortForm(t) : t] : []
+    })
   // The fixed tools first and the loaded ones last, so loading more changes only the end of the list.
   // Once every MCP tool is loaded the catalog names nothing new: tool_search stops going out (a call
   // to it still answers).
@@ -231,8 +237,11 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
   }
   // Plan mode is read on every call and every model round: approving a plan turns it off mid-reply.
   const planNow = (): boolean => (options.chatId ? Boolean(chatStore.get(options.chatId)?.plan) : Boolean(options.plan))
-  const current = (): McpToolInfo[] => allowedTools(offered(), { plan: planNow() })
-  const reachable = (): McpToolInfo[] => allowedTools(everything, { plan: planNow() })
+  // In plan mode every MCP tool stays offered (the model plans with it); one that changes things is refused when called.
+  const mcpNames = new Set(mcpTools.map((t) => t.name))
+  const current = (): McpToolInfo[] => allowedTools(offered(), { plan: planNow(), mcp: mcpNames })
+  const reachable = (): McpToolInfo[] => allowedTools(everything, { plan: planNow(), mcp: mcpNames })
+  const runnable = (name: string): boolean => !planNow() || reachable().some((t) => t.name === name && runsInPlan(t))
   if (!current().length) return undefined
   // Tool-call hooks (the user's hooks.json and plugins') wrap every call, including those from scripts and sub-agents.
   const watched = Boolean(options.chatId) && pluginHost.hasToolHooks()
@@ -248,8 +257,14 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
   const runSearch = (args: Record<string, unknown>): Promise<McpToolResult> => {
     const query = typeof args.query === 'string' ? args.query : ''
     const before = new Set(loaded)
-    const found = searchTools(allowedTools(mcpTools, { plan: planNow() }), query, Number(args.max_results) || undefined)
+    const found = searchTools(allowedTools(mcpTools, { plan: planNow(), mcp: mcpNames }), query, Number(args.max_results) || undefined)
     load(found.map((t) => t.name))
+    const restored = found.filter((t) => short.delete(t.name))
+    const chat = options.chatId ? chatStore.get(options.chatId) : undefined
+    if (restored.length && chat) {
+      chat.shortTools = [...short]
+      chatStore.save(chat, false)
+    }
     return Promise.resolve({ content: [{ type: 'text', text: searchResultText(found, before, query) }] })
   }
   const call: ToolBridge['call'] = (name, args) =>
@@ -257,6 +272,8 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
       ? runSearch(args)
       : !reachable().some((t) => t.name === name)
       ? Promise.resolve({ content: [{ type: 'text', text: `${name} is not available in this chat${planNow() ? ' while plan mode is on' : ''}.` }], isError: true })
+      : !runnable(name)
+      ? Promise.resolve({ content: [{ type: 'text', text: waitsForPlan(name) }], isError: true })
       : name === EXIT_PLAN && options.chatId
       ? runExitPlan(args, options.chatId, () => chatService.setPlan(options.chatId!, false), options.signal)
       : isBuiltinTool(name)
@@ -895,6 +912,8 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
       const compaction = { summary, throughMessageId: through.id, createdAt: Date.now(), tokensBefore, tokensAfter: 0, ...(manual ? { manual } : {}) }
       compaction.tokensAfter = estimateTokens(historyFor(chat.messages, compaction), system)
       chat.compaction = compaction
+      // The cache starts over here anyway: tools loaded so far go out short from now on.
+      if (chat.loadedTools?.length) chat.shortTools = [...new Set([...(chat.shortTools ?? []), ...chat.loadedTools])]
       // The cache starts over after a compaction: memories and skills saved since join the prompt now.
       refreshPrompt(chat.id)
       chatStore.save(chat, false)

@@ -105,6 +105,28 @@ describe('deferred MCP tools', () => {
     vi.restoreAllMocks()
   })
 
+  it('sends tools loaded before a compaction in short form, with every field kept, and a search brings one back in full', async () => {
+    const tools = manyTools()
+    tools[0] = { ...tools[0], inputSchema: { ...tools[0].inputSchema, properties: { ...(tools[0].inputSchema.properties as object), title: { type: 'string', description: 'The page title. Shown at the top.', examples: ['Groceries'] } }, required: ['title'] } }
+    vi.spyOn(mcp, 'tools').mockReturnValue(tools)
+    const chat = chatStore.create('gemini-2.5-flash')
+    chat.loadedTools = [tools[0].name]
+    chat.shortTools = [tools[0].name]
+    chatStore.save(chat, false)
+    const bridge = chatTools({ chatId: chat.id })!
+    const sent = bridge.tools.find((t) => t.name === tools[0].name)!
+    expect(sent.description).toBe('Search pages and databases in Notion')
+    const props = sent.inputSchema.properties as Record<string, Record<string, unknown>>
+    expect(Object.keys(props)).toEqual(Object.keys(tools[0].inputSchema.properties as object))
+    expect(props.title).toEqual({ type: 'string', description: 'The page title' })
+    expect(sent.inputSchema.required).toEqual(['title'])
+    expect(JSON.stringify(sent).length).toBeLessThan(JSON.stringify(tools[0]).length)
+    await bridge.call(TOOL_SEARCH, { query: `select:${tools[0].name}` })
+    expect(bridge.tools.find((t) => t.name === tools[0].name)).toEqual(tools[0])
+    expect(chatStore.get(chat.id)?.shortTools).toEqual([])
+    vi.restoreAllMocks()
+  })
+
   it('finds tools by name words, server and description, and loads exact names with select:', () => {
     const tools = manyTools()
     expect(searchTools(tools, 'canva export')[0].name).toBe('canva-export-design')

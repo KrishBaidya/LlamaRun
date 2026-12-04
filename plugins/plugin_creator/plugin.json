@@ -1,7 +1,7 @@
 {
   "name": "Plugin Creator",
   "description": "Lets your models find an MCP server for what you ask, or write and install a plugin that does it.",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "LlamaRun Samples",
   "sdk_version": "1.8",
   "entry": { "module": "plugin_creator", "class": "PluginCreator" },

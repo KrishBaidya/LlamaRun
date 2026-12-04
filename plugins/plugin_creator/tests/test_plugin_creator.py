@@ -321,7 +321,7 @@ def test_tools_are_declared_for_models():
 
 def test_manifest_asks_for_what_the_code_uses():
     manifest = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-    assert manifest["sdk_version"] == "1.8" and manifest["version"] == "1.2.0"
+    assert manifest["sdk_version"] == "1.8" and manifest["version"] == "1.2.1"
     assert set(manifest["permissions"]) == {"tools", "install", "llm"}
 
 
@@ -611,20 +611,27 @@ def test_reply_sections_parse_with_or_without_fences():
 # ------------------------------------------------------------- round 2 review
 
 
-def test_a_rebuild_runs_on_the_model_the_plugin_was_made_with(made):
+def test_a_rebuild_runs_on_the_model_llama_run_names(made):
     plugin, fake = made
     assert storage.get("models") == {"hn_reader": "local-llama"}
     fake.model = "cloud-model"  # the user switched models since
+    fake.models = ["local-llama", "cloud-model"]
+    last_model = lambda: [p for m, p in fake.calls if m == "llm.generate"][-1]["model"]  # noqa: E731
+
+    fake.replies = [reply()]
+    plugin.regenerate(request={**request(), "model": "cloud-model"})  # a cloud model may rebuild a local one's plugin
+    assert last_model() == "cloud-model"
+    with pytest.raises(llamarun.PluginError, match="isn't one of the available models"):
+        plugin.regenerate(request={**request(), "model": "gone-model"})
+
+    # An older Llama Run names none: the model that made it, else the selected one.
     fake.replies = [reply()]
     plugin.regenerate(request=request())
-    assert [p for m, p in fake.calls if m == "llm.generate"][-1]["model"] == "local-llama"
-
-    fake.models = ["cloud-model"]  # gone: no other model gets the request
-    with pytest.raises(llamarun.PluginError, match="isn't available any more"):
-        plugin.regenerate(request=request())
-    storage.set("models", {})
-    with pytest.raises(llamarun.PluginError, match="didn't record which model made"):
-        plugin.regenerate(request=request())
+    assert last_model() == "local-llama"
+    fake.models = ["cloud-model"]
+    fake.replies = [reply()]
+    plugin.regenerate(request=request())
+    assert last_model() == "cloud-model"
 
 
 def test_only_llama_run_may_ask_for_a_rebuild(made, monkeypatch):

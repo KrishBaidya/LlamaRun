@@ -9,7 +9,7 @@ When you ask for something no tool can do, the model can:
 Llama Run repairs the plugins it makes. Each one ships test cases, declares its knobs as bounded
 settings and is written in a shape Llama Run's checks can follow, and Llama Run is told what it was
 built from. When one has been patched too often, Llama Run asks for a rebuild (``regenerate``),
-which runs on the model the plugin was made with.
+which runs on the model Llama Run names.
 """
 
 from __future__ import annotations
@@ -310,7 +310,7 @@ class PluginCreator(llamarun.Plugin):
             current = next((p for p in plugins.installed() if p.id == req.id and p.module == req.module), None)
             if req.module not in created or current is None:
                 raise regen.Declined(f"{req.name} isn't an installed plugin Plugin Creator made")
-            model = self._rebuild_model(req.module, req.name)
+            model = self._rebuild_model(req.model, req.module, req.name)
             draft = surface(self.drafts / req.module, req.module)
             keep_tools = list(dict.fromkeys([*(t.name for t in draft.tools)] if draft else []))
             keep_tools += [t for t in current.tools if t not in keep_tools]
@@ -322,19 +322,27 @@ class PluginCreator(llamarun.Plugin):
         app.log("info", f"rebuilt {req.name} for Llama Run ({req.reason or 'patched often'})")
         return {"files": built.files}
 
-    def _rebuild_model(self, module: str, name: str) -> str:
-        """The model the plugin was made with, if it's still there: a rebuild goes to no other."""
-        model = storage.get("models", {}).get(module)
-        if not model:
-            raise regen.Declined(f"Plugin Creator didn't record which model made {name}, so it won't send its "
-                                 "requirements to one it may not have gone to. Making it again records it")
+    def _rebuild_model(self, wanted: str, module: str, name: str) -> str:
+        """The model Llama Run named; from an older Llama Run that names none, the one that made the
+        plugin, else the selected one. It must be one the user has."""
         try:
             available = llm.get_available_models()
         except llamarun.PluginError as exc:
             raise regen.Declined(f"Couldn't list the models: {exc}") from exc
-        if model not in available:
-            raise regen.Declined(f"{model}, the model that made {name}, isn't available any more")
-        return model
+        if wanted:
+            if wanted not in available:
+                raise regen.Declined(f"{wanted} isn't one of the available models")
+            return wanted
+        made_with = storage.get("models", {}).get(module)
+        if made_with in available:
+            return made_with
+        try:
+            selected = llm.get_selected_model()
+        except llamarun.PluginError:
+            selected = ""
+        if selected not in available:
+            raise regen.Declined(f"No available model to rebuild {name} with")
+        return selected
 
     def _generate(self, prompt: str, model: Optional[str] = None) -> str:
         try:

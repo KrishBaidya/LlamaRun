@@ -10,9 +10,10 @@ saved settings are filed under, each settings field's kind (a password field sta
 every test case the plugin had. Llama Run then checks it again, runs the plugin's tests in its
 sandbox and installs it only if everything passes.
 
-Only Llama Run may ask (``llamarun.plugins.caller() == "app"``), only for a plugin this made, and the
-rebuild runs on the model the plugin was made with: the user's words and the plugin's test cases go
-to no model they didn't already go to.
+Only Llama Run may ask (``llamarun.plugins.caller() == "app"``), and only for a plugin this made. The
+rebuild runs on the model Llama Run names (the user's selected one, cloud or local). Llama Run keeps
+the user's words private before they're sent: words that stayed on the computer reach a cloud model
+only as requests a local model wrote from them.
 """
 
 from __future__ import annotations
@@ -58,6 +59,8 @@ class Request:
     asks: List[str] = field(default_factory=list)
     requirements: List[str] = field(default_factory=list)
     tests: List[str] = field(default_factory=list)
+    #: The model Llama Run wants the rebuild written on.
+    model: str = ""
 
     @staticmethod
     def parse(raw: Any) -> "Request":
@@ -81,6 +84,7 @@ class Request:
             asks=_texts(raw.get("asks")),
             requirements=_texts(raw.get("requirements")),
             tests=_texts(raw.get("tests")),
+            model=_text(raw.get("model"), 200),
         )
 
 

@@ -19,7 +19,7 @@ vi.mock('../src/main/llm', async (importOriginal) => {
   }
 })
 
-const { allowedTools } = await import('../src/main/assistant/planMode')
+const { allowedTools, runsInPlan } = await import('../src/main/assistant/planMode')
 const { chatService } = await import('../src/main/chats/service')
 const { approvals } = await import('../src/main/assistant/approval')
 const { pluginHost } = await import('../src/main/plugins/host')
@@ -36,11 +36,13 @@ function onCard(answer: (request: ApprovalRequest) => void): () => void {
 }
 
 describe('plan mode tools', () => {
-  it('keeps reading tools, never an MCP tool only its server calls read-only, and offers exit_plan only while planning', () => {
-    const hinted: McpToolInfo = { ...tool('linear_draft'), readOnlyHint: true }
+  it('offers every MCP tool while planning, runs only reading ones, and offers exit_plan only while planning', () => {
+    const hinted: McpToolInfo = { ...tool('linear_list'), readOnlyHint: true }
     const tools = [tool('read_file'), tool('run_command'), hinted, tool('linear_create'), tool('exit_plan')]
-    expect(allowedTools(tools, { plan: true }).map((t) => t.name)).toEqual(['read_file', 'exit_plan'])
-    expect(allowedTools(tools, {}).map((t) => t.name)).toEqual(['read_file', 'run_command', 'linear_draft', 'linear_create'])
+    const mcp = new Set(['linear_list', 'linear_create'])
+    expect(allowedTools(tools, { plan: true, mcp }).map((t) => t.name)).toEqual(['read_file', 'linear_list', 'linear_create', 'exit_plan'])
+    expect(tools.filter(runsInPlan).map((t) => t.name)).toEqual(['read_file', 'linear_list', 'exit_plan'])
+    expect(allowedTools(tools, {}).map((t) => t.name)).toEqual(['read_file', 'run_command', 'linear_list', 'linear_create'])
   })
 })
 

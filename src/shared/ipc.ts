@@ -256,6 +256,7 @@ export interface InvokeChannels {
   /** Llama Run's own changes to a plugin: its Changes and Fix lists and the "Let Llama Run improve this plugin" switch. */
   'plugins:repairs': (id: string) => PluginRepairState
   'plugins:setRepairEnabled': (id: string, enabled: boolean) => PluginRepairState
+  'plugins:setRepairLocal': (id: string, local: boolean) => PluginRepairState
   'plugins:applyFix': (id: string, fixId: string) => PluginRepairState
   'plugins:dismissFix': (id: string, fixId: string) => PluginRepairState
   'plugins:undoChange': (id: string, version: string) => PluginInfo[]
@@ -488,6 +489,7 @@ export const INVOKE_CHANNELS = [
   'plugins:health',
   'plugins:repairs',
   'plugins:setRepairEnabled',
+  'plugins:setRepairLocal',
   'plugins:applyFix',
   'plugins:dismissFix',
   'plugins:undoChange',

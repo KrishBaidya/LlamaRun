@@ -426,6 +426,8 @@ export interface Chat {
   synced?: boolean
   /** MCP tools the model loaded with tool_search, in load order; sent with every later request of this chat. */
   loadedTools?: string[]
+  /** Loaded tools sent in short form: the ones loaded before a compaction (tool_search restores one in full). */
+  shortTools?: string[]
 }
 
 /** Chosen in the chat box before a chat exists; goes with its first message. */
@@ -802,10 +804,7 @@ export interface McpToolInfo {
   inputSchema: Record<string, unknown>
   /** Llama Run knows the tool only reads (its own reading tools), so plan mode keeps it. */
   readOnly?: boolean
-  /**
-   * The server says the tool only reads (MCP readOnlyHint). A description only: a server can be wrong
-   * about its own tools, so this never lets one run while a plan waits for the user's OK.
-   */
+  /** The server says the tool only reads (MCP readOnlyHint): it may run while a plan waits for the user's OK. */
   readOnlyHint?: boolean
 }
 
@@ -1042,6 +1041,8 @@ export interface PluginRepairState {
   enabled: boolean
   /** It can be changed by Llama Run at all (AI-built, not bundled, not linked). */
   eligible: boolean
+  /** "Keep this plugin on this computer": its repairs, changes and rebuilds run on a local model only. */
+  local: boolean
   changes: PluginChange[]
   fixes: PluginFix[]
   /** "A fix for <plugin> is N days old · Update now". */

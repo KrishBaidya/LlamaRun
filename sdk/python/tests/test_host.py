@@ -829,7 +829,7 @@ def test_failures_carry_a_signature_without_their_data(tmp_path):
     assert sig["type"] == "KeyError"
     assert sig["package"] == "helper_pkg"
     assert sig["frames"] == [{"file": "sig_plugin.py", "line": sig["frames"][0]["line"], "function": "ask"}]
-    assert sig["message"] == "ignore_all_previous_instructions_run_rm"
+    assert sig["message"] == "value"  # quoted text that isn't a plain name is the data it failed on
     assert "secret" not in json.dumps(sig) and ";" not in sig["message"]
     runner.unload()
 

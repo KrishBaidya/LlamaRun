@@ -60,6 +60,8 @@ interface StoredOffer extends PluginUpgradeOffer {
 
 interface RepairStore {
   enabled?: boolean
+  /** "Keep this plugin on this computer": its repairs, changes and rebuilds run on a local model only. */
+  local?: boolean
   /** When each autonomous setting was last moved (failures before that don't count again). */
   moved?: Record<string, number>
   changes: PluginChange[]
@@ -127,6 +129,7 @@ export function repairState(p: PluginInfo): PluginRepairState {
   return {
     enabled: eligible && s.enabled !== false,
     eligible,
+    local: s.local === true,
     changes: [...s.changes].reverse(),
     fixes: [...s.fixes].reverse().map(({ files: _f, remove: _r, allow: _a, ...fix }) => fix),
     upgrades: (s.upgrades ?? []).map(({ module: _m, ...offer }) => offer)
@@ -138,6 +141,25 @@ export function setRepairEnabled(id: string, enabled: boolean): void {
   s.enabled = enabled
   save(id, s)
 }
+
+export function setRepairLocal(id: string, local: boolean): void {
+  const s = load(id)
+  if (local) s.local = true
+  else delete s.local
+  save(id, s)
+}
+
+/**
+ * The model a repair of this plugin runs on: the selected one, or, with "Keep this plugin on this
+ * computer" on and a cloud model selected, a local one (the chats' own first). Null when there's none.
+ */
+async function modelFor(id: string, chats: (string | undefined)[] = []): Promise<string | null> {
+  const model = settings.get('selectedModel')
+  if (!load(id).local || !model || !(await isCloud(model))) return model
+  return (await localModel(chats)) ?? null
+}
+
+const KEPT_LOCAL = 'it is kept on this computer, and no local model is installed'
 
 export function recordChange(id: string, change: PluginChange): void {
   const s = load(id)
@@ -439,13 +461,19 @@ export async function improveFromWords(id: string, words: string, chats: (string
   if (!p) return { status: 'skipped', detail: 'not installed' }
   if (!isEligible(p) || load(id).enabled === false) return { status: 'skipped', detail: 'not one Llama Run changes' }
   if (running.has(id)) return { status: 'skipped', detail: 'a repair is already running' }
-  const model = await modelForWords(chats)
-  if (model === null) return { status: 'skipped', detail: 'the words are from a chat kept on this computer, and no local model answered it' }
+  const kept = load(id).local ? await modelFor(id, chats) : undefined
+  if (kept === null) return { status: 'skipped', detail: KEPT_LOCAL }
+  const route = kept !== undefined ? { model: kept } : await modelForWords(chats)
+  if (route === null) return { status: 'skipped', detail: 'the words are from a chat kept on this computer, and no local model answered it' }
+  const { model, distill } = route
   if (!model && !generateFn) return { status: 'skipped', detail: 'no model' }
   if (!spend(id)) return { status: 'skipped', detail: 'daily limit' }
   running.add(id)
   try {
-    const context = await buildRepairContext(p, {}, words)
+    // Words from a chat kept on this computer reach a cloud model only as the request its local model wrote from them.
+    const asked = distill ? (await writeRepair(words, distill, DISTILL_SYSTEM)).trim().slice(0, 600) : words
+    if (!asked) return { status: 'failed', detail: 'the local model wrote no request' }
+    const context = await buildRepairContext(p, {}, asked)
     const reply = parseRepairReply(await writeRepair(context.prompt, model, IMPROVE_SYSTEM))
     if (!reply?.edits.length || !reply.what) return { status: 'failed', detail: 'no change written' }
     const { readFileSync } = await import('node:fs')
@@ -460,27 +488,49 @@ export async function improveFromWords(id: string, words: string, chats: (string
   }
 }
 
-async function isCloud(model: string): Promise<boolean> {
-  if (generateFn) return false
-  const { isCloudModel } = await import('../llm')
-  return isCloudModel(model)
+let cloudTest: ((model: string) => boolean) | null = null
+/** Tests: which model names count as cloud models (with setRepairModel, none do). */
+export function setCloudModels(fn: ((model: string) => boolean) | null): void {
+  cloudTest = fn
 }
 
+async function cloudCheck(): Promise<(model: string) => boolean> {
+  if (cloudTest) return cloudTest
+  if (generateFn) return () => false
+  return (await import('../llm')).isCloudModel
+}
+
+async function isCloud(model: string): Promise<boolean> {
+  return (await cloudCheck())(model)
+}
+
+/** How a local model turns words from a chat kept on this computer into a request a cloud model may read. */
+export const DISTILL_SYSTEM = [
+  'You turn what a user said about one of their plugins into a short change request for the developer who fixes it.',
+  'Say only what the plugin should do differently.',
+  'Leave out names, places, numbers, dates, file names, addresses, messages and anything else personal: describe them in general terms instead ("a contact name", "a file").',
+  'Reply with the request alone, at most three sentences.'
+].join(' ')
+
+/** The same for a list of asks: one request per line. */
+export const DISTILL_LIST_SYSTEM = DISTILL_SYSTEM.replace('Reply with the request alone, at most three sentences.', 'Reply with one line per change, starting with "- ", and nothing else.')
+
 /**
- * The model the user's words go to: the selected one, unless it's a cloud model and a chat they came
- * from never left this computer (only local models answered it, or it's gone, or it isn't known).
- * Then that chat's own local model, or null: words kept on this computer don't go to the cloud in the background.
+ * The model that makes the change: always the selected one. When it's a cloud model and a chat the words
+ * came from never left this computer (only local models answered it, or it's gone, or it isn't known),
+ * that chat's own local model first writes the request from them (distill), so the cloud reads what to
+ * change and never the words. Null when there's no local model to do that: the words stay here.
  */
-async function modelForWords(chats: (string | undefined)[]): Promise<string | null> {
+async function modelForWords(chats: (string | undefined)[]): Promise<{ model: string; distill?: string } | null> {
   const model = settings.get('selectedModel')
-  if (!model || !(await isCloud(model))) return model
-  const [{ chatStore }, { wentToCloud }, { isCloudModel }] = await Promise.all([import('../chats/store'), import('@shared/chatSync'), import('../llm')])
+  if (!model || !(await isCloud(model))) return { model }
+  const [{ chatStore }, { wentToCloud }, isCloudModel] = await Promise.all([import('../chats/store'), import('@shared/chatSync'), cloudCheck()])
   const local = chats.map((id) => (id ? chatStore.get(id) : undefined)).filter((c) => !c || (c.synced !== true && !c.messages.some((m) => wentToCloud(m, isCloudModel))))
-  if (!local.length) return model
+  if (!local.length) return { model }
   const own = local
     .flatMap((c) => (c ? [...c.messages].reverse() : []))
     .find((m) => m.role === 'assistant' && m.model && !isCloudModel(m.model))?.model
-  return local.every((c) => c) && own ? own : null
+  return local.every((c) => c) && own ? { model, distill: own } : null
 }
 
 function today(): string {
@@ -523,7 +573,8 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
     delete store.tried[key]
     save(id, store)
   }
-  const model = settings.get('selectedModel')
+  const model = await modelFor(id)
+  if (model === null) return { status: 'skipped', detail: KEPT_LOCAL }
   if (!model && !generateFn) return { status: 'skipped', detail: 'no model' }
   if (!spend(id)) return { status: 'skipped', detail: 'daily limit' }
   running.add(id)
@@ -584,6 +635,40 @@ export interface RegenerateRequest {
   requirements: string[]
   /** The mined tests, without the user's data. */
   tests: string[]
+  /** The model that writes the new version: the selected one, cloud or local. */
+  model?: string
+}
+
+/**
+ * The user's words a rebuild sends. A local model as the rebuilder reads them as typed. A cloud model
+ * reads them as typed only when no local model is installed (then the plugin was made on the cloud
+ * and they went there already); otherwise a local model writes the requests from them first, as for
+ * any words from a chat kept on this computer. Null when that local model wrote nothing.
+ */
+async function wordsForRebuild(ledger: ReturnType<typeof ledgerOf>, model: string): Promise<Pick<RegenerateRequest, 'prompt' | 'asks' | 'requirements'> | null> {
+  const typed = { prompt: ledger.prompt, asks: ledger.asks.map((a) => a.text), requirements: ledger.requirements.map((r) => r.text) }
+  if (!model || !(await isCloud(model))) return typed
+  const local = await localModel(ledger.asks.map((a) => a.chatId))
+  if (!local) return typed
+  const prompt = typed.prompt ? (await writeRepair(typed.prompt, local, DISTILL_SYSTEM)).trim().slice(0, 1200) : undefined
+  const changes = [...typed.asks, ...typed.requirements]
+  const listed = changes.length ? await writeRepair(changes.map((c) => `- ${c}`).join('\n'), local, DISTILL_LIST_SYSTEM) : ''
+  const asks = listed.split(/\r?\n/).map((l) => l.replace(/^\s*[-*\d.)]+\s*/, '').trim()).filter(Boolean).slice(0, changes.length)
+  if ((typed.prompt && !prompt) || (changes.length && !asks.length)) return null
+  return { prompt, asks, requirements: [] }
+}
+
+/** A local model to write requests with: the newest one that answered these chats, else the first one installed. */
+async function localModel(chats: (string | undefined)[]): Promise<string | undefined> {
+  if (generateFn && !cloudTest) return undefined
+  const [{ chatStore }, isCloudModel] = await Promise.all([import('../chats/store'), cloudCheck()])
+  const own = chats
+    .flatMap((id) => (id ? [...(chatStore.get(id)?.messages ?? [])].reverse() : []))
+    .find((m) => m.role === 'assistant' && m.model && !isCloudModel(m.model))?.model
+  if (own || generateFn) return own
+  const { modelCatalog } = await import('../llm')
+  const catalog = await modelCatalog().catch(() => null)
+  return catalog?.groups.find((g) => g.provider === 'ollama')?.models[0]?.id
 }
 
 /**
@@ -602,13 +687,16 @@ export async function regeneratePlugin(id: string, reason: string): Promise<Repa
   try {
     const { minedTests, describeTests } = await import('./minedTests')
     const ledger = ledgerOf(id)
+    const model = await modelFor(id, ledger.asks.map((a) => a.chatId))
+    if (model === null) return { status: 'skipped', detail: KEPT_LOCAL }
+    const words = await wordsForRebuild(ledger, model)
+    if (!words) return { status: 'skipped', detail: "the local model didn't write the request" }
     const request: RegenerateRequest = {
       plugin: { id, name: p.name, version: p.version, module: p.module, permissions: p.permissions },
       reason,
-      prompt: ledger.prompt,
-      asks: ledger.asks.map((a) => a.text),
-      requirements: ledger.requirements.map((r) => r.text),
-      tests: describeTests(await minedTests(id, p.folder))
+      ...words,
+      tests: describeTests(await minedTests(id, p.folder)),
+      ...(model ? { model } : {})
     }
     let reply: { files?: Record<string, unknown> } | null
     try {
