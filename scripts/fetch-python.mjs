@@ -27,7 +27,7 @@ const ASSETS = {
 
 // PDFs (read, merge, fill: pypdf; render pages to images: pypdfium2; write: reportlab), images (Pillow),
 // Word (python-docx) and Excel (openpyxl). All permissively licensed, with wheels for Windows x64 and arm64.
-const PACKAGES = ['pypdf==6.21.4', 'pypdfium2==5.14.0', 'reportlab==5.1.0', 'pillow==13.0.0', 'python-docx==1.2.0', 'openpyxl==3.1.5']
+const PACKAGES = ['pypdf==7.2.0', 'pypdfium2==5.15.2', 'reportlab==5.1.3', 'pillow==13.0.0', 'python-docx==1.2.0', 'openpyxl==3.1.5']
 // pip platform tags for installing another architecture's wheels (the arm64 build is fetched on an x64 machine).
 const WHEEL_PLATFORMS = { 'win32-x64': 'win_amd64', 'win32-arm64': 'win_arm64' }
 
