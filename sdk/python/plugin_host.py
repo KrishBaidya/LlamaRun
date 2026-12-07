@@ -749,6 +749,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         "ui.button": lambda p: runner.surface("button", ui._button, p),
         "ui.status_click": lambda p: runner.surface("status item", ui._status_click, p),
         "ui.attach": lambda p: runner.surface("attachment source", ui._attach, p),
+        # SDK 1.10: results in the overlay as the user types, and picking one.
+        "ui.search": lambda p: runner.surface("search provider", ui._search, p),
+        "ui.search_select": lambda p: runner.surface("search result", ui._search_select, p),
         # Notifications from the app: streamed chat replies and global shortcuts.
         "chats.stream": lambda p: chats._deliver(p),
         "app.shortcut": lambda p: app._shortcut_pressed(p),

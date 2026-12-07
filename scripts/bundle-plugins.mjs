@@ -12,7 +12,7 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** The plugins under plugins/ that ship inside the installer. */
-const PLUGINS = ['plugin_creator', 'edith', 'usage_insights', 'lsp_diagnostics']
+const PLUGINS = ['plugin_creator', 'edith', 'usage_insights', 'lsp_diagnostics', 'quick_launch']
 const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules', 'tests', '.pytest_cache'])
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')

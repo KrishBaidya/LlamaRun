@@ -13,6 +13,7 @@ import type {
   ChatMessage,
   McpToolInfo,
   PluginAttachmentFile,
+  PluginSearchResult,
   PluginButtonContext,
   PluginInfo,
   PluginPermission,
@@ -60,7 +61,7 @@ import {
 import { APP_PERMISSIONS as APP_PERMISSION_LABELS, AppExtras, appSpec, pluginApps, realExtrasDeps, windowsOf, type AppPanelHint, type AppSpec } from './apps'
 import { openSettings } from '../windows/settings'
 import { pluginSettings } from './ui/settingsForms'
-import { attachmentFiles, renderedHtml, SurfaceRegistry } from './surfaces'
+import { attachmentFiles, renderedHtml, searchResults, SurfaceRegistry } from './surfaces'
 import { usageStore } from '../usage'
 import { forgetStorePlugin } from './storeOrigin'
 
@@ -161,6 +162,8 @@ const COMMAND_TIMEOUT_MS = 5 * 60_000
 const RENDER_TIMEOUT_MS = 30_000
 /** A click the user made: the plugin may ask them things. */
 const CLICK_TIMEOUT_MS = 5 * 60_000
+/** How long the overlay waits for a search provider's results (SDK 1.10); late ones are dropped. */
+const SEARCH_TIMEOUT_MS = 1_200
 
 /** Images (data: URLs) a plugin posts with a message. */
 function postedImages(value: unknown): ChatAttachment[] {
@@ -587,6 +590,36 @@ class PluginHost extends EventEmitter<{
   async attach(pluginId: string, id: string, chatId: string | null): Promise<PluginAttachmentFile[]> {
     if (!this.surfaceRegistry.hasAttachSource(pluginId, id)) throw new Error('That attachment source is gone')
     return attachmentFiles(await this.running(pluginId).request('ui.attach', { id, chat_id: chatId }, CLICK_TIMEOUT_MS))
+  }
+
+  /**
+   * Results for what is typed in the overlay, from every running plugin's search
+   * providers (SDK 1.10), best first. A provider that fails or is slow adds nothing.
+   */
+  async search(query: string): Promise<PluginSearchResult[]> {
+    const text = String(query ?? '').slice(0, 500)
+    if (!text.trim() || text.trimStart().startsWith('/')) return []
+    const lists = await Promise.all(
+      this.surfaceRegistry.searchProviders(this.order).map(async ({ plugin, id, label }) => {
+        const record = this.records.get(plugin)
+        if (!record?.process?.running || !allows(this.grantsOf(record) ?? [], 'search')) return []
+        try {
+          const out = await record.process.request('ui.search', { id, query: text }, SEARCH_TIMEOUT_MS)
+          return searchResults(out, { plugin, pluginName: this.pluginName(plugin), provider: id, providerLabel: label || this.pluginName(plugin) })
+        } catch {
+          return []
+        }
+      })
+    )
+    // Stable: equal scores keep plugin load order.
+    return lists.flat().sort((a, b) => b.score - a.score)
+  }
+
+  /** A search result was picked. Text it hands back goes in the overlay's input box. */
+  async searchSelect(pluginId: string, provider: string, id: string): Promise<string | null> {
+    if (!this.surfaceRegistry.hasSearchProvider(pluginId, provider)) throw new Error('That search provider is gone')
+    const out = await this.running(pluginId).request('ui.search_select', { id: provider, result: id }, CLICK_TIMEOUT_MS)
+    return typeof out === 'string' ? out.slice(0, 2000) : null
   }
 
   pageTree(pluginId: string, id: string): UiNode | null {
@@ -1718,6 +1751,13 @@ class PluginHost extends EventEmitter<{
         return null
       },
       'attachments.unregister': (p) => this.unregistered(this.surfaceRegistry.removeAttachSource(record.id, p.id)),
+      // SDK 1.10: results in the overlay. Nothing to redraw: the overlay asks as the user types.
+      'search.register': (p) => {
+        need('search')
+        this.surfaceRegistry.addSearchProvider(record.id, p)
+        return null
+      },
+      'search.unregister': (p) => (this.surfaceRegistry.removeSearchProvider(record.id, p.id), null),
       'pages.register': (p) => {
         need('pages')
         const id = this.surfaceRegistry.addPage(record.id, p)
