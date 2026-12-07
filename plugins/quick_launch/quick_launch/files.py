@@ -23,6 +23,27 @@ _SKIP_DIRS = {"node_modules", ".git", ".svn", ".hg", "__pycache__", ".venv", "ve
               "$recycle.bin", "appdata", ".npm", ".nuget", "bin", "obj", "dist", "build", ".next", "target"}
 
 
+# A Lucide icon by file type, shown until (or instead of) the icon Windows draws.
+_TYPE_ICONS = {
+    "file-image": (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".ico", ".heic", ".tif", ".tiff", ".psd"),
+    "file-video-camera": (".mp4", ".mkv", ".mov", ".avi", ".webm", ".wmv", ".m4v"),
+    "file-music": (".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".wma"),
+    "file-archive": (".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso"),
+    "file-spreadsheet": (".xlsx", ".xls", ".csv", ".ods", ".tsv"),
+    "file-code": (".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".html", ".css", ".c", ".cpp", ".h", ".cs", ".java", ".go",
+                  ".rs", ".rb", ".php", ".sh", ".ps1", ".bat", ".cmd", ".xml", ".yaml", ".yml", ".toml", ".sql", ".ipynb"),
+    "presentation": (".pptx", ".ppt", ".odp", ".key"),
+    "file-text": (".txt", ".md", ".pdf", ".doc", ".docx", ".rtf", ".odt", ".log"),
+    "app-window": (".exe", ".msi", ".lnk", ".appref-ms"),
+}
+_BY_EXT = {ext: icon for icon, exts in _TYPE_ICONS.items() for ext in exts}
+
+
+def icon_for(name: str) -> str:
+    """The Lucide icon for a file's type."""
+    return _BY_EXT.get(os.path.splitext(name)[1].lower(), "file")
+
+
 @dataclass(frozen=True)
 class Entry:
     name: str

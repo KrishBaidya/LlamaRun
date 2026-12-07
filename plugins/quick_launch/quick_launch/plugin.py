@@ -1,8 +1,8 @@
 """Quick Launch: keystroke-launcher features in Llama Run's overlay.
 
 Type in the overlay and results appear under the input box (an SDK 1.10
-search provider): apps, a calculator with unit and currency conversion,
-files and folders, web search shortcuts, open windows, system commands,
+search provider): apps, a calculator with unit conversion, files and
+folders, web search shortcuts, open windows, system commands,
 Windows Settings pages, clipboard history, shell commands and URLs. Every
 feature is also a tool the model can call, and a few are /commands.
 
@@ -16,28 +16,27 @@ Prefixes narrow the results:
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import threading
 import time
-import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import llamarun
-from llamarun import app, chats, permissions, settings, storage, ui
+from llamarun import app, chats, settings, storage, ui
 
 from . import calc, fuzzy, system, web, winapi
 from .apps import App, AppIndex, launch
 from .clipboard import ClipboardHistory
-from .files import FileIndex
+from .files import Entry, FileIndex, icon_for as files_icon
+from .icons import IconCache
 
-RATES_URL = "https://api.frankfurter.app/latest"
-RATES_MAX_AGE = 12 * 3600
 _NO_WINDOW = 0x08000000
 _NEW_CONSOLE = 0x00000010
 _RISKY_EXTENSIONS = {".exe", ".bat", ".cmd", ".ps1", ".msi", ".vbs", ".js", ".jse", ".wsf", ".lnk", ".scr", ".com", ".reg", ".hta"}
+# Files whose icon is their own, not their type's.
+_OWN_ICON = {".exe", ".lnk", ".ico", ".url", ".appref-ms", ".scr", ".cpl", ".msc"}
 
 R = ui.SearchResult
 
@@ -61,19 +60,16 @@ def looks_like_question(text: str) -> bool:
 
 class QuickLaunch(llamarun.Plugin):
     def on_load(self) -> None:
-        self.apps = AppIndex(cached=[App(**a) for a in storage.get("apps", []) if isinstance(a, dict)],
-                             on_update=lambda apps: storage.set("apps", [{"name": a.name, "app_id": a.app_id} for a in apps]))
+        self.icons = IconCache(self._icon_folder())
+        self.apps = AppIndex(cached=[App(**a) for a in storage.get("apps", []) if isinstance(a, dict)], on_update=self._apps_updated)
         self.files = FileIndex(self._file_roots())
         self.clips = ClipboardHistory(winapi.read_clipboard_text, winapi.clipboard_sequence, limit=int(opt("clipboard_size")))
-        self._rates: Dict[str, float] = storage.get("rates", {}) or {}
-        self._rates_at: float = float(storage.get("rates_at", 0) or 0)
-        self._rates_loading = False
         self._windows_cache: tuple = (0.0, [])
 
         ui.settings(
             ui.Heading("What shows up as you type", level=3),
             ui.Switch("apps", "Apps", default=True, description="Installed apps, from the Start menu."),
-            ui.Switch("calculator", "Calculator", default=True, description="Sums, units (10 km to mi) and currencies (25 usd in inr)."),
+            ui.Switch("calculator", "Calculator", default=True, description="Sums (2^10, 15% of 80) and units (10 km to mi, 72 f in c)."),
             ui.Switch("files", "Files and folders", default=True, description="From the folders below. Type f and a name for files only."),
             ui.Switch("web", "Web search", default=True, description="yt, g, b, ddg, wiki, gh, maps, amz, so or r, then what to search for."),
             ui.Switch("windows", "Open windows", default=True, description="Switch to a window by its title. Type < to list them all."),
@@ -95,10 +91,11 @@ class QuickLaunch(llamarun.Plugin):
         ui.add_search_provider(self.search, label="Quick Launch", id="quick-launch")
 
         chats.add_command("open", self.cmd_open, description="Open an app, file, folder or web address", args="<name>")
-        chats.add_command("calc", self.cmd_calc, description="Calculate, or convert units and currencies", args="<sum or 10 km to mi>")
+        chats.add_command("calc", self.cmd_calc, description="Calculate, or convert units", args="<sum or 10 km to mi>")
         chats.add_command("files", self.cmd_files, description="Find files and folders by name", args="<name>")
         chats.add_command("clip", self.cmd_clip, description="Clipboard history", args="[text]")
 
+        self._warm_app_icons(self.apps.apps)
         self.apps.refresh()
         self.files.refresh()
         if opt("clipboard"):
@@ -174,28 +171,35 @@ class QuickLaunch(llamarun.Plugin):
         self._windows_cache = (time.monotonic(), found)
         return found
 
-    # ------------------------------------------------------------ currency
+    # ------------------------------------------------------------ icons
 
-    def rates(self) -> Dict[str, float]:
-        if (not self._rates or time.time() - self._rates_at > RATES_MAX_AGE) and not self._rates_loading and permissions.has("network"):
-            self._rates_loading = True
-            threading.Thread(target=self._fetch_rates, name="quick-launch-rates", daemon=True).start()
-        return self._rates
-
-    def _fetch_rates(self) -> None:
+    @staticmethod
+    def _icon_folder() -> Optional[Path]:
         try:
-            req = urllib.request.Request(RATES_URL, headers={"User-Agent": "LlamaRun-QuickLaunch"})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            rates = {str(k).upper(): float(v) for k, v in (data.get("rates") or {}).items()}
-            rates[str(data.get("base") or "EUR").upper()] = 1.0
-            self._rates, self._rates_at = rates, time.time()
-            storage.set("rates", rates)
-            storage.set("rates_at", self._rates_at)
-        except Exception as exc:  # noqa: BLE001 - offline: try again on the next search
-            app.log("warning", f"couldn't fetch exchange rates: {exc}")
-        finally:
-            self._rates_loading = False
+            return app.get_data_dir() / "icons"
+        except Exception:  # noqa: BLE001 - no data folder: icons stay in memory
+            return None
+
+    def _apps_updated(self, apps: List[App]) -> None:
+        storage.set("apps", [{"name": a.name, "app_id": a.app_id} for a in apps])
+        self._warm_app_icons(apps)
+
+    def _warm_app_icons(self, apps: List[App]) -> None:
+        for a in apps:
+            self.icons.get("app:" + a.app_id, "shell:AppsFolder\\" + a.app_id)
+
+    def app_icon(self, a: App) -> Optional[str]:
+        return self.icons.get("app:" + a.app_id, "shell:AppsFolder\\" + a.app_id)
+
+    def window_icon(self, w: winapi.Window) -> Optional[str]:
+        return self.icons.get("exe:" + w.path.lower(), w.path) if w.path else None
+
+    def file_icon(self, e: Entry) -> Optional[str]:
+        if e.is_dir:
+            return self.icons.get("folder", e.path)
+        ext = os.path.splitext(e.name)[1].lower()
+        key = "file:" + e.path.lower() if ext in _OWN_ICON or not ext else "ext:" + ext
+        return self.icons.get(key, e.path)
 
     # ------------------------------------------------------------ search
 
@@ -225,7 +229,7 @@ class QuickLaunch(llamarun.Plugin):
         if opt("urls"):
             url = web.as_url(q)
             if url:
-                results.append(R(f"Open {url}", subtitle="In your browser", icon="globe", primary=True, score=95,
+                results.append(R(f"Open {url}", subtitle="In your browser", icon="link", primary=True, score=95,
                                  on_select=lambda url=url: app.open_url(url)))
         if opt("calculator"):
             results += self._calc_results(q)
@@ -235,14 +239,14 @@ class QuickLaunch(llamarun.Plugin):
             results += self._window_results(q, limit=3)
         if opt("apps"):
             for s, a in self.apps.search(q, limit=5):
-                results.append(R(a.name, subtitle="Store app" if a.is_store_app else "App", icon="app-window", score=s,
+                results.append(R(a.name, subtitle="Store app" if a.is_store_app else "App", icon="app-window", image=self.app_icon(a), score=s,
                                  primary=s >= 70 and not question, on_select=lambda a=a: launch(a)))
         if opt("system"):
             for s, c in system.search_commands(q, limit=2):
                 results.append(R(c.name, subtitle=c.description, icon=c.icon, score=s - 5, primary=s >= 90 and not question,
                                  on_select=lambda c=c: self.run_system(c, ask=c.confirm)))
             for s, name in system.search_settings(q, limit=2):
-                results.append(R(name, subtitle="Windows Settings", icon="settings", score=s - 10, primary=s >= 90 and not question,
+                results.append(R(name, subtitle="Windows Settings", icon=system.settings_icon(name), score=s - 10, primary=s >= 90 and not question,
                                  on_select=lambda n=name: system.open_settings(n)))
         if opt("files") and len(q) >= 3 and not question:
             results += self._file_results(q, limit=3)
@@ -262,18 +266,11 @@ class QuickLaunch(llamarun.Plugin):
         return results[:12]
 
     def _calc_results(self, q: str) -> List[ui.SearchResult]:
-        rates = self.rates() if calc.mentions_currency(q) else self._rates
-        conv = calc.convert(q, rates=rates)
+        conv = calc.convert(q)
         if conv:
-            value = calc.format_number(conv.value)
             plain = calc.plain_number(conv.value)
-            note = f"{calc.format_number(conv.amount)} {conv.from_unit} · Enter copies"
-            if conv.kind == "currency" and self._rates_at:
-                note += f" · rates of {time.strftime('%d %b', time.localtime(self._rates_at))}"
-            return [R(f"{value} {conv.to_unit}", subtitle=note, icon="arrow-right-left", primary=True, score=97,
-                      on_select=lambda: self.copy(plain))]
-        if calc.mentions_currency(q) and not rates:
-            return [R("Getting exchange rates…", subtitle="Keep typing, or try again in a moment", icon="arrow-right-left", score=97)]
+            return [R(f"{calc.format_number(conv.value)} {conv.to_unit}", subtitle=f"{calc.format_number(conv.amount)} {conv.from_unit} · Enter copies",
+                      icon=calc.KIND_ICONS.get(conv.kind, "arrow-right-left"), primary=True, score=97, on_select=lambda: self.copy(plain))]
         if calc.looks_like_math(q):
             try:
                 value = calc.evaluate(q)
@@ -291,23 +288,23 @@ class QuickLaunch(llamarun.Plugin):
         else:
             picked = fuzzy.rank(q, wins, key=lambda w: f"{w.title} {w.process.rsplit('.', 1)[0]}", limit=limit,
                                 minimum=30 if only else 60)
-        return [R(w.title, subtitle=f"Switch to {w.process or 'window'}", icon="monitor", score=s + 3,
+        return [R(w.title, subtitle=f"Switch to {w.process or 'window'}", icon="app-window", image=self.window_icon(w), score=s + 3,
                   primary=only or (s >= 75 and not looks_like_question(q)), on_select=lambda w=w: winapi.focus_window(w.hwnd))
                 for s, w in picked]
 
     def _file_results(self, q: str, *, limit: int, only: bool = False) -> List[ui.SearchResult]:
         if not q:
             return [R("Type a file or folder name", subtitle=f"{self.files.count:,} indexed", icon="folder-open")] if only else []
-        return [R(e.name, subtitle=e.path, icon="folder-open" if e.is_dir else "file-text", score=(s if only else s - 35),
+        return [R(e.name, subtitle=e.path, icon="folder" if e.is_dir else files_icon(e.name), image=self.file_icon(e), score=(s if only else s - 35),
                   primary=only and i == 0, on_select=lambda p=e.path: self.open_path(p))
                 for i, (s, e) in enumerate(self.files.search(q, limit=limit))]
 
     def _clip_results(self, q: str) -> List[ui.SearchResult]:
         clips = self.clips.search(q, limit=10)
         if not clips:
-            return [R("Nothing copied yet" if not q else "No copied text matches", subtitle="Text you copy shows up here", icon="clipboard-list")]
+            return [R("Nothing copied yet" if not q else "No copied text matches", subtitle="Text you copy shows up here", icon="clipboard")]
         return [R(c.preview(), subtitle=f"Copied {time.strftime('%H:%M', time.localtime(c.at))} · Enter pastes" if opt("paste_on_pick")
-                  else "Enter copies", icon="clipboard-list", primary=i == 0, score=50 - i, on_select=lambda t=c.text: self.paste(t))
+                  else "Enter copies", icon="clipboard-paste", primary=i == 0, score=50 - i, on_select=lambda t=c.text: self.paste(t))
                 for i, c in enumerate(clips)]
 
     def _shell_results(self, command: str) -> List[ui.SearchResult]:
@@ -381,18 +378,15 @@ class QuickLaunch(llamarun.Plugin):
 
     @llamarun.tool
     def calculate(self, expression: str) -> str:
-        """Calculate an expression, or convert units or currencies.
+        """Calculate an expression, or convert units.
 
-        Examples: "2^10 + sqrt(16)", "15% of 80", "10 km to mi", "72 f in c", "25 usd to inr".
+        Examples: "2^10 + sqrt(16)", "15% of 80", "10 km to mi", "72 f in c", "5 gb in mb".
 
         Args:
             expression: The sum or conversion.
         """
         q = expression.strip()
-        conv = calc.convert(q, rates=self.rates() if calc.mentions_currency(q) else self._rates)
-        if conv is None and calc.mentions_currency(q) and permissions.has("network") and not self._rates:
-            self._fetch_rates()
-            conv = calc.convert(q, rates=self._rates)
+        conv = calc.convert(q)
         if conv:
             return f"{calc.format_number(conv.amount)} {conv.from_unit} = {calc.format_number(conv.value)} {conv.to_unit}"
         try:

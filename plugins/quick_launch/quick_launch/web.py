@@ -21,12 +21,12 @@ ENGINES: List[Engine] = [
     Engine("b", "Bing", "https://www.bing.com/search?q={q}"),
     Engine("ddg", "DuckDuckGo", "https://duckduckgo.com/?q={q}"),
     Engine("yt", "YouTube", "https://www.youtube.com/results?search_query={q}", "play"),
-    Engine("wiki", "Wikipedia", "https://en.wikipedia.org/w/index.php?search={q}", "globe"),
-    Engine("gh", "GitHub", "https://github.com/search?q={q}", "globe"),
-    Engine("maps", "Google Maps", "https://www.google.com/maps/search/{q}", "globe"),
-    Engine("amz", "Amazon", "https://www.amazon.com/s?k={q}", "globe"),
-    Engine("so", "Stack Overflow", "https://stackoverflow.com/search?q={q}", "globe"),
-    Engine("r", "Reddit", "https://www.reddit.com/search/?q={q}", "globe"),
+    Engine("wiki", "Wikipedia", "https://en.wikipedia.org/w/index.php?search={q}", "book-open"),
+    Engine("gh", "GitHub", "https://github.com/search?q={q}", "git-branch"),
+    Engine("maps", "Google Maps", "https://www.google.com/maps/search/{q}", "map-pin"),
+    Engine("amz", "Amazon", "https://www.amazon.com/s?k={q}", "shopping-cart"),
+    Engine("so", "Stack Overflow", "https://stackoverflow.com/search?q={q}", "circle-question-mark"),
+    Engine("r", "Reddit", "https://www.reddit.com/search/?q={q}", "message-circle"),
 ]
 _BY_KEYWORD: Dict[str, Engine] = {e.keyword: e for e in ENGINES}
 

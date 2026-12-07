@@ -22,6 +22,7 @@ class Window:
     hwnd: int
     title: str
     process: str  # "chrome.exe"
+    path: str = ""  # the program's full path, for its icon
 
 
 def _dlls():
@@ -43,7 +44,7 @@ _VK_MENU = 0x12
 _KEYEVENTF_KEYUP = 0x0002
 
 
-def _process_name(kernel32, user32, hwnd) -> str:
+def _process_path(kernel32, user32, hwnd) -> str:
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
@@ -53,7 +54,7 @@ def _process_name(kernel32, user32, hwnd) -> str:
         size = wintypes.DWORD(1024)
         buf = ctypes.create_unicode_buffer(size.value)
         if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-            return os.path.basename(buf.value)
+            return buf.value
         return ""
     finally:
         kernel32.CloseHandle(handle)
@@ -93,7 +94,8 @@ def list_windows(skip_pid: Optional[int] = None) -> List[Window]:
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             if pid.value == skip_pid:
                 return True
-        found.append(Window(int(hwnd), buf.value, _process_name(kernel32, user32, hwnd)))
+        path = _process_path(kernel32, user32, hwnd)
+        found.append(Window(int(hwnd), buf.value, os.path.basename(path), path))
         return True
 
     user32.EnumWindows(each, 0)
