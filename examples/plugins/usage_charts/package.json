@@ -1,0 +1,11 @@
+{
+  "name": "usage-charts",
+  "private": true,
+  "description": "npm packages the Usage Charts panel bundles. Run npm install here before loading the plugin.",
+  "dependencies": {
+    "recharts": "^3.2.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.2"
+  }
+}

@@ -1,0 +1,30 @@
+// Files a Llama Run panel can import: each becomes a data: URL string inside the bundle.
+// (src/main/plugins/ui/compile.ts inlines these; panels can fetch() or load them like any URL.)
+declare module '*.png' { const url: string; export default url }
+declare module '*.jpg' { const url: string; export default url }
+declare module '*.jpeg' { const url: string; export default url }
+declare module '*.gif' { const url: string; export default url }
+declare module '*.webp' { const url: string; export default url }
+declare module '*.avif' { const url: string; export default url }
+declare module '*.ico' { const url: string; export default url }
+declare module '*.svg' { const url: string; export default url }
+declare module '*.bmp' { const url: string; export default url }
+declare module '*.woff' { const url: string; export default url }
+declare module '*.woff2' { const url: string; export default url }
+declare module '*.ttf' { const url: string; export default url }
+declare module '*.otf' { const url: string; export default url }
+declare module '*.eot' { const url: string; export default url }
+declare module '*.mp3' { const url: string; export default url }
+declare module '*.wav' { const url: string; export default url }
+declare module '*.ogg' { const url: string; export default url }
+declare module '*.m4a' { const url: string; export default url }
+declare module '*.flac' { const url: string; export default url }
+declare module '*.mp4' { const url: string; export default url }
+declare module '*.webm' { const url: string; export default url }
+declare module '*.wasm' { const url: string; export default url }
+declare module '*.glb' { const url: string; export default url }
+declare module '*.gltf' { const url: string; export default url }
+declare module '*.bin' { const url: string; export default url }
+declare module '*.hdr' { const url: string; export default url }
+declare module '*.ktx2' { const url: string; export default url }
+declare module '*.splinecode' { const url: string; export default url }

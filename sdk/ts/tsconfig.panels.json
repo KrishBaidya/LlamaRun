@@ -21,5 +21,7 @@
       "@llamarun/ui": ["./llamarun-ui.d.ts"],
       "@llamarun/plugin": ["./llamarun-plugin.d.ts"]
     }
-  }
+  },
+  // Types for imported images, fonts, media, 3D files and .wasm (each a data: URL). Kept unless your config sets "files".
+  "files": ["./llamarun-assets.d.ts"]
 }
