@@ -1,11 +1,10 @@
-"""The calculator: arithmetic, unit conversion and currency conversion.
+"""The calculator: arithmetic and unit conversion.
 
 Nothing here runs ``eval``: expressions are parsed with :mod:`ast` and only
 numbers, arithmetic and a short list of math functions are allowed.
 
     evaluate("2^10 + sqrt(16)")   -> 1028.0
     convert("10 km to mi")        -> Conversion(10, "km", 6.2137…, "mi")
-    convert("25 usd in inr", rates={"USD": 1.08, "INR": 90.1, "EUR": 1})
 """
 
 from __future__ import annotations
@@ -162,8 +161,12 @@ _UNITS: Dict[str, Dict[str, float]] = {
     "angle": {"deg": math.pi / 180, "degree": math.pi / 180, "rad": 1, "radian": 1, "grad": math.pi / 200, "turn": 2 * math.pi},
 }
 _TEMPERATURE = {"c": "C", "°c": "C", "celsius": "C", "f": "F", "°f": "F", "fahrenheit": "F", "k": "K", "kelvin": "K"}
-_CURRENCY_SYMBOLS = {"$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY", "₹": "INR", "rs": "INR", "dollar": "USD", "euro": "EUR",
-                     "pound sterling": "GBP", "rupee": "INR", "rupees": "INR", "yen": "JPY"}
+
+#: A Lucide icon for each kind of conversion.
+KIND_ICONS = {
+    "length": "ruler", "mass": "weight", "volume": "beaker", "speed": "gauge", "time": "clock", "data": "hard-drive",
+    "area": "grid-2x2", "energy": "zap", "pressure": "gauge", "angle": "triangle-right", "temperature": "thermometer",
+}
 
 
 def _unit_key(raw: str) -> str:
@@ -188,11 +191,10 @@ class Conversion:
     from_unit: str
     value: float
     to_unit: str
-    kind: str  # a dimension, "temperature" or "currency"
+    kind: str  # a dimension or "temperature"
 
 
 _SEPARATOR = re.compile(r"\s+(?:to|in|into|as|=|->)\s+", re.I)
-_LEADING_SYMBOL = re.compile(r"^\s*(?P<sym>[$€£¥₹])\s*(?P<num>[\d.,]+)\s*(?P<tail>.*)$")
 
 
 def _temperature(value: float, src: str, dst: str) -> float:
@@ -200,23 +202,9 @@ def _temperature(value: float, src: str, dst: str) -> float:
     return {"C": kelvin - 273.15, "F": (kelvin - 273.15) * 9 / 5 + 32, "K": kelvin}[dst]
 
 
-def _currency_code(raw: str, rates: Dict[str, float]) -> Optional[str]:
-    u = raw.strip().lower()
-    code = _CURRENCY_SYMBOLS.get(u, u.upper())
-    return code if code in rates else None
-
-
-def _looks_like_code(raw: str) -> bool:
-    u = raw.strip().lower()
-    return u in _CURRENCY_SYMBOLS or (bool(re.fullmatch(r"[a-z]{3}", u)) and _dimension(_unit_key(u)) is None and u not in _TEMPERATURE)
-
-
 def _splits(text: str):
     """Every way to read ``text`` as "<amount> <unit> to <unit>": (amount text, from, to)."""
     s = text.strip()
-    sym = _LEADING_SYMBOL.match(s)
-    if sym:  # "$25 to eur" -> "25 $ to eur"
-        s = f"{sym.group('num')} {sym.group('sym')} {sym.group('tail')}"
     for sep in _SEPARATOR.finditer(s):
         left, to = s[: sep.start()].rstrip(), s[sep.end():].strip()
         if not to:
@@ -228,12 +216,8 @@ def _splits(text: str):
                 yield left[:i], unit, to
 
 
-def convert(text: str, *, rates: Optional[Dict[str, float]] = None) -> Optional[Conversion]:
-    """``"10 km to mi"``, ``"72 f in c"``, ``"$25 to eur"``: the conversion, or None if it isn't one.
-
-    ``rates`` are units of each currency per one unit of a common base (as the
-    exchange-rate service returns them); without them currencies aren't converted.
-    """
+def convert(text: str) -> Optional[Conversion]:
+    """``"10 km to mi"``, ``"72 f in c"``: the conversion, or None if it isn't one."""
     for amount_text, from_raw, to_raw in _splits(text):
         src, dst = _unit_key(from_raw), _unit_key(to_raw)
         kind = None
@@ -241,8 +225,6 @@ def convert(text: str, *, rates: Optional[Dict[str, float]] = None) -> Optional[
             kind = "temperature"
         elif _dimension(src) and _dimension(src) == _dimension(dst):
             kind = _dimension(src)
-        elif rates and _currency_code(src, rates) and _currency_code(dst, rates):
-            kind = "currency"
         if kind is None:
             continue
         try:
@@ -252,21 +234,7 @@ def convert(text: str, *, rates: Optional[Dict[str, float]] = None) -> Optional[
         if kind == "temperature":
             a, b = _TEMPERATURE[src], _TEMPERATURE[dst]
             return Conversion(amount, "°" + a if a != "K" else "K", _temperature(amount, a, b), "°" + b if b != "K" else "K", kind)
-        if kind == "currency":
-            a, b = _currency_code(src, rates or {}), _currency_code(dst, rates or {})
-            return Conversion(amount, a, amount / rates[a] * rates[b], b, kind)  # type: ignore[index]
         table = _UNITS[kind]
         return Conversion(amount, from_raw, amount * table[src] / table[dst], to_raw, kind)
     return None
 
-
-def mentions_currency(text: str) -> bool:
-    """Looks like a currency conversion (so rates are worth fetching)."""
-    for amount_text, from_raw, to_raw in _splits(text):
-        if _looks_like_code(from_raw) and _looks_like_code(to_raw):
-            try:
-                evaluate(amount_text)
-            except CalcError:
-                continue
-            return True
-    return False

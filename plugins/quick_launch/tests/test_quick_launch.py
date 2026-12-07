@@ -10,10 +10,10 @@ sys.path[:0] = [str(HERE.parent), str(HERE.parents[2] / "sdk" / "python")]
 
 import llamarun  # noqa: E402
 from llamarun import _rpc, settings, ui  # noqa: E402
-from quick_launch import calc, fuzzy, system, web  # noqa: E402
+from quick_launch import calc, fuzzy, icons, system, web  # noqa: E402
 from quick_launch.apps import App, AppIndex, parse_start_apps  # noqa: E402
 from quick_launch.clipboard import ClipboardHistory  # noqa: E402
-from quick_launch.files import FileIndex, walk  # noqa: E402
+from quick_launch.files import FileIndex, icon_for, walk  # noqa: E402
 from quick_launch.winapi import Window  # noqa: E402
 
 
@@ -71,17 +71,10 @@ def test_unit_and_temperature_conversions():
     assert calc.convert("go to work") is None
 
 
-def test_currency_conversion_uses_the_rates():
-    rates = {"EUR": 1.0, "USD": 1.08, "INR": 90.0}
-    c = calc.convert("25 usd in inr", rates=rates)
-    assert c.kind == "currency" and c.value == pytest.approx(25 / 1.08 * 90)
-    assert calc.convert("$10 to eur", rates=rates).value == pytest.approx(10 / 1.08)
-    assert calc.convert("25 usd in inr") is None  # no rates yet
-    assert calc.mentions_currency("25 usd in inr") and calc.mentions_currency("$5 to eur")
-    assert not calc.mentions_currency("10 km to mi") and not calc.mentions_currency("72 f in c")
-
-
-# --------------------------------------------------------------------- web and URLs
+def test_conversions_name_a_kind_with_its_own_icon():
+    assert calc.convert("25 usd in inr") is None  # currencies aren't converted
+    for text in ("10 km to mi", "5 kg in lb", "72 f in c", "2 gb to mb"):
+        assert calc.KIND_ICONS[calc.convert(text).kind]
 
 def test_web_keywords_and_urls():
     engine, terms = web.split_keyword("yt lofi beats")
@@ -219,7 +212,11 @@ def plugin(monkeypatch, tmp_path):
         return True
 
     monkeypatch.setattr(winapi, "write_clipboard_text", write)
-    monkeypatch.setattr(winapi, "list_windows", lambda skip_pid=None: [Window(1, "Inbox - Outlook", "olk.exe"), Window(2, "README.md - Notepad", "notepad.exe")])
+    monkeypatch.setattr(winapi, "list_windows", lambda skip_pid=None: [Window(1, "Inbox - Outlook", "olk.exe", "C:/Apps/olk.exe"),
+                                                                        Window(2, "README.md - Notepad", "notepad.exe")])
+    extracted = []
+    monkeypatch.setattr(P, "IconCache", lambda folder: icons.IconCache(tmp_path / "icons", extract=lambda src: extracted.append(src) or TINY_PNG,
+                                                                         init=lambda: None))
     focused = []
     monkeypatch.setattr(winapi, "focus_window", lambda h: focused.append(h) or True)
     launched = []
@@ -238,12 +235,15 @@ def plugin(monkeypatch, tmp_path):
     p.apps._apps = [App("Notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"), App("Spotify", "Spotify.exe"),
                     App("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")]
     p.apps._loaded_at = 1e18
-    p._rates, p._rates_at = {"EUR": 1.0, "USD": 1.1, "INR": 92.0}, __import__("time").time()
+    p.extracted = extracted
     p.fake, p.clipboard, p.launched, p.opened, p.focused = fake, clipboard, launched, opened, focused
     yield p
     _rpc.set_transport(None)
     ui._reset()
     settings._reset()
+
+
+TINY_PNG = icons.png(1, 1, bytes([16, 32, 48, 255]))
 
 
 def pick(results, title_part):
@@ -279,9 +279,9 @@ def test_sums_and_conversions_are_copied(plugin):
     assert plugin.clipboard["written"] == ["144"]
     assert plugin.clips.items[0].text == "144"  # recorded once, not twice
     assert len(plugin.clips.items) == 1
-    conv = plugin.search("10 usd to inr")[0]
-    assert conv.title == "836.3636363636 INR"
-    assert plugin.search("10 km to mi")[0].title.startswith("6.21")
+    conv = plugin.search("10 km to mi")[0]
+    assert conv.title.startswith("6.21") and conv.icon == "ruler"
+    assert not any("INR" in r.title for r in plugin.search("10 usd to inr"))
 
 
 def test_web_keywords_and_addresses_open_in_the_browser(plugin):
@@ -386,3 +386,59 @@ def test_commands_answer_in_markdown(plugin):
     assert plugin.cmd_open("spotify", "c") == "Opened **Spotify**."
     assert plugin.cmd_clip("", "c") == "Nothing in the clipboard history yet."
     assert plugin.cmd_open("", "c").startswith("Usage")
+
+
+# --------------------------------------------------------------------- icons
+
+def test_png_encoder_writes_a_valid_rgba_image():
+    import struct
+    import zlib
+    data = icons.png(2, 1, bytes([1, 2, 3, 255, 4, 5, 6, 128]))
+    assert data[:8] == bytes([0x89]) + b"PNG" + bytes([13, 10, 26, 10])
+    width, height, depth, kind = struct.unpack(">IIBB", data[16:26])
+    assert (width, height, depth, kind) == (2, 1, 8, 6)
+    idat = data.index(b"IDAT")
+    size = struct.unpack(">I", data[idat - 4:idat])[0]
+    assert zlib.decompress(data[idat + 4:idat + 4 + size]) == bytes([0, 3, 2, 1, 255, 6, 5, 4, 128])  # BGRA -> RGBA
+    assert icons.data_url(data).startswith("data:image/png;base64,")
+
+
+def test_unpremultiply_restores_colour_and_makes_alphaless_icons_opaque():
+    assert icons.unpremultiply(bytes([50, 50, 50, 128])) == bytes([99, 99, 99, 128])
+    assert icons.unpremultiply(bytes([10, 20, 30, 0])) == bytes([10, 20, 30, 255])
+
+
+def test_icon_cache_extracts_once_in_the_background_and_keeps_icons_on_disk(tmp_path):
+    asked = []
+    cache = icons.IconCache(tmp_path, extract=lambda src: asked.append(src) or (None if "broken" in src else TINY_PNG), init=lambda: None)
+    assert cache.get("app:x", "shell:x") is None  # not ready yet: the result shows its Lucide icon
+    cache.get("app:x", "shell:x")
+    cache.get("app:broken", "broken")
+    cache.wait()
+    assert cache.get("app:x").startswith("data:image/png;base64,")
+    assert cache.get("app:broken") is None
+    assert asked == ["shell:x", "broken"]
+    again = icons.IconCache(tmp_path, extract=lambda src: pytest.fail("should come from disk"), init=lambda: None)
+    assert again.get("app:x") == cache.get("app:x")
+
+
+def test_file_types_have_their_own_icons():
+    assert icon_for("a.PNG") == "file-image" and icon_for("song.mp3") == "file-music"
+    assert icon_for("main.py") == "file-code" and icon_for("notes") == "file"
+    assert system.settings_icon("Bluetooth settings") == "bluetooth" and system.settings_icon("Settings") == "settings"
+
+
+def test_results_show_real_icons_once_windows_has_drawn_them(plugin):
+    plugin.icons.wait()  # app icons are made as soon as the list loads
+    first = {r.title: r for r in plugin.search("notep")}
+    plugin.icons.wait()
+    again = {r.title: r for r in plugin.search("notep")}
+    assert again["Notepad"].image.startswith("data:image/png")
+    assert again["README.md - Notepad"].image is None  # no program path: its Lucide icon only
+    outlook = plugin.search("outlook")
+    plugin.icons.wait()
+    assert plugin.search("outlook")[0].image and "C:/Apps/olk.exe" in plugin.extracted
+    plugin.search("f quarterly")
+    plugin.icons.wait()
+    assert plugin.search("f quarterly")[0].image
+    assert first["Notepad"].icon == "app-window" and outlook

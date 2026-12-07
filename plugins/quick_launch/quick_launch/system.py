@@ -31,7 +31,7 @@ def _shutdown(*args: str) -> Callable[[], None]:
 COMMANDS: List[Command] = [
     Command("lock", "Lock", "Lock this PC", "lock", winapi.lock, ("lock screen", "lock computer")),
     Command("sleep", "Sleep", "Put this PC to sleep", "moon", lambda: winapi.suspend(False), ("suspend",)),
-    Command("hibernate", "Hibernate", "Hibernate this PC", "moon", lambda: winapi.suspend(True)),
+    Command("hibernate", "Hibernate", "Hibernate this PC", "snowflake", lambda: winapi.suspend(True)),
     Command("restart", "Restart", "Restart this PC now", "rotate-cw", _shutdown("/r", "/t", "0"), ("reboot",), True),
     Command("shutdown", "Shut down", "Turn this PC off now", "power", _shutdown("/s", "/t", "0"), ("power off", "turn off"), True),
     Command("signout", "Sign out", "Sign out of Windows", "log-out", _shutdown("/l"), ("log off", "logout", "log out"), True),
@@ -73,6 +73,21 @@ SETTINGS_PAGES: Dict[str, str] = {
     "Focus settings": "quiethours",
     "About this PC": "about",
 }
+
+
+# A Lucide icon per Settings page, matched by the page's first word.
+_SETTINGS_ICONS: Dict[str, str] = {
+    "Display": "monitor", "Sound": "volume-2", "Bluetooth": "bluetooth", "Wi-Fi": "wifi", "Network": "network",
+    "VPN": "shield-check", "Apps": "layout-grid", "Default": "app-window", "Startup": "rocket", "Notifications": "bell",
+    "Power": "plug", "Battery": "battery-medium", "Storage": "hard-drive", "Personalization": "palette",
+    "Background": "image", "Colors": "paintbrush", "Taskbar": "panel-bottom", "Mouse": "mouse", "Keyboard": "keyboard",
+    "Printers": "printer", "Date": "clock", "Language": "languages", "Windows": "download", "Privacy": "shield",
+    "Microphone": "mic", "Camera": "camera", "Accounts": "user", "Night": "moon", "Focus": "bell-off", "About": "info",
+}
+
+
+def settings_icon(name: str) -> str:
+    return _SETTINGS_ICONS.get(name.split()[0], "settings")
 
 
 def command(command_id: str) -> Command:

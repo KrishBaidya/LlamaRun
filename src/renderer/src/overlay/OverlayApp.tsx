@@ -14,21 +14,12 @@ import {
   ArrowRightLeft,
   ArrowUp,
   Calculator,
-  ClipboardList,
   FileText,
-  FolderOpen,
   LoaderCircle,
-  Lock,
-  LogOut,
   Maximize2,
   MessageSquare,
-  Monitor,
-  Moon,
-  Power,
-  RotateCw,
   Settings2,
-  SquarePen,
-  SquareTerminal
+  SquarePen
 } from 'lucide-react'
 import type { ChatAttachment, ChatSummary, PluginSearchResult } from '@shared/types'
 import { Icon as PluginIcon, setIconSet } from '@/plugin-kit/icons'
@@ -48,8 +39,13 @@ const RESULT_COUNT = 8
 /** A pause in typing this long asks the plugins' search providers. */
 const SEARCH_DELAY_MS = 60
 
-// Icons launcher-style results commonly use, beyond the plugin kit's basic set.
-setIconSet({ AppWindow, ArrowRightLeft, Calculator, ClipboardList, FileText, FolderOpen, Lock, LogOut, Monitor, Moon, Power, RotateCw, SquareTerminal })
+// Icons results commonly use, drawn at once; every other Lucide icon loads with the first results.
+setIconSet({ AppWindow, ArrowRightLeft, Calculator, FileText })
+let allIcons: Promise<void> | null = null
+function loadAllIcons(): Promise<void> {
+  allIcons ??= import('lucide-react').then((m) => setIconSet(m.icons))
+  return allIcons
+}
 /** Input row and footer, which stay visible while the conversation scrolls. */
 const CHROME_HEIGHT = 56 + 8 + 40 + 2
 
@@ -459,6 +455,14 @@ function SearchResults({
   onPick: (r: PluginSearchResult) => void
   onHover: (index: number) => void
 }) {
+  const [, setIconsReady] = useState(false)
+  useEffect(() => {
+    let live = true
+    void loadAllIcons().then(() => live && setIconsReady(true))
+    return () => {
+      live = false
+    }
+  }, [])
   return (
     <section className="flex-1 border-t border-border p-1.5" aria-label="Results">
       <div className="flex flex-col gap-px" role="listbox">
