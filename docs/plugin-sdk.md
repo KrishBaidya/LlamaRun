@@ -2,7 +2,7 @@
 
 LlamaRun plugins are Python packages that hook into chats, talk to your models in chats, and use MCP tools, storage and notifications. They can also build UI that the app draws with its own components: a settings page, status cards, dialogs, toasts and windows. Plugins run on the **bundled CPython 3.13**, so users don't need Python installed. Each plugin runs **in its own process with only the permissions the user allowed**.
 
-- SDK version: **1.10** (`llamarun.__version__`). 1.10 adds [npm libraries in TSX panels](#tsx-panels) and the web platform (WebAssembly, workers). 1.9 added [apps](#apps-sdk-19): a plugin window installed in the Start menu and on the desktop. 1.8 added [declared settings (`tunables`)](#declared-settings-sdk-18) and `app.report_failure`. 1.7 added [`contributes`, updates and plugins that improve themselves](#updates-versions-and-improvements-sdk-17). 1.6 added [the chat window and Settings](#the-chat-window-and-settings-sdk-16): code blocks a plugin draws, buttons, tool cards, status items, Settings pages and attach-menu entries. 1.5 added tool-call, session start and stop hooks, `llamarun.usage` and plugin skills. 1.3 added [tools for your models](#tools-for-your-models-needs-tools) and [installing MCP servers and plugins](#installing-mcp-servers-and-plugins-needs-install). 1.2 added [`llamarun.chats`](#llamarunchats-needs-chats) and [global shortcuts](#llamarunapp).
+- SDK version: **1.10** (`llamarun.__version__`). 1.10 adds [npm libraries in TSX panels](#tsx-panels) and the web platform (WebAssembly, workers), and [results in the overlay](#the-overlay-sdk-110): search providers that show results under the overlay's input box as the user types. 1.9 added [apps](#apps-sdk-19): a plugin window installed in the Start menu and on the desktop. 1.8 added [declared settings (`tunables`)](#declared-settings-sdk-18) and `app.report_failure`. 1.7 added [`contributes`, updates and plugins that improve themselves](#updates-versions-and-improvements-sdk-17). 1.6 added [the chat window and Settings](#the-chat-window-and-settings-sdk-16): code blocks a plugin draws, buttons, tool cards, status items, Settings pages and attach-menu entries. 1.5 added tool-call, session start and stop hooks, `llamarun.usage` and plugin skills. 1.3 added [tools for your models](#tools-for-your-models-needs-tools) and [installing MCP servers and plugins](#installing-mcp-servers-and-plugins-needs-install). 1.2 added [`llamarun.chats`](#llamarunchats-needs-chats) and [global shortcuts](#llamarunapp).
 - Examples:
   - [`examples/plugins/prompt_logger`](../examples/plugins/prompt_logger) uses the chat hooks and a settings page.
   - [`examples/plugins/ui_showcase`](../examples/plugins/ui_showcase) uses every kind of UI and exposes a service to other plugins.
@@ -111,6 +111,7 @@ Every plugin runs in its own Python process. A plugin that crashes or hangs affe
 | `statusbar` | `ui.status_item`: small items next to the chat box (SDK 1.6) | The app checks each call. |
 | `pages` | `ui.settings_page`: pages of its own in Settings (SDK 1.6) | The app checks each call. |
 | `attachments` | `ui.add_attachment_source`: entries in the chat box's attach menu (SDK 1.6) | The app checks each call. |
+| `search` | `ui.add_search_provider`: seeing what is typed in the overlay and showing results under it (SDK 1.10) | The app checks each call, and only asks plugins that have it. |
 | `microphone`, `clipboard` | Shown to the user | Declared only. They can't be enforced from Python. |
 
 Things that need no permission:
@@ -494,6 +495,32 @@ ui.add_attachment_source("Today's notes", todays_notes, icon="notebook")
 ```
 
 Callbacks run on the plugin's thread pool, like panel events, and an exception shows the user an error. Drawing a block or a card has 30 seconds; a click has 5 minutes, so a button can ask the user something with a dialog first.
+
+### The overlay (SDK 1.10)
+
+The overlay is where people type to Llama Run from anywhere. A plugin with the `search` permission can show results under its input box while the user types, the way a keystroke launcher does, drawn with the app's own components:
+
+```python
+from llamarun import ui
+
+def search(text: str) -> list[ui.SearchResult]:
+    hits = [app for app in APPS if text.lower() in app.name.lower()]
+    return [
+        ui.SearchResult(app.name, subtitle="App", icon="app-window", score=80,
+                        primary=app.name.lower() == text.lower(), on_select=lambda app=app: app.launch())
+        for app in hits
+    ]
+
+ui.add_search_provider(search, label="Apps")
+```
+
+- `search(text)` gets what is typed so far, on every pause in typing, and returns up to 20 results (or `None`). Text that starts with `/` is a command and is never sent. Answer from memory, such as an index you keep up to date in a background thread: Llama Run waits about a second and drops late or failed answers.
+- `SearchResult(title, subtitle="", icon=None, image=None, on_select=None, primary=False, score=0)`. `icon` is a Lucide name. `image` is a data URL (`ui.image_file(path)`) drawn instead of the icon. Results from every plugin are sorted by `score`, highest first.
+- Results show only while no conversation is open in the overlay. Enter still asks the model unless the user picks a result with the arrow keys or a click. If the top result has `primary=True`, it is preselected, so Enter runs it. Use `primary` only for confident matches, such as an app's exact name or a sum. Never set it when the text reads like a question.
+- `on_select()` runs when the result is picked, with up to 5 minutes to finish (it can show a dialog first). By default the overlay then hides. If it returns a `str`, the overlay puts that text in its input box and stays open, which suits narrowing a search ("f " + text).
+- `ui.remove_search_provider(id)` takes one away. Providers go when the plugin stops.
+
+Quick Launch, in [`plugins/quick_launch`](../plugins/quick_launch), uses this for apps, a calculator, files, web searches, windows, system commands, clipboard history, shell commands and web addresses.
 
 ## Updates, versions and improvements (SDK 1.7)
 

@@ -9,8 +9,29 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode
 } from 'react'
-import { ArrowUp, LoaderCircle, Maximize2, MessageSquare, Settings2, SquarePen } from 'lucide-react'
-import type { ChatAttachment, ChatSummary } from '@shared/types'
+import {
+  AppWindow,
+  ArrowRightLeft,
+  ArrowUp,
+  Calculator,
+  ClipboardList,
+  FileText,
+  FolderOpen,
+  LoaderCircle,
+  Lock,
+  LogOut,
+  Maximize2,
+  MessageSquare,
+  Monitor,
+  Moon,
+  Power,
+  RotateCw,
+  Settings2,
+  SquarePen,
+  SquareTerminal
+} from 'lucide-react'
+import type { ChatAttachment, ChatSummary, PluginSearchResult } from '@shared/types'
+import { Icon as PluginIcon, setIconSet } from '@/plugin-kit/icons'
 import { AttachButton, AttachmentStrip, useAttachments } from '@/components/chat/attachments'
 import { MessageList } from '@/components/chat/MessageList'
 import { SlashMenu, useSlashMenu } from '@/components/chat/slash'
@@ -22,6 +43,13 @@ import { api, useIpcEvent, useSettings } from '@/hooks/use-llamarun'
 import { cn, relativeTime } from '@/lib/utils'
 
 const RECENT_COUNT = 5
+/** Plugin search results shown under the input at most (SDK 1.10). */
+const RESULT_COUNT = 8
+/** A pause in typing this long asks the plugins' search providers. */
+const SEARCH_DELAY_MS = 60
+
+// Icons launcher-style results commonly use, beyond the plugin kit's basic set.
+setIconSet({ AppWindow, ArrowRightLeft, Calculator, ClipboardList, FileText, FolderOpen, Lock, LogOut, Monitor, Moon, Power, RotateCw, SquareTerminal })
 /** Input row and footer, which stay visible while the conversation scrolls. */
 const CHROME_HEIGHT = 56 + 8 + 40 + 2
 
@@ -45,6 +73,12 @@ export function OverlayApp() {
   const [picked, setPicked] = useState(-1)
   const input = useRef<InputHandle>(null)
   const root = useRef<HTMLDivElement>(null)
+  /** What is typed, and plugins' results for it (SDK 1.10). */
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<PluginSearchResult[]>([])
+  /** Result picked with the arrow keys (or preselected as primary); -1 = none, so Enter asks the model. */
+  const [hit, setHit] = useState(-1)
+  const searchSeq = useRef(0)
 
   const onCreated = useCallback((id: string) => {
     setChatId(id)
@@ -70,6 +104,7 @@ export function OverlayApp() {
       setMaxHeight(p.maxHeight)
       setChatId(p.chatId)
       setPicked(-1)
+      setHit(-1)
       focusInput()
     }, [])
   )
@@ -137,10 +172,60 @@ export function OverlayApp() {
     void api.modelMenu.open({ x: r.x, y: r.y, width: r.width, height: r.height }, model)
   }
   const hasThread = !!chat?.messages.length
-  const showRecent = !hasThread && recent.length > 0
+
+  // Plugins' results for what is typed, while no conversation is open. Answers to older text are dropped.
+  const searching = !hasThread && !!query.trim() && !query.trimStart().startsWith('/')
+  useEffect(() => {
+    const seq = ++searchSeq.current
+    if (!searching) {
+      setResults([])
+      setHit(-1)
+      return
+    }
+    const timer = setTimeout(() => {
+      void api.plugins
+        .search(query)
+        .then((found) => {
+          if (seq !== searchSeq.current) return
+          const top = found.slice(0, RESULT_COUNT)
+          setResults(top)
+          setHit(top[0]?.primary ? 0 : -1)
+        })
+        .catch(() => {})
+    }, SEARCH_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [query, searching])
+
+  const showResults = searching && results.length > 0
+  const showRecent = !hasThread && !showResults && recent.length > 0
+
+  const pickResult = (r: PluginSearchResult): void => {
+    void api.plugins
+      .searchSelect(r.plugin, r.provider, r.id)
+      .then((text) => {
+        if (text !== null) {
+          input.current?.setText(text)
+          return
+        }
+        input.current?.setText('')
+        void api.overlay.hide()
+      })
+      .catch(() => {})
+  }
 
   /** Arrow keys walk the recent chats while the prompt is empty; Enter opens the picked one. */
   const onInputKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
+    if (showResults) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        const step = e.key === 'ArrowDown' ? 1 : -1
+        setHit((i) => Math.max(-1, Math.min(results.length - 1, i + step)))
+      } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && hit >= 0 && results[hit]) {
+        e.preventDefault()
+        pickResult(results[hit])
+      }
+      return
+    }
     if (!showRecent) return
     const empty = e.currentTarget.value === ''
     if (empty && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -180,6 +265,7 @@ export function OverlayApp() {
           onStop={stop}
           onEscape={() => void api.overlay.hide()}
           onKeyDown={onInputKey}
+          onTextChange={setQuery}
           onExpand={openInChats}
           model={
             <ModelButton
@@ -209,8 +295,9 @@ export function OverlayApp() {
             />
           </div>
         )}
+        {showResults && <SearchResults results={results} hit={hit} onPick={pickResult} onHover={setHit} />}
         {showRecent && <RecentChats chats={recent} picked={picked} onOpen={open} onHover={setPicked} />}
-        {!hasThread && !showRecent && (
+        {!hasThread && !showRecent && !showResults && (
           <p className="flex flex-1 items-center justify-center border-t border-border px-5 text-sm text-muted-foreground">
             Your recent chats appear here.
           </p>
@@ -222,6 +309,12 @@ export function OverlayApp() {
               <Hint keys={['↵']}>follow up</Hint>
               <Hint keys={['Esc']}>close</Hint>
               <span className="min-w-0 truncate opacity-80">{chat!.title}</span>
+            </span>
+          ) : showResults ? (
+            <span className="flex min-w-0 flex-1 items-center gap-4">
+              <Hint keys={['↵']}>{hit >= 0 ? 'open' : 'ask'}</Hint>
+              <Hint keys={['↑↓']}>results</Hint>
+              <Hint keys={['Esc']}>close</Hint>
             </span>
           ) : (
             <span className="flex min-w-0 flex-1 items-center gap-4">
@@ -256,6 +349,7 @@ export function OverlayApp() {
 
 interface InputHandle {
   focus: () => void
+  setText: (text: string) => void
 }
 
 /** The bar itself: a borderless prompt that grows to a few lines, the model and send. */
@@ -269,13 +363,25 @@ const SpotlightInput = forwardRef<
     onStop: () => void
     onEscape: () => void
     onKeyDown: (e: ReactKeyboardEvent<HTMLTextAreaElement>) => void
+    onTextChange: (text: string) => void
     onExpand: () => void
   }
->(function SpotlightInput({ busy, placeholder, model, onSend, onStop, onEscape, onKeyDown, onExpand }, ref) {
+>(function SpotlightInput({ busy, placeholder, model, onSend, onStop, onEscape, onKeyDown, onTextChange, onExpand }, ref) {
   const [text, setText] = useState('')
   const area = useRef<HTMLTextAreaElement>(null)
   const files = useAttachments()
-  useImperativeHandle(ref, () => ({ focus: () => area.current?.focus() }), [])
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => area.current?.focus(),
+      setText: (value: string) => {
+        setText(value)
+        area.current?.focus()
+      }
+    }),
+    []
+  )
+  useEffect(() => onTextChange(text), [text, onTextChange])
 
   const send = (value: string, attachments: ChatAttachment[]): void => {
     setText('')
@@ -340,6 +446,49 @@ const SpotlightInput = forwardRef<
     </div>
   )
 })
+
+/** Plugins' results for what is typed (SDK 1.10), best first; Enter runs the picked one. */
+function SearchResults({
+  results,
+  hit,
+  onPick,
+  onHover
+}: {
+  results: PluginSearchResult[]
+  hit: number
+  onPick: (r: PluginSearchResult) => void
+  onHover: (index: number) => void
+}) {
+  return (
+    <section className="flex-1 border-t border-border p-1.5" aria-label="Results">
+      <div className="flex flex-col gap-px" role="listbox">
+        {results.map((r, i) => (
+          <button
+            key={`${r.plugin}:${r.provider}:${r.id}`}
+            role="option"
+            aria-selected={hit === i}
+            onClick={() => onPick(r)}
+            onMouseEnter={() => onHover(i)}
+            className={cn('relative flex min-h-11 shrink-0 items-center gap-3 rounded-[10px] px-2.5 py-1.5 text-left transition-colors', hit === i && 'bg-(--accent-soft)')}
+          >
+            {r.image ? (
+              <img src={r.image} alt="" className="size-6 shrink-0 object-contain" />
+            ) : (
+              <span className="grid size-6 shrink-0 place-items-center text-muted-foreground [&_svg]:size-[18px]">
+                <PluginIcon name={r.icon || 'circle'} />
+              </span>
+            )}
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-sm">{r.title}</span>
+              {r.subtitle && <span className="truncate text-xs text-muted-foreground">{r.subtitle}</span>}
+            </span>
+            <span className="shrink-0 text-2xs text-muted-foreground">{r.providerLabel}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}
 
 /** The same rows as the chat window's sidebar, picked with the arrow keys. */
 function RecentChats({

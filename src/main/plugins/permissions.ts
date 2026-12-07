@@ -165,6 +165,13 @@ export const PERMISSIONS: Record<PluginPermission, PermissionInfo> = {
     risk: 'low',
     enforced: true
   },
+  search: {
+    id: 'search',
+    label: 'Show results in the overlay',
+    description: 'Sees what you type in the overlay while you type it, and shows its own results under the input box.',
+    risk: 'medium',
+    enforced: true
+  },
   unrestricted: {
     id: 'unrestricted',
     label: 'Full access (older plugin)',

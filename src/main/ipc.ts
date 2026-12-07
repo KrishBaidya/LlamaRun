@@ -475,6 +475,8 @@ export function registerIpc(): void {
   handle('plugins:clickStatus', (_e, plugin, id) => pluginHost.clickStatus(String(plugin), String(id)))
   handle('plugins:renderToolCard', (_e, server, tool, call) => pluginHost.renderToolCard(String(server), String(tool), call))
   handle('plugins:attach', (_e, plugin, id, chatId) => pluginHost.attach(String(plugin), String(id), chatId ? String(chatId) : null))
+  handle('plugins:search', (_e, query) => pluginHost.search(String(query ?? '')))
+  handle('plugins:searchSelect', (_e, plugin, provider, id) => pluginHost.searchSelect(String(plugin), String(provider), String(id)))
   handle('plugins:page', (_e, plugin, id) => pluginHost.pageTree(String(plugin), String(id)))
   handle('plugins:pageEvent', (_e, plugin, id, event, payload, handler) =>
     pluginHost.pageEvent(String(plugin), String(id), String(event), payload ?? null, typeof handler === 'string' ? handler : undefined)

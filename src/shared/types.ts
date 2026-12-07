@@ -940,7 +940,27 @@ export type PluginPermission =
   | 'statusbar'
   | 'pages'
   | 'attachments'
+  | 'search'
   | 'unrestricted'
+
+/** A result a plugin's search provider shows under the overlay's input box (SDK 1.10). */
+export interface PluginSearchResult {
+  plugin: string
+  pluginName: string
+  /** The provider that returned it, and its label. */
+  provider: string
+  providerLabel: string
+  id: string
+  title: string
+  subtitle?: string
+  /** A Lucide icon name. */
+  icon?: string
+  /** A data URL drawn instead of the icon. */
+  image?: string
+  /** Preselected, so Enter runs it instead of asking the model. */
+  primary: boolean
+  score: number
+}
 
 /** Where a plugin's button sits (SDK 1.6). */
 export type PluginButtonPlace = 'message' | 'composer' | 'sidebar'

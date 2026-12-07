@@ -1,4 +1,4 @@
-import type { PluginAttachmentFile, PluginButtonPlace, PluginSurfaces, UiNode } from '@shared/types'
+import type { PluginAttachmentFile, PluginButtonPlace, PluginSearchResult, PluginSurfaces, UiNode } from '@shared/types'
 
 /**
  * What running plugins added to the chat window and Settings (SDK 1.6): code
@@ -27,6 +27,8 @@ interface PluginEntries {
   attachSources: Map<string, { label: string; icon?: string }>
   pages: Map<string, { title: string; icon?: string; tree: UiNode | null }>
   toolCards: Set<string>
+  /** Overlay search providers (SDK 1.10): id -> label. */
+  searchProviders: Map<string, { label: string }>
 }
 
 const text = (v: unknown, max: number): string => String(v ?? '').trim().slice(0, max)
@@ -47,7 +49,15 @@ export class SurfaceRegistry {
   private of(plugin: string): PluginEntries {
     let entries = this.plugins.get(plugin)
     if (!entries) {
-      entries = { renderers: new Map(), buttons: new Map(), statusItems: new Map(), attachSources: new Map(), pages: new Map(), toolCards: new Set() }
+      entries = {
+        renderers: new Map(),
+        buttons: new Map(),
+        statusItems: new Map(),
+        attachSources: new Map(),
+        pages: new Map(),
+        toolCards: new Set(),
+        searchProviders: new Map()
+      }
       this.plugins.set(plugin, entries)
     }
     return entries
@@ -61,7 +71,10 @@ export class SurfaceRegistry {
   forget(plugin: string): boolean {
     const e = this.plugins.get(plugin)
     this.plugins.delete(plugin)
-    return !!e && (e.renderers.size + e.buttons.size + e.statusItems.size + e.attachSources.size + e.pages.size + e.toolCards.size > 0)
+    return (
+      !!e &&
+      e.renderers.size + e.buttons.size + e.statusItems.size + e.attachSources.size + e.pages.size + e.toolCards.size + e.searchProviders.size > 0
+    )
   }
 
   // ------------------------------------------------------------ renderers
@@ -169,6 +182,29 @@ export class SurfaceRegistry {
     return this.plugins.get(plugin)?.attachSources.has(key) ?? false
   }
 
+  // ---------------------------------------------------- search providers
+
+  addSearchProvider(plugin: string, p: Record<string, unknown>): string {
+    const key = id(p.id, 'search provider')
+    const entries = this.of(plugin)
+    this.room(entries.searchProviders, key, 'search providers')
+    entries.searchProviders.set(key, { label: text(p.label, 40) })
+    return key
+  }
+
+  removeSearchProvider(plugin: string, key: unknown): boolean {
+    return this.plugins.get(plugin)?.searchProviders.delete(String(key ?? '')) ?? false
+  }
+
+  hasSearchProvider(plugin: string, key: string): boolean {
+    return this.plugins.get(plugin)?.searchProviders.has(key) ?? false
+  }
+
+  /** Every search provider, in plugin load order. */
+  searchProviders(order: string[]): { plugin: string; id: string; label: string }[] {
+    return order.flatMap((plugin) => [...(this.plugins.get(plugin)?.searchProviders ?? [])].map(([key, v]) => ({ plugin, id: key, label: v.label })))
+  }
+
   // ------------------------------------------------------------- pages
 
   addPage(plugin: string, p: Record<string, unknown>): string {
@@ -224,6 +260,26 @@ export class SurfaceRegistry {
     }
     return out
   }
+}
+
+export const MAX_SEARCH_RESULTS = 20
+const MAX_IMAGE_CHARS = 200_000
+
+/** Results a search provider handed back, checked; whatever is malformed is dropped. */
+export function searchResults(
+  value: unknown,
+  who: { plugin: string; pluginName: string; provider: string; providerLabel: string }
+): PluginSearchResult[] {
+  if (!Array.isArray(value)) return []
+  return value.slice(0, MAX_SEARCH_RESULTS).flatMap((raw): PluginSearchResult[] => {
+    const r = (raw ?? {}) as Record<string, unknown>
+    const title = text(r.title, 200)
+    const rid = String(r.id ?? '')
+    if (!title || !/^[A-Za-z0-9_.:-]{1,64}$/.test(rid)) return []
+    const image = typeof r.image === 'string' && r.image.length <= MAX_IMAGE_CHARS && /^data:image\/(png|jpeg|gif|webp|svg\+xml|x-icon|bmp);base64,/.test(r.image) ? r.image : undefined
+    const score = Number(r.score)
+    return [{ ...who, id: rid, title, subtitle: optional(r.subtitle, 300), icon: icon(r.icon), image, primary: r.primary === true, score: Number.isFinite(score) ? score : 0 }]
+  })
 }
 
 /** The HTML a renderer or tool card returned, or null for none. */

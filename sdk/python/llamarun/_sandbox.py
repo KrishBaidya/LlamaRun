@@ -46,6 +46,7 @@ PERMISSIONS = (
     "statusbar",
     "pages",
     "attachments",
+    "search",
 )
 UNRESTRICTED = "unrestricted"
 
