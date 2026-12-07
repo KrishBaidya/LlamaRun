@@ -241,7 +241,7 @@ export function OverlayApp() {
 
   return (
     <TooltipProvider>
-      <div ref={root} className="relative isolate flex flex-col overflow-hidden bg-(--glass-raised)" style={{ minHeight }}>
+      <div ref={root} className="relative isolate flex flex-col overflow-hidden bg-(--glass-raised)" style={{ minHeight, maxHeight }}>
         {/* While a reply is generating, the brand gradient glows in from the top edge.
             Its strength is the "Animation Opacity" setting. */}
         <div
@@ -456,6 +456,11 @@ function SearchResults({
   onHover: (index: number) => void
 }) {
   const [, setIconsReady] = useState(false)
+  const list = useRef<HTMLDivElement>(null)
+  // The window stops growing at its height setting; the list scrolls, so keep the picked row in view.
+  useEffect(() => {
+    list.current?.children[hit]?.scrollIntoView({ block: 'nearest' })
+  }, [hit])
   useEffect(() => {
     let live = true
     void loadAllIcons().then(() => live && setIconsReady(true))
@@ -464,8 +469,8 @@ function SearchResults({
     }
   }, [])
   return (
-    <section className="flex-1 border-t border-border p-1.5" aria-label="Results">
-      <div className="flex flex-col gap-px" role="listbox">
+    <section className="min-h-0 flex-1 overflow-y-auto border-t border-border p-1.5" aria-label="Results">
+      <div ref={list} className="flex flex-col gap-px" role="listbox">
         {results.map((r, i) => (
           <button
             key={`${r.plugin}:${r.provider}:${r.id}`}
