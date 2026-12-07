@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs'
+import { isAbsolute, relative, resolve } from 'node:path'
 import type { PermissionInfo, PluginPermission } from '@shared/types'
 
 /** Everything a plugin can ask for in plugin.json "permissions". Keep in sync with llamarun/_sandbox.py. */
@@ -193,4 +195,38 @@ export function effectiveGrants(requested: PluginPermission[], granted: PluginPe
 export function allows(grants: Iterable<PluginPermission>, permission: PluginPermission): boolean {
   const set = new Set(grants)
   return set.has('unrestricted') || set.has(permission)
+}
+
+/** Files Windows runs (rather than shows) when opened: opening one is running a program. */
+const RUNS_WHEN_OPENED =
+  /\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|hta|cpl|lnk|url|reg|jar|appref-ms|application|msc|pif|scf|inf|settingcontent-ms)$/i
+
+/**
+ * Whether a plugin may open `path` in its default app: inside its data folder (checked on the
+ * real path, after links and junctions), or anywhere with "filesystem". A file that would run
+ * also needs "subprocess". Returns the real path to open, or why not.
+ */
+export function openablePath(path: string, dataDir: string, filesystem: boolean, subprocess: boolean): string | { denied: string } {
+  const target = resolve(path)
+  // UNC and device paths (\\server\share, \\?\, \\.\) and alternate data streams (file.txt:hidden).
+  if (/^[\\/]{2}/.test(target) || target.slice(2).includes(':')) {
+    return { denied: "can't open network or device paths, or alternate data streams" }
+  }
+  let real: string
+  try {
+    real = realpathSync.native(target)
+  } catch {
+    return { denied: `can't open ${path}: it doesn't exist` }
+  }
+  let root: string
+  try {
+    root = realpathSync.native(dataDir)
+  } catch {
+    root = resolve(dataDir)
+  }
+  const rel = relative(root.toLowerCase(), real.toLowerCase())
+  const inside = !!rel && !rel.startsWith('..') && !isAbsolute(rel)
+  if (!inside && !filesystem) return { denied: 'can only open files in its data folder without the "filesystem" permission' }
+  if (RUNS_WHEN_OPENED.test(real) && !subprocess) return { denied: 'needs the "subprocess" permission to open programs and scripts' }
+  return real
 }

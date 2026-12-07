@@ -4,6 +4,7 @@ import type { PluginVersionInfo } from '@shared/types'
 import { readJson, writeJson } from '../jsonFile'
 import { pluginsDir, userDataPath } from '../paths'
 import { readManifest } from './manifest'
+import { copyPackages, PACKAGES } from './panelPackages'
 
 /**
  * Earlier versions of each installed plugin, kept in PluginVersions/<id>/<version> whenever
@@ -72,6 +73,11 @@ export function backupVersion(id: string, folder = join(pluginsDir(), id)): stri
   cpSync(folder, dest, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
   const deps = join(folder, '.deps')
   if (existsSync(deps) && sizeOf(deps, DEPS_LIMIT) <= DEPS_LIMIT) cpSync(deps, join(dest, '.deps'), { recursive: true, filter: (src) => !DEPS_SKIP.has(basename(src)) })
+  try {
+    copyPackages(folder, dest)
+  } catch {
+    // too big to keep a copy of: going back keeps the packages it has then
+  }
   prune(id)
   return version
 }
@@ -106,16 +112,21 @@ function prune(id: string): void {
 }
 
 /**
- * Replaces the plugin's folder with `source`'s files. Its installed dependencies (.deps) stay,
- * so an unchanged requirements.txt needs no reinstall, unless `source` is a kept version that
- * has its own .deps: then those come back too.
+ * Replaces the plugin's folder with `source`'s files. Its installed dependencies (.deps) and
+ * panel packages (node_modules) stay, so an unchanged requirements.txt needs no reinstall, unless
+ * `source` has its own: then those come back instead.
  */
 export function replaceFolder(folder: string, source: string): void {
   mkdirSync(folder, { recursive: true })
   const withDeps = hasDeps(source)
-  for (const entry of readdirSync(folder)) if (entry !== '.deps' || withDeps) rmSync(join(folder, entry), { recursive: true, force: true })
+  const withPackages = existsSync(join(source, PACKAGES))
+  for (const entry of readdirSync(folder)) {
+    if ((entry === '.deps' && !withDeps) || (entry === PACKAGES && !withPackages)) continue
+    rmSync(join(folder, entry), { recursive: true, force: true })
+  }
   cpSync(source, folder, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
   if (withDeps) cpSync(join(source, '.deps'), join(folder, '.deps'), { recursive: true })
+  if (withPackages) copyPackages(source, folder)
 }
 
 export function setOrigin(id: string, origin: Origin): void {

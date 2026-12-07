@@ -8,6 +8,7 @@ import { settings } from '../settings'
 import { readManifest } from './manifest'
 import { describePermissions } from './permissions'
 import { backupVersion } from './versions'
+import { copyPackages } from './panelPackages'
 import { forgetStorePlugin, markFromStore } from './storeOrigin'
 
 const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules'])
@@ -241,6 +242,8 @@ export async function installPlugin(source: string, kind: PluginInspection['kind
       const staged = mkdtempSync(join(userDataPath('PluginStaging'), `install-${id.replace(/[^A-Za-z0-9_-]/g, '_')}-`))
       try {
         cpSync(root, staged, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
+        // The npm packages its panels bundle, if it ships any (never installed here).
+        copyPackages(root, staged)
         if (options.awaitConsent) checkRequirements(existsSync(join(staged, 'requirements.txt')) ? readFileSync(join(staged, 'requirements.txt'), 'utf8') : '')
         else await installRequirements(staged)
         // Nothing awaited from here to the swap, so what this checks still holds when the folder is replaced.

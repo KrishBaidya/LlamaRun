@@ -195,7 +195,7 @@ describe('compilePanel', () => {
     expect(again.js).toBe(out.js)
 
     writeFileSync(join(folder, 'ui', 'Bad.tsx'), `import fs from 'node:fs'\nexport default () => <div>{String(fs)}</div>\n`)
-    await expect(compilePanel(folder, 'ui/Bad.tsx', join(tmp, 'cache'))).rejects.toThrow(/can't be imported in a Llama Run panel/)
+    await expect(compilePanel(folder, 'ui/Bad.tsx', join(tmp, 'cache'))).rejects.toThrow(/is part of Node.js/)
     await expect(compilePanel(folder, '../outside.tsx', join(tmp, 'cache'))).rejects.toThrow(/outside the plugin folder/)
   }, 60_000)
 })

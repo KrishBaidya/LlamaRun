@@ -2,7 +2,7 @@
 
 LlamaRun plugins are Python packages that hook into chats, talk to your models in chats, and use MCP tools, storage and notifications. They can also build UI that the app draws with its own components: a settings page, status cards, dialogs, toasts and windows. Plugins run on the **bundled CPython 3.13**, so users don't need Python installed. Each plugin runs **in its own process with only the permissions the user allowed**.
 
-- SDK version: **1.9** (`llamarun.__version__`). 1.9 adds [apps](#apps-sdk-19): a plugin window installed in the Start menu and on the desktop. 1.8 added [declared settings (`tunables`)](#declared-settings-sdk-18) and `app.report_failure`. 1.7 added [`contributes`, updates and plugins that improve themselves](#updates-versions-and-improvements-sdk-17). 1.6 added [the chat window and Settings](#the-chat-window-and-settings-sdk-16): code blocks a plugin draws, buttons, tool cards, status items, Settings pages and attach-menu entries. 1.5 added tool-call, session start and stop hooks, `llamarun.usage` and plugin skills. 1.3 added [tools for your models](#tools-for-your-models-needs-tools) and [installing MCP servers and plugins](#installing-mcp-servers-and-plugins-needs-install). 1.2 added [`llamarun.chats`](#llamarunchats-needs-chats) and [global shortcuts](#llamarunapp).
+- SDK version: **1.10** (`llamarun.__version__`). 1.10 adds [npm libraries in TSX panels](#tsx-panels) and the web platform (WebAssembly, workers). 1.9 added [apps](#apps-sdk-19): a plugin window installed in the Start menu and on the desktop. 1.8 added [declared settings (`tunables`)](#declared-settings-sdk-18) and `app.report_failure`. 1.7 added [`contributes`, updates and plugins that improve themselves](#updates-versions-and-improvements-sdk-17). 1.6 added [the chat window and Settings](#the-chat-window-and-settings-sdk-16): code blocks a plugin draws, buttons, tool cards, status items, Settings pages and attach-menu entries. 1.5 added tool-call, session start and stop hooks, `llamarun.usage` and plugin skills. 1.3 added [tools for your models](#tools-for-your-models-needs-tools) and [installing MCP servers and plugins](#installing-mcp-servers-and-plugins-needs-install). 1.2 added [`llamarun.chats`](#llamarunchats-needs-chats) and [global shortcuts](#llamarunapp).
 - Examples:
   - [`examples/plugins/prompt_logger`](../examples/plugins/prompt_logger) uses the chat hooks and a settings page.
   - [`examples/plugins/ui_showcase`](../examples/plugins/ui_showcase) uses every kind of UI and exposes a service to other plugins.
@@ -322,9 +322,16 @@ panel.show()
   - `call(event, payload)` returns a promise of the handler's return value.
   - It also provides `close()`, `setTitle()` and `usePanel()`.
   - In an installed app's window (SDK 1.9): `setAlwaysOnTop(on)` and `notify(title, body)`, each only with the matching [app permission](#app-permissions).
-- You can import `react` and files in your plugin folder, nothing else. Tailwind classes work: LlamaRun generates the ones your panel uses, against the app's theme.
-- LlamaRun compiles panels itself (with esbuild) when they open, and caches the result. There is no build step and nothing to install. For editor autocomplete, map the two modules to the type definitions in [`sdk/ts`](../sdk/ts). The ui_showcase example includes a `tsconfig.json`.
-- **Panels are sandboxed.** They run in a separate browser session with no network access (CSP plus a request filter), no Node.js, and no access to the app's API. They can only talk to their own plugin, through the bridge above, and LlamaRun checks every message.
+- You can import React, files in your plugin folder and, from SDK 1.10, **any browser library installed in the plugin's own `node_modules`** (three.js, charts, editors, Spline and so on). Tailwind classes work: LlamaRun generates the ones your panel uses, against the app's theme.
+- npm libraries (SDK 1.10):
+  - You install them in the plugin's folder and ship `node_modules` with the plugin. LlamaRun never runs npm. Links, native addons, programs and `.bin` shims are left out at install, and `node_modules` can be at most 200 MB.
+  - Imports never resolve outside the plugin folder, through a link or junction, or from a parent folder.
+  - Every library shares LlamaRun's React (`react`, `react-dom`, `react-dom/client`, `react/jsx-runtime`, `react/jsx-dev-runtime`), so hooks and context work. Other React subpaths are refused.
+  - Imported CSS is bundled. Images, fonts, media, 3D files and `.wasm` are inlined as data URLs.
+  - Node.js modules aren't available. Use Python through `call()`.
+- LlamaRun compiles panels itself (with esbuild) when they open, and caches the result until a file the panel uses, a package or LlamaRun's React changes. There is no build step. For editor types, extend the preset in [`sdk/ts`](../sdk/ts) (`tsconfig.panels.json`) and `npm install -D @types/react@19`. The ui_showcase example uses it.
+- Panels have the web platform: WebAssembly, workers created from bundled code (`blob:`), WebGL and WebGPU, canvas, audio and video, and IndexedDB.
+- **Panels are sandboxed.** They run in a separate browser session of their own (two plugins never share one), with no network access (CSP plus a request filter), no Node.js, and no access to the app's API. They can only talk to their own plugin, through the bridge above, and LlamaRun checks every message. Each library a panel bundles runs with the panel's access, so only use libraries you trust.
 
 ### Apps (SDK 1.9)
 
@@ -609,8 +616,8 @@ app.get_data_dir() -> Path                         # PluginData/<module>, surviv
 app.notify(title: str, message: str) -> None       # OS notification
 app.log(level: "debug"|"info"|"warning"|"error", message: str) -> None
 app.report_failure(kind: str, detail: str = "") -> None   # SDK 1.8: a failure without an exception
-app.open_url(url: str) -> None                     # http(s)/mailto in the browser
-app.open_path(path) -> None                        # with the default app; data folder only without "filesystem"
+app.open_url(url: str) -> None                     # mailto, or http(s) with "network", in the browser
+app.open_path(path) -> None                        # with the default app; data folder only without "filesystem" (after links), programs and scripts need "subprocess"
 app.add_shortcut(accelerator: str, callback, *, id: str = "") -> None   # SDK 1.2
 app.remove_shortcut(id: str) -> None
 ```

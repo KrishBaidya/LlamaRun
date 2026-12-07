@@ -1,48 +1,116 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { builtinModules, createRequire } from 'node:module'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import reactPackage from 'react/package.json'
 import themeCss from '../../../renderer/src/theme-inline.css?raw'
 
-/** Modules a panel may import; the panel page provides them as globals. */
-export const PANEL_MODULES = ['react', 'react/jsx-runtime', 'react-dom', '@llamarun/ui', '@llamarun/plugin'] as const
+/**
+ * Modules the panel page provides (see src/renderer/src/plugin-view/main.tsx). A panel and every
+ * library it bundles get these, never their own copy: one React, so hooks and context work.
+ */
+export const PANEL_MODULES = [
+  'react',
+  'react/jsx-runtime',
+  'react/jsx-dev-runtime',
+  'react-dom',
+  'react-dom/client',
+  '@llamarun/ui',
+  '@llamarun/plugin'
+] as const
+
+/**
+ * The React panels run against. Libraries must support it (their peer range); it is part of the
+ * cache key, so a Llama Run update that changes React rebuilds every panel.
+ */
+export const HOST_REACT_ABI = `react@${reactPackage.version}`
+
+/** Bumped when compile options change, so old cached bundles are rebuilt. */
+const COMPILER_VERSION = 2
+
+/** Files a bundle may carry inline: images, fonts, media, 3D scenes and WebAssembly. */
+const INLINE = [
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'ico', 'svg', 'bmp',
+  'woff', 'woff2', 'ttf', 'otf', 'eot',
+  'mp3', 'wav', 'ogg', 'm4a', 'flac', 'mp4', 'webm',
+  'wasm', 'glb', 'gltf', 'bin', 'hdr', 'ktx2', 'splinecode'
+]
 
 export interface CompiledPanel {
   js: string
   css: string
 }
 
+export interface CompileOptions {
+  /** Development: inline source maps with sources, for readable stack traces while authoring. */
+  dev?: boolean
+}
+
 export class PanelCompileError extends Error {}
 
-type Esbuild = typeof import('esbuild-wasm')
+type Esbuild = typeof import('esbuild')
 let esbuild: Promise<Esbuild> | null = null
 const require_ = createRequire(__filename)
 
+/**
+ * esbuild's own executable for this computer, named explicitly (never looked up on PATH). In the
+ * installed app it is unpacked beside app.asar, since a program can't run from inside the archive.
+ */
+export function esbuildBinary(): string {
+  const exe = process.platform === 'win32' ? 'esbuild.exe' : 'bin/esbuild'
+  const path = require_.resolve(`@esbuild/${process.platform}-${process.arch}/${exe}`)
+  return path.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2')
+}
+
 function loadEsbuild(): Promise<Esbuild> {
   esbuild ??= (async () => {
-    const mod = (await import('esbuild-wasm')) as Partial<Esbuild> & { default?: Esbuild }
-    const api = (typeof mod.build === 'function' ? mod : mod.default!) as Esbuild
-    await api.initialize({})
-    return api
+    let binary: string
+    try {
+      binary = esbuildBinary()
+    } catch {
+      throw new PanelCompileError(`Llama Run can't compile panels on this computer (${process.platform}-${process.arch}): its compiler isn't included.`)
+    }
+    // Read once, when esbuild loads: set it first.
+    process.env.ESBUILD_BINARY_PATH = binary
+    const mod = (await import('esbuild')) as Partial<Esbuild> & { default?: Esbuild }
+    return (typeof mod.build === 'function' ? mod : mod.default!) as Esbuild
   })()
+  esbuild.catch(() => (esbuild = null))
   return esbuild
 }
 
 function inside(folder: string, file: string): boolean {
   const rel = relative(folder, file)
-  return !!rel && !rel.startsWith('..') && !rel.startsWith(sep) && !/^[a-zA-Z]:/.test(rel)
+  return !!rel && !rel.startsWith('..') && !rel.startsWith(sep) && !isAbsolute(rel)
 }
 
-/** Bundles one TSX panel. Only files in the plugin folder and PANEL_MODULES can be imported. */
-async function bundle(folder: string, entry: string): Promise<{ js: string; sources: string[] }> {
+/** `file` after links and junctions, or null when it can't be resolved. */
+function real(file: string): string | null {
+  try {
+    return realpathSync.native(file)
+  } catch {
+    return null
+  }
+}
+
+const isBare = (path: string): boolean => !path.startsWith('.') && !path.startsWith('/') && !isAbsolute(path)
+const packageName = (path: string): string => (path.startsWith('@') ? path.split('/').slice(0, 2) : path.split('/').slice(0, 1)).join('/')
+
+/**
+ * Bundles one panel. It may import files in the plugin folder, packages installed in the plugin's
+ * own node_modules, and PANEL_MODULES. Nothing outside the plugin folder is ever read as code,
+ * whatever a link, junction, tsconfig or package.json says.
+ */
+async function bundle(folder: string, entry: string, options: CompileOptions): Promise<{ js: string; css: string; sources: string[] }> {
   const api = await loadEsbuild()
-  const sources: string[] = []
+  const root = real(folder) ?? folder
   const result = await api
     .build({
       entryPoints: [entry],
-      absWorkingDir: folder,
+      absWorkingDir: root,
       bundle: true,
       write: false,
+      outdir: join(root, '.llamarun-out'),
       format: 'iife',
       globalName: '__llamarunPanel',
       platform: 'browser',
@@ -50,36 +118,63 @@ async function bundle(folder: string, entry: string): Promise<{ js: string; sour
       jsx: 'automatic',
       minify: false,
       sourcemap: 'inline',
+      sourcesContent: !!options.dev,
+      metafile: true,
       logLevel: 'silent',
-      loader: { '.png': 'dataurl', '.svg': 'dataurl', '.jpg': 'dataurl', '.json': 'json' },
+      // No NODE_PATH, and the plugin's tsconfig is ignored (its "paths" could point anywhere).
+      nodePaths: [],
+      tsconfigRaw: '{}',
+      define: { 'process.env.NODE_ENV': options.dev ? '"development"' : '"production"', global: 'globalThis' },
+      // Libraries written for Node often read process.env: give them an empty one.
+      banner: { js: 'var process = globalThis.process || { env: {} };' },
+      loader: { '.json': 'json', ...Object.fromEntries(INLINE.map((ext) => [`.${ext}`, 'dataurl' as const])) },
       plugins: [
         {
           name: 'llamarun-panel',
           setup(build) {
-            build.onResolve({ filter: /.*/ }, (args) => {
-              if ((PANEL_MODULES as readonly string[]).includes(args.path)) {
-                return { path: args.path, namespace: 'llamarun-global' }
-              }
-              if (!args.path.startsWith('.') && !args.path.startsWith('/') && args.kind !== 'entry-point') {
+            build.onResolve({ filter: /.*/ }, async (args) => {
+              if (args.pluginData === 'resolving') return undefined
+              if ((PANEL_MODULES as readonly string[]).includes(args.path)) return { path: args.path, namespace: 'llamarun-global' }
+              if (/^react(-dom)?\//.test(args.path)) {
                 return {
                   errors: [
                     {
-                      text: `"${args.path}" can't be imported in a Llama Run panel. Panels can import react, @llamarun/ui, @llamarun/plugin and files in the plugin folder.`
+                      text: `"${args.path}" can't be used in a Llama Run panel: panels share Llama Run's React (${HOST_REACT_ABI}), which provides ${PANEL_MODULES.filter((m) => m.startsWith('react')).join(', ')}.`
                     }
                   ]
                 }
               }
-              return undefined
+              if (args.kind === 'entry-point' || !isBare(args.path)) return undefined
+              const nodeOnly = {
+                errors: [{ text: `"${args.path}" is part of Node.js and can't be imported in a Llama Run panel. Do that work in the plugin's Python side and reach it with call().` }]
+              }
+              if (args.path.startsWith('node:')) return nodeOnly
+              const found = await build.resolve(args.path, { kind: args.kind, resolveDir: args.resolveDir, importer: args.importer, pluginData: 'resolving' })
+              if (found.errors.length || !found.path) {
+                // "events", "buffer"… are fine when a browser version is installed; otherwise they mean Node's.
+                if (builtinModules.includes(args.path.split('/')[0])) return nodeOnly
+                return {
+                  errors: [
+                    {
+                      text: `"${args.path}" isn't installed in this plugin. Install it in the plugin's folder (npm install ${packageName(args.path)}) and ship its node_modules with the plugin.`
+                    }
+                  ]
+                }
+              }
+              if (found.namespace === 'file' && !inside(root, real(found.path) ?? found.path)) {
+                return { errors: [{ text: `"${args.path}" resolved outside the plugin folder (${found.path}). Install it in the plugin's own node_modules.` }] }
+              }
+              return { path: found.path, namespace: found.namespace, sideEffects: found.sideEffects, suffix: found.suffix }
             })
             build.onLoad({ filter: /.*/, namespace: 'llamarun-global' }, (args) => ({
               contents: `module.exports = window.__llamarun[${JSON.stringify(args.path)}]`,
               loader: 'js'
             }))
             build.onLoad({ filter: /.*/ }, (args) => {
-              if (!inside(folder, args.path)) {
-                return { errors: [{ text: `panels can only import files inside the plugin folder (${args.path})` }] }
+              const path = real(args.path)
+              if (!path || !inside(root, path)) {
+                return { errors: [{ text: `panels can only use files inside the plugin folder (${args.path})` }] }
               }
-              sources.push(args.path)
               return undefined
             })
           }
@@ -91,13 +186,29 @@ async function bundle(folder: string, entry: string): Promise<{ js: string; sour
       const where = first?.location ? `${first.location.file}:${first.location.line}:${first.location.column}: ` : ''
       throw new PanelCompileError(`${where}${first?.text ?? String(err)}`)
     })
-  return { js: result.outputFiles[0].text, sources }
+  const js = result.outputFiles.find((f) => f.path.endsWith('.js'))?.text ?? ''
+  const css = result.outputFiles.find((f) => f.path.endsWith('.css'))?.text ?? ''
+  const files = Object.keys(result.metafile!.inputs)
+    .filter((input) => !input.includes(':'))
+    .map((input) => resolve(root, input))
+  // Each package's package.json decides which of its files an import gets ("main", "exports"): a
+  // change there must rebuild even when the files used before are unchanged.
+  const manifests = new Set<string>()
+  for (const file of files) {
+    const parts = file.split(/[\\/]/)
+    const at = parts.lastIndexOf('node_modules')
+    if (at < 0 || at + 1 >= parts.length) continue
+    const depth = parts[at + 1].startsWith('@') ? at + 3 : at + 2
+    manifests.add(join(parts.slice(0, depth).join(sep), 'package.json'))
+  }
+  return { js, css, sources: [...files, ...manifests] }
 }
 
-/** Tailwind classes that exist in the plugin's source, generated against the app's theme. */
+/** Tailwind classes that exist in the plugin's own source (not its packages), generated against the app's theme. */
 async function utilities(sources: string[]): Promise<string> {
   const candidates = new Set<string>()
   for (const file of sources) {
+    if (file.split(/[\\/]/).includes('node_modules') || !/\.(tsx|jsx|ts|js|mdx?|html)$/.test(file)) continue
     for (const token of readFileSync(file, 'utf8').split(/[\s"'`{}()<>;,=]+/)) {
       if (token && token.length < 120 && /^[!-]?[a-z@[]/.test(token)) candidates.add(token)
     }
@@ -114,21 +225,36 @@ async function utilities(sources: string[]): Promise<string> {
   return compiler.build([...candidates])
 }
 
+const inflight = new Map<string, Promise<CompiledPanel>>()
+
 /**
- * Compiles `entry` (relative to the plugin folder) and caches the result in
- * `cacheDir`, keyed by the content of every file it imports.
+ * Compiles `entry` (relative to the plugin folder) and caches the result in `cacheDir`. The cache
+ * key covers every file the bundle read, the plugin's package.json and lockfile (they decide how
+ * imports resolve), the host React and the compiler, so any of them changing rebuilds it.
+ * Concurrent compiles of the same panel share one build.
  */
-export async function compilePanel(folder: string, entry: string, cacheDir: string): Promise<CompiledPanel> {
+export function compilePanel(folder: string, entry: string, cacheDir: string, options: CompileOptions = {}): Promise<CompiledPanel> {
+  const id = `${resolve(folder)}\u0000${entry}\u0000${cacheDir}\u0000${options.dev ? 1 : 0}`
+  let running = inflight.get(id)
+  if (!running) {
+    running = compileNow(folder, entry, cacheDir, options).finally(() => inflight.delete(id))
+    inflight.set(id, running)
+  }
+  return running
+}
+
+async function compileNow(folder: string, entry: string, cacheDir: string, options: CompileOptions): Promise<CompiledPanel> {
   const entryPath = resolve(folder, entry)
   if (!inside(folder, entryPath)) throw new PanelCompileError(`panel file ${entry} is outside the plugin folder`)
   if (!existsSync(entryPath)) throw new PanelCompileError(`panel file ${entry} not found`)
 
-  const safe = entry.replace(/[^A-Za-z0-9_.-]/g, '_')
+  // Injective: different entries never share a cache file.
+  const safe = `${entry.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 60)}-${createHash('sha256').update(entry).digest('hex').slice(0, 12)}${options.dev ? '-dev' : ''}`
   const manifestPath = join(cacheDir, `${safe}.sources.json`)
   if (existsSync(manifestPath)) {
     try {
       const cached = JSON.parse(readFileSync(manifestPath, 'utf8')) as { key: string; sources: string[] }
-      if (cached.key === cacheKey(cached.sources)) {
+      if (cached.key === cacheKey(folder, cached.sources)) {
         return {
           js: readFileSync(join(cacheDir, `${safe}.js`), 'utf8'),
           css: readFileSync(join(cacheDir, `${safe}.css`), 'utf8')
@@ -139,22 +265,32 @@ export async function compilePanel(folder: string, entry: string, cacheDir: stri
     }
   }
 
-  const { js, sources } = await bundle(folder, entryPath)
-  const css = await utilities(sources)
+  const { js, css: libraryCss, sources } = await bundle(folder, entryPath, options)
+  const css = `${libraryCss}\n${await utilities(sources)}`
   mkdirSync(cacheDir, { recursive: true })
-  writeFileSync(join(cacheDir, `${safe}.js`), js)
-  writeFileSync(join(cacheDir, `${safe}.css`), css)
-  writeFileSync(manifestPath, JSON.stringify({ key: cacheKey(sources), sources }))
+  // Each file lands whole (written aside, then renamed), and the key last: a crash mid-way leaves a miss, not a mix.
+  const put = (name: string, text: string): void => {
+    const tmp = join(cacheDir, `${name}.${process.pid}.tmp`)
+    writeFileSync(tmp, text)
+    renameSync(tmp, join(cacheDir, name))
+  }
+  put(`${safe}.js`, js)
+  put(`${safe}.css`, css)
+  put(`${safe}.sources.json`, JSON.stringify({ key: cacheKey(folder, sources), sources }))
   return { js, css }
 }
 
-function cacheKey(sources: string[]): string {
+function cacheKey(folder: string, sources: string[]): string {
   const hash = createHash('sha256')
-  for (const file of sources) {
+  hash.update(`${COMPILER_VERSION}\u0000${HOST_REACT_ABI}\u0000`)
+  const files = [...sources, join(folder, 'package.json'), join(folder, 'package-lock.json'), join(folder, 'node_modules', '.package-lock.json')]
+  for (const file of files) {
     hash.update(file)
     try {
-      hash.update(String(statSync(file).mtimeMs))
-      hash.update(readFileSync(file))
+      const st = statSync(file)
+      // Installed packages are many and rarely change: their size and time are enough. The plugin's own files are hashed.
+      if (file.split(/[\\/]/).includes('node_modules')) hash.update(`${st.size}:${st.mtimeMs}`)
+      else hash.update(readFileSync(file))
     } catch {
       hash.update('missing')
     }

@@ -4,7 +4,7 @@ import { isEvolved } from './versions'
 import { recordReach, writeWatchFile, type ReachEntry } from './reach'
 import { recordCall } from './minedTests'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
-import { join, relative, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
 import { app, dialog, globalShortcut, Notification, shell } from 'electron'
 import type {
   PluginAppPermission,
@@ -37,7 +37,7 @@ import { installPlugin, installRequirements, removePluginFolder } from './instal
 import { confirmPluginInstall, directoryServer, listServers, requestMcpServer, searchDirectory } from './installRequests'
 import { searchMarketplace } from './marketplace'
 import { orderPlugins, readManifest, type PluginManifest } from './manifest'
-import { allows, effectiveGrants } from './permissions'
+import { allows, effectiveGrants, openablePath } from './permissions'
 import { PluginProcess, type LoadInfo } from './process'
 import { closePluginDialogs, showPluginDialog } from './ui/dialogs'
 import { hudHost } from './ui/hud'
@@ -329,9 +329,11 @@ class PluginHost extends EventEmitter<{
     const valid = [...this.records.values()].filter((r) => r.manifest)
     const seen = new Map<string, string>()
     for (const r of valid.sort((a, b) => a.id.localeCompare(b.id))) {
-      const other = seen.get(r.manifest!.module)
+      // Case-blind: its data folder is named by the module, and Windows folders ignore case.
+      const name = r.manifest!.module.toLowerCase()
+      const other = seen.get(name)
       if (other) r.problem = `module "${r.manifest!.module}" is already used by plugin "${other}"`
-      else seen.set(r.manifest!.module, r.id)
+      else seen.set(name, r.id)
     }
     const candidates = valid.filter((r) => !r.problem)
     const versions = Object.fromEntries(candidates.map((r) => [r.manifest!.module, r.manifest!.version]))
@@ -1432,16 +1434,16 @@ class PluginHost extends EventEmitter<{
       'app.open_url': (p) => {
         const url = String(p.url ?? '')
         if (!/^(https?:|mailto:)/i.test(url)) throw new Error('only http(s) and mailto links can be opened')
+        // A web link carries whatever is in it out to the browser: that's network access.
+        if (/^https?:/i.test(url) && !allows(grants, 'network')) {
+          throw new PermissionDenied(`${manifest.name} needs the "network" permission to open web links`)
+        }
         void shell.openExternal(url)
         return null
       },
       'app.open_path': async (p) => {
-        const target = resolve(String(p.path ?? ''))
-        const rel = relative(dataDir, target)
-        const insideData = !rel.startsWith('..') && !rel.startsWith(sep) && !/^[a-zA-Z]:/.test(rel)
-        if (!insideData && !allows(grants, 'filesystem')) {
-          throw new PermissionDenied(`${manifest.name} can only open files in its data folder without the "filesystem" permission`)
-        }
+        const target = openablePath(String(p.path ?? ''), dataDir, allows(grants, 'filesystem'), allows(grants, 'subprocess'))
+        if (typeof target !== 'string') throw new PermissionDenied(`${manifest.name} ${target.denied}`)
         const error = await shell.openPath(target)
         if (error) throw new Error(error)
         return null

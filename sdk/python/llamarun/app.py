@@ -37,7 +37,8 @@ def notify(title: str, message: str) -> None:
 
 
 def open_url(url: str) -> None:
-    """Open an ``http(s)`` or ``mailto`` link in the user's browser. Needs no permission."""
+    """Open a link in the user's browser: ``mailto`` always, ``http(s)`` with the ``network`` permission
+    (a web link carries what's in it out of the computer)."""
     _rpc.call("app.open_url", {"url": str(url)})
 
 
@@ -45,7 +46,8 @@ def open_path(path) -> None:
     """Open a file or folder with its default app (e.g. show your data folder).
 
     Without the ``filesystem`` permission, only paths inside the plugin's data
-    folder can be opened.
+    folder can be opened (checked after links and junctions). Programs and scripts
+    (``.exe``, ``.bat``, ``.ps1``, shortcuts…) also need ``subprocess``.
     """
     _rpc.call("app.open_path", {"path": str(Path(path).resolve())})
 

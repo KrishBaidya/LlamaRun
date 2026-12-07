@@ -1,0 +1,25 @@
+{
+  // Editor support for Llama Run panels: extend this from your plugin's tsconfig.json.
+  // Llama Run compiles panels itself, so nothing here is used to build.
+  //
+  //   { "extends": "./types/llamarun/tsconfig.panels.json", "include": ["ui"] }
+  //
+  // Then `npm install -D @types/react@19` in the plugin (and any libraries your panels use).
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    // Relative to this file, wherever it is extended from.
+    "paths": {
+      "@llamarun/ui": ["./llamarun-ui.d.ts"],
+      "@llamarun/plugin": ["./llamarun-plugin.d.ts"]
+    }
+  }
+}

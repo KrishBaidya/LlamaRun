@@ -9,9 +9,10 @@ files:
   - package.json
   - '!**/*.map'
 asar: true
-# esbuild-wasm (compiles plugin TSX panels) loads its .wasm and worker from real files.
+# esbuild (compiles plugin TSX panels) runs its own executable, which must be a real file.
 asarUnpack:
-  - node_modules/esbuild-wasm/**
+  - node_modules/esbuild/**
+  - node_modules/@esbuild/**
   # Cua Driver (computer use) and its runtime: the worker loads them from app.asar.unpacked so the native library is a real file.
   - node_modules/@trycua/**
   - node_modules/@ubjs/**
@@ -24,6 +25,9 @@ extraResources:
     to: sdk
     # changecheck.py: the static check plugin self-repair runs (src/main/plugins/changeCheck.ts).
     filter: ['llamarun/**', 'plugin_host.py', 'changecheck.py', '!**/__pycache__/**']
+  # Panel types and tsconfig preset, for Plugin Creator to copy into TSX plugins (sdk/ts/README.md).
+  - from: sdk/ts
+    to: sdk/ts
   - from: resources
     to: .
     filter: ['icon.png', 'icon.ico', 'tray.png']
