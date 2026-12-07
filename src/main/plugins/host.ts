@@ -327,14 +327,27 @@ class PluginHost extends EventEmitter<{
     }
 
     const valid = [...this.records.values()].filter((r) => r.manifest)
-    const seen = new Map<string, string>()
+    // A module's data folder belongs to the plugin that had it first, not to whichever id sorts
+    // first: a plugin installed later with the same module can't take over its data.
+    // Case-blind, because Windows folder names are.
+    const owners = settings.get('pluginModules')
+    const claims = new Map<string, PluginRecord[]>()
     for (const r of valid.sort((a, b) => a.id.localeCompare(b.id))) {
-      // Case-blind: its data folder is named by the module, and Windows folders ignore case.
       const name = r.manifest!.module.toLowerCase()
-      const other = seen.get(name)
-      if (other) r.problem = `module "${r.manifest!.module}" is already used by plugin "${other}"`
-      else seen.set(name, r.id)
+      claims.set(name, [...(claims.get(name) ?? []), r])
     }
+    const claimed: Record<string, string> = {}
+    for (const [name, rs] of claims) {
+      const owner = rs.find((r) => r.id === owners[name]) ?? rs[0]
+      if (owners[name] !== owner.id) claimed[name] = owner.id
+      for (const r of rs) {
+        if (r === owner) continue
+        r.problem = `module "${r.manifest!.module}" is already used by plugin "${owner.id}"`
+        // It may have been running before the owner came back (an update renamed its module).
+        if (r.process?.running) void this.stopPlugin(r)
+      }
+    }
+    if (Object.keys(claimed).length) settings.set({ pluginModules: { ...owners, ...claimed } })
     const candidates = valid.filter((r) => !r.problem)
     const versions = Object.fromEntries(candidates.map((r) => [r.manifest!.module, r.manifest!.version]))
     const { order, problems } = orderPlugins(
@@ -658,8 +671,11 @@ class PluginHost extends EventEmitter<{
     try {
       record.watcher = watch(record.folder, { recursive: true }, (_event, file) => {
         const name = String(file ?? '')
-        if (!name || /(^|[\\/])(\.deps|__pycache__|\.git|node_modules)([\\/]|$)/.test(name)) return
-        if (!/\.(tsx?|jsx?|css)$/.test(name)) python = true
+        // npm writes node_modules/.package-lock.json last, after an install or update: panels
+        // rebuild on that rather than on each of the thousands of package files.
+        const packages = /(^|[\\/])node_modules[\\/]\.package-lock\.json$/.test(name)
+        if (!name || (!packages && /(^|[\\/])(\.deps|__pycache__|\.git|node_modules)([\\/]|$)/.test(name))) return
+        if (!packages && !/\.(tsx?|jsx?|css)$/.test(name)) python = true
         if (timer) clearTimeout(timer)
         timer = setTimeout(() => {
           const restart = python
@@ -794,7 +810,9 @@ class PluginHost extends EventEmitter<{
     const grants = { ...settings.get('pluginGrants') }
     delete enabled[id]
     delete grants[id]
-    settings.set({ pluginsEnabled: enabled, pluginGrants: grants })
+    // Its module is free again (its data folder stays, as it always has).
+    const modules = Object.fromEntries(Object.entries(settings.get('pluginModules')).filter(([, owner]) => owner !== id))
+    settings.set({ pluginsEnabled: enabled, pluginGrants: grants, pluginModules: modules })
     forgetStorePlugin(id)
     this.forget(id)
     return this.reload()
@@ -1434,9 +1452,10 @@ class PluginHost extends EventEmitter<{
       'app.open_url': (p) => {
         const url = String(p.url ?? '')
         if (!/^(https?:|mailto:)/i.test(url)) throw new Error('only http(s) and mailto links can be opened')
-        // A web link carries whatever is in it out to the browser: that's network access.
-        if (/^https?:/i.test(url) && !allows(grants, 'network')) {
-          throw new PermissionDenied(`${manifest.name} needs the "network" permission to open web links`)
+        // A link carries whatever is in it off the machine: to the browser, or to a webmail site
+        // that handles mailto. That's network access.
+        if (!allows(grants, 'network')) {
+          throw new PermissionDenied(`${manifest.name} needs the "network" permission to open links`)
         }
         void shell.openExternal(url)
         return null

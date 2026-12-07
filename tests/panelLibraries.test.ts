@@ -29,7 +29,8 @@ describe('compilePanel with npm packages', () => {
     pkg(folder, 'react', { 'index.js': 'module.exports = "SECOND_REACT"\n' })
     write(join(folder, 'ui', 'Chart.tsx'), `import { useChart } from 'fancy-chart'\nexport default function Chart() { useChart(); return <div className="p-2" /> }\n`)
     const out = await compilePanel(folder, 'ui/Chart.tsx', join(tmp, 'cache-libs'))
-    expect(out.js).toContain('window.__llamarun["react"]')
+    // Production bundles are minified: window.__llamarun.react or window.__llamarun["react"].
+    expect(out.js).toMatch(/window\.__llamarun(\.react\b|\["react"\])/)
     expect(out.js).toContain('window.__llamarun["react-dom/client"]')
     expect(out.js).not.toContain('SECOND_REACT')
     expect(out.js).toContain('"production"')
@@ -65,6 +66,20 @@ describe('compilePanel with npm packages', () => {
     pkg(folder, 'events', { 'index.js': 'export const EventEmitter = "BROWSER_EVENTS"\n' })
     write(join(folder, 'ui', 'Events.tsx'), `import { EventEmitter } from 'events'\nexport default () => <div>{EventEmitter}</div>\n`)
     expect((await compilePanel(folder, 'ui/Events.tsx', cache)).js).toContain('BROWSER_EVENTS')
+
+    // Absolute, network and climbing paths are refused before esbuild looks for them.
+    for (const [i, path] of ['C:/Windows/win.ini', '//server/share/x.js', '\\\\\\\\server\\\\share\\\\x.js', '../../outside.js'].entries()) {
+      write(join(folder, 'ui', `Abs${i}.tsx`), `import x from '${path}'\nexport default () => <div>{String(x)}</div>\n`)
+      await expect(compilePanel(folder, `ui/Abs${i}.tsx`, cache)).rejects.toThrow(/inside the plugin folder/)
+    }
+
+    // A stylesheet's data: and #fragment urls stay as they are; web urls are refused.
+    pkg(folder, 'themed', { 'index.js': "import './theme.css'\n", 'theme.css': '.bg { background: url("data:image/svg+xml,<svg/>"); mask: url(#m); }\n' })
+    write(join(folder, 'ui', 'Themed.tsx'), `import 'themed'\nexport default () => <div className="bg" />\n`)
+    expect((await compilePanel(folder, 'ui/Themed.tsx', cache)).css).toContain('data:image/svg+xml')
+    pkg(folder, 'webfont', { 'index.js': "import './font.css'\n", 'font.css': '@font-face { font-family: X; src: url(https://example.com/x.woff2); }\n' })
+    write(join(folder, 'ui', 'Web.tsx'), `import 'webfont'\nexport default () => <div />\n`)
+    await expect(compilePanel(folder, 'ui/Web.tsx', cache)).rejects.toThrow(/can't load from the network/)
   }, 60_000)
 
   it('rebuilds when a package changes and shares concurrent compiles', async () => {
@@ -122,6 +137,21 @@ describe('openablePath', () => {
     expect(openablePath(`${join(data, 'report.pdf')}:hidden`, data, true, true)).toEqual({ denied: expect.stringMatching(/data streams/) })
     expect(openablePath('\\\\server\\share\\x.txt', data, true, true)).toEqual({ denied: expect.stringMatching(/network/) })
   })
+
+  it('opens folders and documents freely, and anything that could run only with subprocess', async () => {
+    const { openablePath } = await import('../src/main/plugins/permissions')
+    const data = join(tmp, 'open-kinds')
+    for (const name of ['notes.md', 'tool.py', 'page.html', 'thing.unknown', join('..drafts', 'a.txt')]) write(join(data, name), 'x')
+    // The data folder itself, and a child whose name starts with two dots.
+    expect(typeof openablePath(data, data, false, false)).toBe('string')
+    expect(typeof openablePath(join(data, '..drafts'), data, false, false)).toBe('string')
+    expect(typeof openablePath(join(data, 'notes.md'), data, false, false)).toBe('string')
+    // .py runs through the Python Launcher; HTML can reach the web; unknown types may be anything.
+    for (const name of ['tool.py', 'page.html', 'thing.unknown']) {
+      expect(openablePath(join(data, name), data, true, false)).toEqual({ denied: expect.stringMatching(/subprocess/) })
+      expect(typeof openablePath(join(data, name), data, false, true)).toBe('string')
+    }
+  })
 })
 
 describe('partitionFor', () => {
@@ -131,5 +161,7 @@ describe('partitionFor', () => {
     expect(partitionFor('notes')).toBe('persist:llamarun-plugin-notes')
     expect(partitionFor('notes.pro')).not.toBe(partitionFor('notes_pro'))
     expect(partitionFor('notes.pro')).toMatch(/^persist:llamarun-plugin~[0-9a-f]{32}$/)
+    // Electron lowercases the folder a partition lives in: Notes and notes must not meet there.
+    expect(partitionFor('Notes').toLowerCase()).not.toBe(partitionFor('notes').toLowerCase())
   })
 })

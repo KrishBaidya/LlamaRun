@@ -9,7 +9,7 @@
   "homepage": "https://github.com/krishbaidya/LlamaRun",
   "private": true,
   "scripts": {
-    "postinstall": "install-electron && node scripts/fetch-python.mjs",
+    "postinstall": "install-electron && node scripts/fetch-python.mjs && node scripts/fetch-esbuild.mjs",
     "fetch-python": "node scripts/fetch-python.mjs",
     "sync-models": "node scripts/sync-models.mjs",
     "dev": "electron-vite dev",

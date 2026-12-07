@@ -14,6 +14,11 @@ export interface Settings {
   pluginGrants: Record<string, PluginPermission[]>
   /** Plugin id -> source folder, for plugins linked for development instead of copied. */
   pluginLinks: Record<string, string>
+  /**
+   * Lowercased Python module -> the plugin that owns it (and so its data folder, which is named
+   * by the module). A newer plugin with the same module never takes it over.
+   */
+  pluginModules: Record<string, string>
   windowWidthPct: number
   windowHeightPct: number
   /**

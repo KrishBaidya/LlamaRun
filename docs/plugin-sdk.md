@@ -115,7 +115,7 @@ Every plugin runs in its own Python process. A plugin that crashes or hangs affe
 
 Things that need no permission:
 - Your own `storage`, `settings` and data folder.
-- `app.notify`, `app.log`, `app.open_url` and global shortcuts.
+- `app.notify`, `app.log` and global shortcuts (`app.open_url` needs `network`).
 - All of `ui`.
 - Talking to your `dependencies`.
 
@@ -616,8 +616,8 @@ app.get_data_dir() -> Path                         # PluginData/<module>, surviv
 app.notify(title: str, message: str) -> None       # OS notification
 app.log(level: "debug"|"info"|"warning"|"error", message: str) -> None
 app.report_failure(kind: str, detail: str = "") -> None   # SDK 1.8: a failure without an exception
-app.open_url(url: str) -> None                     # mailto, or http(s) with "network", in the browser
-app.open_path(path) -> None                        # with the default app; data folder only without "filesystem" (after links), programs and scripts need "subprocess"
+app.open_url(url: str) -> None                     # http(s) or mailto, with "network"
+app.open_path(path) -> None                        # with the default app; data folder only without "filesystem" (after links); anything but folders, documents, images and media needs "subprocess"
 app.add_shortcut(accelerator: str, callback, *, id: str = "") -> None   # SDK 1.2
 app.remove_shortcut(id: str) -> None
 ```

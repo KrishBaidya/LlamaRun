@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { PluginVersionInfo } from '@shared/types'
 import { readJson, writeJson } from '../jsonFile'
@@ -58,6 +58,15 @@ interface Origin {
 
 const originPath = (id: string): string => join(rootOf(id), 'installed.json')
 
+/**
+ * Beside a kept version: what happened to its panel packages. "none" (it had none, so going back
+ * removes the newer version's), "kept" (a complete copy is in it) or "too-big" (not copied: going
+ * back keeps the packages installed then).
+ */
+const PACKAGES_STATE = '.llamarun-packages'
+type PackagesState = 'none' | 'kept' | 'too-big'
+const skipped = (src: string): boolean => SKIP.has(basename(src).toLowerCase()) || basename(src) === PACKAGES_STATE
+
 /** Copies the installed folder aside before it's replaced; returns the version kept, if any. */
 export function backupVersion(id: string, folder = join(pluginsDir(), id)): string | null {
   if (!existsSync(folder)) return null
@@ -70,14 +79,20 @@ export function backupVersion(id: string, folder = join(pluginsDir(), id)): stri
   const dest = childOf(rootOf(id), safe(version))
   rmSync(dest, { recursive: true, force: true })
   mkdirSync(rootOf(id), { recursive: true })
-  cpSync(folder, dest, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
+  cpSync(folder, dest, { recursive: true, filter: (src) => !skipped(src) })
   const deps = join(folder, '.deps')
   if (existsSync(deps) && sizeOf(deps, DEPS_LIMIT) <= DEPS_LIMIT) cpSync(deps, join(dest, '.deps'), { recursive: true, filter: (src) => !DEPS_SKIP.has(basename(src)) })
-  try {
-    copyPackages(folder, dest)
-  } catch {
-    // too big to keep a copy of: going back keeps the packages it has then
+  let state: PackagesState = existsSync(join(folder, PACKAGES)) ? 'kept' : 'none'
+  if (state === 'kept') {
+    try {
+      copyPackages(folder, dest)
+    } catch {
+      // Too big to keep a copy of (or the copy failed): no part of one is kept.
+      rmSync(join(dest, PACKAGES), { recursive: true, force: true })
+      state = 'too-big'
+    }
   }
+  writeFileSync(join(dest, PACKAGES_STATE), state)
   prune(id)
   return version
 }
@@ -114,17 +129,26 @@ function prune(id: string): void {
 /**
  * Replaces the plugin's folder with `source`'s files. Its installed dependencies (.deps) and
  * panel packages (node_modules) stay, so an unchanged requirements.txt needs no reinstall, unless
- * `source` has its own: then those come back instead.
+ * `source` has its own: then those come back instead. A kept version that had no packages takes
+ * the newer version's away.
  */
 export function replaceFolder(folder: string, source: string): void {
   mkdirSync(folder, { recursive: true })
   const withDeps = hasDeps(source)
-  const withPackages = existsSync(join(source, PACKAGES))
+  let state: PackagesState | null = null
+  try {
+    state = readFileSync(join(source, PACKAGES_STATE), 'utf8').trim() as PackagesState
+  } catch {
+    // not a kept version (an edited copy): its packages are whatever is installed
+  }
+  // A kept version's packages count only when the record says the copy is complete.
+  const withPackages = state ? state === 'kept' && existsSync(join(source, PACKAGES)) : existsSync(join(source, PACKAGES))
+  const dropPackages = state === 'none'
   for (const entry of readdirSync(folder)) {
-    if ((entry === '.deps' && !withDeps) || (entry === PACKAGES && !withPackages)) continue
+    if ((entry === '.deps' && !withDeps) || (entry === PACKAGES && !withPackages && !dropPackages)) continue
     rmSync(join(folder, entry), { recursive: true, force: true })
   }
-  cpSync(source, folder, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
+  cpSync(source, folder, { recursive: true, filter: (src) => !skipped(src) })
   if (withDeps) cpSync(join(source, '.deps'), join(folder, '.deps'), { recursive: true })
   if (withPackages) copyPackages(source, folder)
 }

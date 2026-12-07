@@ -44,6 +44,8 @@ export interface CompiledPanel {
 export interface CompileOptions {
   /** Development: inline source maps with sources, for readable stack traces while authoring. */
   dev?: boolean
+  /** Bumped when the plugin's files change: a compile asked for at a newer revision never joins an older one. */
+  revision?: number
 }
 
 export class PanelCompileError extends Error {}
@@ -53,13 +55,18 @@ let esbuild: Promise<Esbuild> | null = null
 const require_ = createRequire(__filename)
 
 /**
- * esbuild's own executable for this computer, named explicitly (never looked up on PATH). In the
- * installed app it is unpacked beside app.asar, since a program can't run from inside the archive.
+ * esbuild's own executable for this computer, named explicitly (never looked up on PATH). The
+ * installer ships the one for its own architecture in resources/esbuild (scripts/fetch-esbuild.mjs);
+ * in development it's the one npm installed.
  */
 export function esbuildBinary(): string {
-  const exe = process.platform === 'win32' ? 'esbuild.exe' : 'bin/esbuild'
-  const path = require_.resolve(`@esbuild/${process.platform}-${process.arch}/${exe}`)
-  return path.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2')
+  // The installed app (its code runs from inside app.asar).
+  if (/[\\/]app\.asar[\\/]/.test(__filename)) {
+    const path = join(process.resourcesPath, 'esbuild', process.platform === 'win32' ? 'esbuild.exe' : 'esbuild')
+    if (!existsSync(path)) throw new Error(`no compiler at ${path}`)
+    return path
+  }
+  return require_.resolve(`@esbuild/${process.platform}-${process.arch}/${process.platform === 'win32' ? 'esbuild.exe' : 'bin/esbuild'}`)
 }
 
 function loadEsbuild(): Promise<Esbuild> {
@@ -81,8 +88,11 @@ function loadEsbuild(): Promise<Esbuild> {
 
 function inside(folder: string, file: string): boolean {
   const rel = relative(folder, file)
-  return !!rel && !rel.startsWith('..') && !rel.startsWith(sep) && !isAbsolute(rel)
+  return !!rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
+
+/** UNC and device paths (\\server\share, \\?\, //server): reaching one can mean the network. */
+const remote = (path: string): boolean => /^[\\/]{2}/.test(path)
 
 /** `file` after links and junctions, or null when it can't be resolved. */
 function real(file: string): string | null {
@@ -116,7 +126,7 @@ async function bundle(folder: string, entry: string, options: CompileOptions): P
       platform: 'browser',
       target: 'chrome130',
       jsx: 'automatic',
-      minify: false,
+      minify: !options.dev,
       sourcemap: 'inline',
       sourcesContent: !!options.dev,
       metafile: true,
@@ -144,7 +154,21 @@ async function bundle(folder: string, entry: string, options: CompileOptions): P
                   ]
                 }
               }
-              if (args.kind === 'entry-point' || !isBare(args.path)) return undefined
+              if (args.kind === 'entry-point') return undefined
+              // Paths are checked before esbuild looks at the disk for them: an import of an
+              // absolute or network path, or one that climbs out of the plugin, is refused unseen.
+              if (!isBare(args.path)) {
+                const target = resolve(args.resolveDir || root, args.path)
+                if (remote(args.path) || remote(target) || isAbsolute(args.path) || args.path.startsWith('/') || !inside(root, target)) {
+                  return { errors: [{ text: `panels can only use files inside the plugin folder ("${args.path}")` }] }
+                }
+                return undefined
+              }
+              // A url() in a stylesheet: data: URLs and #fragments stay as they are; the web is out of reach.
+              if (args.path.startsWith('data:') || args.path.startsWith('#')) return { path: args.path, external: true }
+              if (/^(https?:|wss?:|ftp:)/i.test(args.path)) {
+                return { errors: [{ text: `panels can't load from the network ("${args.path}"). Install the file in the plugin and import it.` }] }
+              }
               const nodeOnly = {
                 errors: [{ text: `"${args.path}" is part of Node.js and can't be imported in a Llama Run panel. Do that work in the plugin's Python side and reach it with call().` }]
               }
@@ -164,7 +188,7 @@ async function bundle(folder: string, entry: string, options: CompileOptions): P
               if (found.namespace === 'file' && !inside(root, real(found.path) ?? found.path)) {
                 return { errors: [{ text: `"${args.path}" resolved outside the plugin folder (${found.path}). Install it in the plugin's own node_modules.` }] }
               }
-              return { path: found.path, namespace: found.namespace, sideEffects: found.sideEffects, suffix: found.suffix }
+              return { path: found.path, namespace: found.namespace, external: found.external, sideEffects: found.sideEffects, suffix: found.suffix }
             })
             build.onLoad({ filter: /.*/, namespace: 'llamarun-global' }, (args) => ({
               contents: `module.exports = window.__llamarun[${JSON.stringify(args.path)}]`,
@@ -234,7 +258,7 @@ const inflight = new Map<string, Promise<CompiledPanel>>()
  * Concurrent compiles of the same panel share one build.
  */
 export function compilePanel(folder: string, entry: string, cacheDir: string, options: CompileOptions = {}): Promise<CompiledPanel> {
-  const id = `${resolve(folder)}\u0000${entry}\u0000${cacheDir}\u0000${options.dev ? 1 : 0}`
+  const id = `${resolve(folder)}\u0000${entry}\u0000${cacheDir}\u0000${options.dev ? 1 : 0}\u0000${options.revision ?? 0}`
   let running = inflight.get(id)
   if (!running) {
     running = compileNow(folder, entry, cacheDir, options).finally(() => inflight.delete(id))
@@ -265,8 +289,12 @@ async function compileNow(folder: string, entry: string, cacheDir: string, optio
     }
   }
 
+  const started = Date.now()
   const { js, css: libraryCss, sources } = await bundle(folder, entryPath, options)
   const css = `${libraryCss}\n${await utilities(sources)}`
+  // A file changed while this built: the bundle may have the old text and the key the new, so
+  // it isn't cached (the change brings a fresh compile).
+  if (changedSince(started, [...sources, ...packageFiles(folder)])) return { js, css }
   mkdirSync(cacheDir, { recursive: true })
   // Each file lands whole (written aside, then renamed), and the key last: a crash mid-way leaves a miss, not a mix.
   const put = (name: string, text: string): void => {
@@ -280,10 +308,23 @@ async function compileNow(folder: string, entry: string, cacheDir: string, optio
   return { js, css }
 }
 
+/** The files that decide how the plugin's imports resolve. */
+const packageFiles = (folder: string): string[] => [join(folder, 'package.json'), join(folder, 'package-lock.json'), join(folder, 'node_modules', '.package-lock.json')]
+
+function changedSince(time: number, files: string[]): boolean {
+  return files.some((file) => {
+    try {
+      return statSync(file).mtimeMs >= time
+    } catch {
+      return false
+    }
+  })
+}
+
 function cacheKey(folder: string, sources: string[]): string {
   const hash = createHash('sha256')
   hash.update(`${COMPILER_VERSION}\u0000${HOST_REACT_ABI}\u0000`)
-  const files = [...sources, join(folder, 'package.json'), join(folder, 'package-lock.json'), join(folder, 'node_modules', '.package-lock.json')]
+  const files = [...sources, ...packageFiles(folder)]
   for (const file of files) {
     hash.update(file)
     try {

@@ -13,6 +13,7 @@ const DEFAULT_SETTINGS: Settings = {
   pluginsEnabled: {},
   pluginGrants: {},
   pluginLinks: {},
+  pluginModules: {},
   windowWidthPct: 50,
   windowHeightPct: 50,
   overlayNewChatAfterMinutes: 30,
@@ -65,13 +66,14 @@ class SettingsStore extends EventEmitter<{ changed: [Settings, Partial<Settings>
 
   /** Restores defaults for user-facing preferences; onboarding state, plugin choices and the analytics choice are kept. */
   reset(): Settings {
-    const { isFirstRun, pluginsEnabled, pluginGrants, pluginLinks, skillsDisabled, skillsTrusted, modelContext, telemetryEnabled, computerAllowedApps, computerBlockedApps } = this.all
+    const { isFirstRun, pluginsEnabled, pluginGrants, pluginLinks, pluginModules, skillsDisabled, skillsTrusted, modelContext, telemetryEnabled, computerAllowedApps, computerBlockedApps } = this.all
     return this.set({
       ...DEFAULT_SETTINGS,
       isFirstRun,
       pluginsEnabled,
       pluginGrants,
       pluginLinks,
+      pluginModules,
       skillsDisabled,
       skillsTrusted,
       modelContext,

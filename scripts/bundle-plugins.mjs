@@ -7,7 +7,7 @@
 //
 // Every bundled plugin's source lives in this repository (plugins/<id>), so the
 // installer ships exactly what is committed, whoever builds it.
-import { cpSync, existsSync, lstatSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, readFileSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -23,6 +23,13 @@ for (const id of PLUGINS) {
   const src = join(root, 'plugins', id)
   if (!existsSync(join(src, 'plugin.json'))) {
     console.error(`[bundle-plugins] ${id}: no plugin.json in ${src}`)
+    process.exit(1)
+  }
+  // Only committed files ship, and node_modules isn't committed: a panel that bundles npm
+  // packages would install fine here and then fail to compile for every user.
+  const pkg = join(src, 'package.json')
+  if (existsSync(pkg) && Object.keys(JSON.parse(readFileSync(pkg, 'utf8')).dependencies ?? {}).length) {
+    console.error(`[bundle-plugins] ${id}: its panels use npm packages, which bundled plugins can't ship yet`)
     process.exit(1)
   }
   cpSync(src, join(out, id), {

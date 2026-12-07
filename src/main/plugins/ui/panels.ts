@@ -79,12 +79,13 @@ let sendEvent: EventSender = async () => null
 
 const key = (pluginId: string, viewId: string): string => `${pluginId}\u0000${viewId}`
 /**
- * Each plugin's own browser storage. Plain ids keep their original partition (so existing
- * storage stays); any other id is named by a hash of the exact id, so two ids never share
- * one (`notes.pro` and `notes_pro` used to). The `~` can't appear in a plain name.
+ * Each plugin's own browser storage. Plain lowercase ids keep their original partition (so
+ * existing storage stays); any other id is named by a hash of the exact id, so two ids never
+ * share one: not `notes.pro` and `notes_pro`, and not `Notes` and `notes` (Electron lowercases
+ * the folder a partition is stored in). The `~` can't appear in a plain name.
  */
 export const partitionFor = (pluginId: string): string =>
-  /^[A-Za-z0-9_-]+$/.test(pluginId)
+  /^[a-z0-9_-]+$/.test(pluginId)
     ? `persist:llamarun-plugin-${pluginId}`
     : `persist:llamarun-plugin~${createHash('sha256').update(pluginId).digest('hex').slice(0, 32)}`
 
@@ -146,6 +147,14 @@ function pluginSession(pluginId: string): Electron.Session {
       callback({ responseHeaders: headers })
     })
   }
+  // Everything that bypasses the request filter (WebRTC's TCP fallback, DNS prefetch and
+  // preconnect) meets a proxy that isn't there. Our scheme doesn't use a proxy, and in
+  // development the Vite server is on loopback, which Chromium doesn't proxy unless told to.
+  void ses.setProxy({
+    mode: 'fixed_servers',
+    proxyRules: 'http://127.0.0.1:9',
+    proxyBypassRules: devOrigin !== null ? '' : '<-loopback>'
+  })
   ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
   ses.setPermissionCheckHandler(() => false)
   return ses
@@ -161,7 +170,7 @@ async function compileFor(entry: PanelEntry): Promise<void> {
     )
   }
   const started = generation.get(entry.plugin.id) ?? 0
-  const result = await compilePanel(entry.plugin.folder, file, userDataPath('PluginUi', entry.plugin.id), { dev: !app.isPackaged })
+  const result = await compilePanel(entry.plugin.folder, file, userDataPath('PluginUi', entry.plugin.id), { dev: !app.isPackaged, revision: started })
   // The plugin changed while this compiled: the newer compile's bundle is the one to serve.
   if ((generation.get(entry.plugin.id) ?? 0) !== started) return
   const forPlugin = compiled.get(entry.plugin.id) ?? new Map<string, CompiledPanel>()
@@ -389,6 +398,9 @@ export async function openPanel(plugin: PanelPlugin, params: Record<string, unkn
   })
   pluginWindows.add(win)
   trackThemeForTitlebar(win)
+  // WebRTC doesn't go through the request filter or the CSP: no UDP of its own, and any TCP
+  // goes through the session's dead proxy.
+  win.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   win.webContents.on('will-attach-webview', (e) => e.preventDefault())

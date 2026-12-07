@@ -2,6 +2,7 @@ node_modules/
 out/
 dist/
 resources/python/
+resources/esbuild/
 bundled-plugins/
 *.log
 __pycache__/

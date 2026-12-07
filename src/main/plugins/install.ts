@@ -8,10 +8,17 @@ import { settings } from '../settings'
 import { readManifest } from './manifest'
 import { describePermissions } from './permissions'
 import { backupVersion } from './versions'
-import { copyPackages } from './panelPackages'
+import { copyPackages, PACKAGES_LIMIT } from './panelPackages'
 import { forgetStorePlugin, markFromStore } from './storeOrigin'
 
+// Matched case-blind: Windows folder names are, so "Node_Modules" is node_modules too.
 const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules'])
+
+/** The most a plugin .zip may unpack to: its packages' limit, plus room for its own files. */
+const UNPACKED_LIMIT = PACKAGES_LIMIT + 100 * 1024 * 1024
+const ENTRIES_LIMIT = 100_000
+// Sizes are from the archive's directory, which Python's zipfile holds each file to when extracting.
+const ZIP_SIZE = 'import sys, zipfile; i = zipfile.ZipFile(sys.argv[1]).infolist(); print(len(i), sum(x.file_size for x in i))'
 
 /** Moves a folder, copying when a rename can't (another drive). */
 function moveFolder(from: string, to: string): void {
@@ -89,8 +96,18 @@ export async function installRequirements(folder: string): Promise<void> {
 
 /** Extracts a .zip (using the bundled Python's zipfile module) and returns the plugin root inside it. */
 async function extract(zipPath: string): Promise<{ tmp: string; root: string }> {
+  // Checked before anything is written: a small download can unpack to far more.
+  const [entries, size] = (await run(pythonExecutable(), ['-s', '-c', ZIP_SIZE, zipPath])).trim().split(/\s+/).map(Number)
+  if (!(entries <= ENTRIES_LIMIT && size <= UNPACKED_LIMIT)) {
+    throw new Error(`This plugin unpacks to ${Math.round(size / 1024 / 1024)} MB in ${entries} files, more than plugins may (${UNPACKED_LIMIT / 1024 / 1024} MB, ${ENTRIES_LIMIT} files).`)
+  }
   const tmp = mkdtempSync(join(tmpdir(), 'llamarun-plugin-'))
-  await run(pythonExecutable(), ['-s', '-m', 'zipfile', '-e', zipPath, tmp])
+  try {
+    await run(pythonExecutable(), ['-s', '-m', 'zipfile', '-e', zipPath, tmp])
+  } catch (err) {
+    rmSync(tmp, { recursive: true, force: true })
+    throw err
+  }
   let root = tmp
   if (!existsSync(join(tmp, 'plugin.json'))) {
     const dirs = readdirSync(tmp).filter((d) => statSync(join(tmp, d)).isDirectory())
@@ -241,7 +258,7 @@ export async function installPlugin(source: string, kind: PluginInspection['kind
       mkdirSync(userDataPath('PluginStaging'), { recursive: true })
       const staged = mkdtempSync(join(userDataPath('PluginStaging'), `install-${id.replace(/[^A-Za-z0-9_-]/g, '_')}-`))
       try {
-        cpSync(root, staged, { recursive: true, filter: (src) => !SKIP.has(basename(src)) })
+        cpSync(root, staged, { recursive: true, filter: (src) => !SKIP.has(basename(src).toLowerCase()) })
         // The npm packages its panels bundle, if it ships any (never installed here).
         copyPackages(root, staged)
         if (options.awaitConsent) checkRequirements(existsSync(join(staged, 'requirements.txt')) ? readFileSync(join(staged, 'requirements.txt'), 'utf8') : '')
