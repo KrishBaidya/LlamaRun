@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, extname, join, resolve } from 'node:path'
-import { nativeImage, type NativeImage } from 'electron'
+import { app, nativeImage, type NativeImage } from 'electron'
 import type { CommandRule, McpToolInfo, MemoryKind } from '@shared/types'
 import { analytics } from '../analytics'
 import { auth } from '../auth'
@@ -22,7 +22,9 @@ import { settings } from '../settings'
 import { cut, skillsDir, skillStore, skillWorkspace } from '../skills/store'
 import { approvals, askApproval } from './approval'
 import { recordChange } from './fileChanges'
-import { decide, proposeRules } from './commandRules'
+import { decide } from './commandRules'
+import { parseShell } from './shellParse'
+import { chatStore } from '../chats/store'
 import { performAction, type CoreAction } from '../coreActions'
 import { approveToolCall, builtinToolKey } from '../plugins/toolPermissions'
 
@@ -458,28 +460,68 @@ const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'imag
 /** Folders the user let the model read or write in, per chat ("Allow this folder"). */
 const allowedFolders = new Map<string, Set<string>>()
 
+function allowFolders(chatId: string, folders: string[]): void {
+  allowedFolders.set(chatId, new Set([...(allowedFolders.get(chatId) ?? []), ...folders]))
+}
+
 /**
- * Files in the skill workspace (where scripts and their output go) and, for
- * reading, the chat's attachments are the model's own; anything else is the
- * user's, and they approve it once per folder for the chat.
+ * Where Accept edits still asks before writing: Llama Run's own data (settings, rules, plugins, chats) and
+ * program, Windows and installed programs, the Start menu's Startup folder and PowerShell profiles (they run
+ * code on their own), and .git and .ssh folders (hooks, keys).
  */
-async function approveFile(path: string, write: boolean, chatId: string | undefined, folder = false, project?: string, signal?: AbortSignal): Promise<void> {
+export function guardedPath(path: string): boolean {
+  const env = process.env
+  const documents = app.getPath('documents')
+  const roots = [
+    userDataPath(),
+    app.isPackaged ? dirname(process.execPath) : '',
+    env.SystemRoot ?? env.windir ?? '',
+    env.ProgramFiles ?? '',
+    env['ProgramFiles(x86)'] ?? '',
+    env.ProgramData ?? '',
+    env.APPDATA ? join(env.APPDATA, 'Microsoft', 'Windows', 'Start Menu') : '',
+    join(documents, 'WindowsPowerShell'),
+    join(documents, 'PowerShell')
+  ]
+  return roots.some((root) => root && inside(path, root)) || path.split(/[\\/]/).some((part) => /^\.(git|ssh|gnupg)$/i.test(part))
+}
+
+/** The chat is in Accept edits: it writes files anywhere except guarded places without asking. */
+const acceptsEdits = (chatId: string | undefined): boolean => !!chatId && chatStore.get(chatId)?.permissionMode === 'accept-edits'
+
+/**
+ * Whether a file is the model's own or the user let it in for this chat: the skill workspace (where scripts and
+ * their output go), the chat's folder, for reading the chat's attachments, and folders allowed for the chat.
+ */
+function freeFile(path: string, write: boolean, chatId: string | undefined, project?: string): boolean {
   const own = [...(write ? [skillWorkspace()] : [skillWorkspace(), userDataPath('Attachments')]), ...(project ? [project] : [])]
   // Saved tool results are in the workspace too, but only this chat's are its own: other chats' may hold
   // their mail or documents, so reaching them is asked like any of the user's files.
   const spilled = join(skillWorkspace(), SPILLED)
   const othersResults = inside(path, spilled) && !(chatId && inside(path, join(spilled, chatId.replace(/[^\w-]/g, '_'))))
-  if (!othersResults && own.some((folder) => inside(path, folder))) return
+  if (!othersResults && own.some((folder) => inside(path, folder))) return true
   const allowed = chatId ? allowedFolders.get(chatId) : undefined
-  if (allowed && [...allowed].some((folder) => inside(path, folder))) return
+  return !!allowed && [...allowed].some((folder) => inside(path, folder))
+}
+
+/** Whether the model may write this file without asking: a free file, or in Accept edits anywhere not guarded. */
+const writeIsFree = (path: string, chatId: string | undefined, project?: string): boolean => freeFile(path, true, chatId, project) || (acceptsEdits(chatId) && !guardedPath(path))
+
+/**
+ * Files that aren't free (freeFile) are the user's: they approve them once per folder for the chat. In
+ * Accept edits, writes outside guarded places don't ask.
+ */
+async function approveFile(path: string, write: boolean, chatId: string | undefined, folder = false, project?: string, signal?: AbortSignal): Promise<void> {
+  if (write ? writeIsFree(path, chatId, project) : freeFile(path, false, chatId, project)) return
+  const guarded = write && acceptsEdits(chatId)
   const answer = await askApproval(chatId, {
     title: write ? 'Let the model write this file?' : folder ? 'Let the model look through this folder?' : 'Let the model read this file?',
     command: path,
-    detail: write ? (existsSync(path) ? 'It replaces the file that is there.' : 'A new file.') : folder ? 'File names and matching lines go to the model.' : 'What it contains goes to the model.',
+    detail: `${write ? (existsSync(path) ? 'It replaces the file that is there.' : 'A new file.') : folder ? 'File names and matching lines go to the model.' : 'What it contains goes to the model.'}${guarded ? ' Accept edits still asks here: this place holds Windows, programs, keys or Llama Run’s own settings.' : ''}`,
     alwaysLabel: 'Allow this folder'
   }, signal)
   if (answer === 'deny') throw new Error(`The user didn't allow ${write ? 'writing' : 'reading'} ${path}. Ask them how to continue.`)
-  if (answer === 'always' && chatId) allowedFolders.set(chatId, new Set([...(allowed ?? []), folder ? path : dirname(path)]))
+  if (answer === 'always' && chatId) allowFolders(chatId, [folder ? path : dirname(path)])
 }
 
 /** Reads already returned in a reply (path, range -> the file's state then), so an unchanged repeat costs a line, not the file again. */
@@ -705,28 +747,46 @@ function cutTail(text: string): string {
   return `${text.slice(0, nl)}\n…(older output cut)…\n${text.slice(-(MAX_OUTPUT_CHARS - nl - 30))}`
 }
 
-/** Asks for a command unless the user's rules allow it; throws when it may not run. */
-export async function approveCommand(command: string, cwd: string, chatId: string | undefined, background: boolean, writable?: string[], signal?: AbortSignal): Promise<void> {
+/**
+ * Asks for a command unless the user's rules allow every command in it (read by PowerShell's own parser) and it
+ * writes files only where writes are free; throws when it may not run. Terminal windows (coreActions) ask here too.
+ */
+export async function approveCommand(command: string, cwd: string, chatId: string | undefined, background: boolean, writable?: string[], base?: string, signal?: AbortSignal): Promise<void> {
   const rules = commandRules()
-  const decision = decide(command, rules, chatId ? (chatRules.get(chatId) ?? []) : [])
+  const decision = decide(command, await parseShell(command), rules, {
+    chatAllowed: chatId ? chatRules.get(chatId) : undefined,
+    cwd,
+    canWrite: (path) => writeIsFree(path, chatId, base)
+  })
+  if (decision.effect === 'allow') return
   if (decision.effect === 'deny') throw new Error(`Not run: the user's rule "${decision.rule}" blocks it. Ask them how to continue.`)
-  if (decision.effect === 'ask') {
-    // What "always" and "this chat" would allow from now on: the program (and subcommand), like "python *".
-    const proposed = proposeRules(command, rules)
-    const scope = proposed.length ? proposed.join(', ') : command
-    const answer = await askApproval(chatId, {
-      title: background ? 'Start this command in the background?' : 'Run this command on your computer?',
-      command,
-      detail: decision.hardline
-        ? `In ${cwd}. It ${decision.hardline}, so it always asks.`
-        : `In ${cwd}${background ? '. It keeps running until it ends, the model stops it, or the chat is deleted.' : ''}${writable ? `. ${sandboxNote(writable)}` : ''}`,
-      alwaysLabel: decision.hardline || !proposed.length ? '' : `Always allow ${scope}`,
-      ...(decision.hardline ? {} : { chatLabel: 'Allow for this chat' })
-    }, signal)
-    if (answer === 'deny') throw new Error('The user denied this command. Ask them how to continue.')
-    if (answer === 'always' && proposed.length) settings.set({ commandRules: [...rules, ...proposed.map((pattern) => ({ pattern, effect: 'allow' as const }))] })
-    if (answer === 'chat' && chatId) chatRules.set(chatId, [...(chatRules.get(chatId) ?? []), ...(proposed.length ? proposed : [command])])
-  }
+  // Running it would only print the same error.
+  if (decision.effect === 'invalid') throw new Error(`Not run: PowerShell can't parse this command: ${decision.error}. Fix it and run it again.`)
+  // What "always" and "this chat" would allow from now on: each command (and subcommand) not yet allowed, like "python *".
+  const { hardline, opaque, rules: proposed, writes } = decision
+  const known = writes.filter(Boolean)
+  const why = hardline
+    ? `It ${hardline}, so it always asks.`
+    : [
+        writes.length ? `It writes ${writes.map((w) => w || 'a file named only as it runs').join(', ')}.` : '',
+        opaque ? 'Part of it is a command named only as it runs, so no rule can cover it.' : '',
+        background ? 'It keeps running until it ends, the model stops it, or the chat is deleted.' : '',
+        writable ? sandboxNote(writable) : ''
+      ]
+        .filter(Boolean)
+        .join(' ')
+  const answer = await askApproval(chatId, {
+    title: background ? 'Start this command in the background?' : 'Run this command on your computer?',
+    command,
+    detail: `In ${cwd}.${why ? ` ${why}` : ''}`,
+    alwaysLabel: hardline || opaque || !proposed.length ? '' : `Always allow ${proposed.join(', ')}`,
+    ...(hardline || opaque || !(proposed.length || known.length) ? {} : { chatLabel: 'Allow for this chat' })
+  }, signal)
+  if (answer === 'deny') throw new Error('The user denied this command. Ask them how to continue.')
+  // Saying yes for good or for the chat lets it write in those folders for the rest of the chat.
+  if ((answer === 'always' || answer === 'chat') && chatId && known.length) allowFolders(chatId, known.map((w) => dirname(w)))
+  if (answer === 'always' && proposed.length) settings.set({ commandRules: [...rules, ...proposed.map((pattern) => ({ pattern, effect: 'allow' as const }))] })
+  if (answer === 'chat' && chatId) chatRules.set(chatId, [...(chatRules.get(chatId) ?? []), ...proposed])
 }
 
 async function runCommand(command: string, cwdArg?: string, chatId?: string, background = false, base = skillWorkspace(), signal?: AbortSignal): Promise<string> {
@@ -737,7 +797,7 @@ async function runCommand(command: string, cwdArg?: string, chatId?: string, bac
   if (background && !chatId) throw new Error('Background commands need a chat')
   // Sandboxed, a command may change files only in the workspace and the chat's folder.
   const writable = sandboxOn() ? [...new Set([skillWorkspace(), base])] : undefined
-  await approveCommand(command, cwd, chatId, background, writable, signal)
+  await approveCommand(command, cwd, chatId, background, writable, base, signal)
   if (background) {
     const p = processes.startBackground(chatId!, command, cwd, commandEnv(), writable)
     // A moment for it to fail fast or print its first lines (a URL, a port).

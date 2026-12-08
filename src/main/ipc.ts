@@ -193,10 +193,12 @@ export function registerIpc(): void {
     const choice = (setup ?? {}) as ChatSetup
     return chatService.send(chatId, text, model, attachments, THINKING_CHOICES.includes(thinking as ThinkingChoice) ? (thinking as ThinkingChoice) : undefined, {
       ...(choice.plan === true ? { plan: true } : {}),
+      ...(choice.permissionMode === 'accept-edits' ? { permissionMode: 'accept-edits' as const } : {}),
       ...(typeof choice.project === 'string' ? { project: choice.project } : {})
     })
   })
   handle('chats:setPlan', (_e, id, plan) => chatService.setPlan(String(id), plan === true))
+  handle('chats:setPermissionMode', (_e, id, mode) => chatService.setPermissionMode(String(id), mode === 'accept-edits' ? 'accept-edits' : 'manual'))
   handle('chats:setProject', (_e, id, folder) => chatService.setProject(String(id), typeof folder === 'string' ? folder : null))
   handle('chats:pickFolder', async (e) => {
     const parent = BrowserWindow.fromWebContents(e.sender)

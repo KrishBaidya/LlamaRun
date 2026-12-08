@@ -28,6 +28,7 @@ import { openOnboarding } from './windows/onboarding'
 import { attachContextMenu } from './windows/contextMenu'
 import { createOverlay, markQuitting, showOverlay } from './windows/overlay'
 import { stopAll as stopProcesses } from './assistant/processes'
+import { stopParser } from './assistant/shellParse'
 import { describeDays, describeUsage, usageStore } from './usage'
 import { flushReach } from './plugins/reach'
 import { modelCatalog } from './llm'
@@ -193,6 +194,7 @@ if (process.argv.includes(UNINSTALL_SHORTCUTS_ARG)) {
     shuttingDown = true
     e.preventDefault()
     stopProcesses()
+    stopParser()
     channelHub.stop()
     usageStore.flush()
     flushReach()

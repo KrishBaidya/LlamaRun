@@ -483,6 +483,8 @@ export interface Chat {
   thinking?: ThinkingChoice
   /** Plan mode: the model only reads and looks things up; nothing on the PC changes until it's turned off. */
   plan?: boolean
+  /** What runs without asking outside plan mode (absent: manual). */
+  permissionMode?: PermissionMode
   /** The folder this chat works in (see Project). */
   project?: string
   /** Synced to the account even though only local models answered (the user chose to). Chats a cloud model answered always sync. */
@@ -497,9 +499,17 @@ export interface Chat {
   parent?: { chatId: string; messageId?: string; title: string }
 }
 
+/**
+ * What a chat may do without asking, picked in the chat box (Plan mode is the third choice, kept in `plan`):
+ * manual asks before file changes outside the chat's folder and before commands no rule allows; accept-edits
+ * also writes files anywhere except protected places (Windows, programs, Llama Run's own data) without asking.
+ */
+export type PermissionMode = 'manual' | 'accept-edits'
+
 /** Chosen in the chat box before a chat exists; goes with its first message. */
 export interface ChatSetup {
   plan?: boolean
+  permissionMode?: PermissionMode
   project?: string
 }
 

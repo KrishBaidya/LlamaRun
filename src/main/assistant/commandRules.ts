@@ -1,14 +1,50 @@
+import { homedir } from 'node:os'
+import { isAbsolute, resolve } from 'node:path'
 import type { CommandRule } from '@shared/types'
 
 /**
  * Which commands run without asking, the way OpenCode decides: rules with
  * wildcards that the user made ("Always allow `python *`"), checked against
- * every part of a command. Nothing here judges a command on its own: without
- * a matching rule, the user is asked.
+ * every command in a command line, as PowerShell's own parser reads it
+ * (shellParse.ts). Nothing here judges a command on its own: without a
+ * matching rule, the user is asked.
  */
+
+/** One command in a command line. */
+export interface ShellCommand {
+  /** Its name as written, without quotes: Get-ChildItem, git, C:\Tools\x.exe. Null when it's worked out as it runs (`& $tool`). */
+  name: string | null
+  /** The command an alias stands for: ls -> Get-ChildItem. */
+  alias?: string
+  /** The command as written. */
+  text: string
+  /** Everything after the name. */
+  args: string
+  /** The first argument when it's a plain word (git's "status"). */
+  sub?: string
+}
+
+/** What a command line runs. */
+export type ShellParse =
+  | {
+      ok: true
+      /** Every command, nested ones included: in { }, ( ) and $( ). */
+      commands: ShellCommand[]
+      /** .NET methods it calls: "[System.IO.File]::WriteAllText()", ".Delete()". */
+      methods: string[]
+      /** Files it redirects output into (> out.txt), as written; "" when the name is worked out as it runs. */
+      writes: string[]
+      /** It runs something no rule can name: a command named by a variable (& $x), a drive variable (${C:\x.txt}), `using module`. */
+      opaque: boolean
+    }
+  /** PowerShell can't read it, so running it would only fail with this. */
+  | { ok: false; error: string }
 
 /** Programs whose second word picks what they do, so a rule names both ("git status *", not "git *"). */
 const SUBCOMMAND_PROGRAMS = new Set(['git', 'npm', 'npx', 'pnpm', 'yarn', 'pip', 'pip3', 'uv', 'docker', 'winget', 'choco', 'scoop', 'dotnet', 'cargo', 'gh', 'kubectl', 'conda'])
+
+/** Commands that change the folder later relative paths start from. */
+const MOVES = new Set(['set-location', 'push-location', 'pop-location'])
 
 /**
  * Commands that are never run without asking, whatever the rules say: they can
@@ -27,7 +63,7 @@ const HARDLINE: { pattern: RegExp; why: string }[] = [
   }
 ]
 
-/** The parts of a command line: split at ;, &&, ||, | and newlines outside quotes. */
+/** The parts of a command line: split at ;, &&, ||, | and newlines outside quotes. Only for when PowerShell can't read it. */
 export function splitCommands(command: string): string[] {
   const parts: string[] = []
   let current = ''
@@ -81,11 +117,9 @@ export function hardline(command: string): string | null {
 }
 
 /**
- * Whether the command uses shell syntax the rules can't see through: command substitution ($(…), `…`,
- * <(…)), expansions that run code (${…}, @(…)), a lone & (background job in sh, call operator mid-line in
- * PowerShell), redirection into a file, or an unquoted ( or { (a PowerShell expression or script block such
- * as `Write-Output (Get-Date)`, which runs Get-Date on its own; a subshell or command group in sh). PowerShell and sh run those as more work than the words a rule
- * matched, so a rule never allows them on its own; the user is asked as for any command no rule covers.
+ * Whether the command uses shell syntax the splitter can't see through: command substitution ($(…), `…`,
+ * <(…)), expansions that run code (${…}, @(…)), a lone &, redirection into a file, or an unquoted ( or {.
+ * Only for when PowerShell can't read the command (not on Windows, or its parser didn't answer).
  */
 export function beyondRules(command: string): boolean {
   if (/\$\(|`|\$\{|@\(|<\(|>\(/.test(command)) return true
@@ -121,52 +155,109 @@ export function beyondRules(command: string): boolean {
   return false
 }
 
-export type Decision = { effect: 'allow' } | { effect: 'deny'; rule: string } | { effect: 'ask'; hardline?: string }
+/** A command line read without PowerShell: split at ; && || | and newlines, and anything the splitter can't see through asks. */
+export function parseWithoutPowerShell(command: string): ShellParse {
+  const commands = splitCommands(command).map((part): ShellCommand => {
+    const words = part.match(/"[^"]*"|'[^']*'|\S+/g) ?? []
+    const call = words[0] === '&' || words[0] === '.' ? 1 : 0
+    const head = words[call] ?? ''
+    const sub = words[call + 1]
+    return {
+      name: head.replace(/^["']|["']$/g, '') || null,
+      text: part,
+      args: part.slice(part.indexOf(head) + head.length).trim(),
+      ...(sub && /^[\w.:-]+$/.test(sub) && !sub.startsWith('-') ? { sub } : {})
+    }
+  })
+  return { ok: true, commands, methods: [], writes: [], opaque: beyondRules(command) }
+}
+
+/** The ways a rule may name a command: as written, by its name and arguments, by what its alias stands for, and without .exe. */
+function forms(c: ShellCommand): string[] {
+  const out = [c.text]
+  if (!c.name) return out
+  const rest = c.args ? ` ${c.args}` : ''
+  const bare = !/[\\/]/.test(c.name) && /\.exe$/i.test(c.name) ? c.name.slice(0, -4) : undefined
+  for (const name of [c.name, c.alias, bare]) if (name) out.push(name + rest)
+  return out
+}
+
+/** The rule "Always allow" saves for a command: the real command (what an alias stands for), and git-like tools' subcommand. */
+function ruleFor(c: ShellCommand): string {
+  const name = c.alias ?? (/[\\/]/.test(c.name!) ? c.name! : c.name!.replace(/\.exe$/i, ''))
+  const program = name.split(/[\\/]/).pop()!.replace(/\.exe$/i, '').toLowerCase()
+  return SUBCOMMAND_PROGRAMS.has(program) && c.sub ? `${name} ${c.sub} *` : `${name} *`
+}
+
+/** Where a redirect writes: a full path, or "" when that's only known as it runs. */
+function target(written: string, cwd: string | undefined, moved: boolean): string | null {
+  const t = written.trim().replace(/^["']|["']$/g, '')
+  if (/^(nul|\$null|\/dev\/null)$/i.test(t)) return null
+  if (!t) return ''
+  if (/^~([\\/]|$)/.test(t)) return resolve(homedir(), t.slice(2))
+  if (isAbsolute(t)) return resolve(t)
+  // After a cd, a relative path starts somewhere else.
+  return cwd && !moved ? resolve(cwd, t) : ''
+}
+
+export interface DecideOptions {
+  /** Rules allowed for this chat only ("Allow for this chat"). */
+  chatAllowed?: string[]
+  /** Whether a redirect may write this file without asking (the chat's folder, the workspace, Accept edits). */
+  canWrite?: (path: string) => boolean
+  /** Where the command starts: relative redirects land here. */
+  cwd?: string
+}
+
+export type Decision =
+  | { effect: 'allow' }
+  | { effect: 'deny'; rule: string }
+  | { effect: 'invalid'; error: string }
+  | {
+      effect: 'ask'
+      /** One of the commands that always ask, and why. */
+      hardline?: string
+      /** Part of it is named only as it runs, so no rule can cover it. */
+      opaque?: boolean
+      /** The rules that would let it run from now on, for "Always allow" and "Allow for this chat". */
+      rules: string[]
+      /** Files it writes where writes aren't free ("" for one named only as it runs). */
+      writes: string[]
+    }
 
 /**
- * Allow when every part of the command matches an allow rule, deny when any
- * part matches a deny rule (deny wins), and ask otherwise, and always for the
- * hardline list.
+ * Allow when every command and method in the line matches an allow rule and it
+ * writes files only where writes are free; deny when any matches a deny rule
+ * (deny wins); ask otherwise, and always for the hardline list.
  */
-export function decide(command: string, rules: CommandRule[], extraAllowed: string[] = []): Decision {
-  const parts = splitCommands(command)
-  for (const part of parts) {
-    const deny = rules.find((r) => r.effect === 'deny' && matchesPattern(r.pattern, part))
-    if (deny) return { effect: 'deny', rule: deny.pattern }
+export function decide(command: string, parsed: ShellParse, rules: CommandRule[], options: DecideOptions = {}): Decision {
+  if (!parsed.ok) return { effect: 'invalid', error: parsed.error }
+  const deny = rules.filter((r) => r.effect === 'deny').map((r) => r.pattern)
+  const items = [...parsed.commands.map(forms), ...parsed.methods.map((m) => [m])]
+  for (const item of items) {
+    const rule = deny.find((p) => item.some((f) => matchesPattern(p, f)))
+    if (rule) return { effect: 'deny', rule }
   }
-  const why = hardline(command)
-  if (why) return { effect: 'ask', hardline: why }
-  const allowed = [...rules.filter((r) => r.effect === 'allow').map((r) => r.pattern), ...extraAllowed]
-  // Only this exact command, allowed as written (for this chat), runs without asking.
-  if (beyondRules(command)) return allowed.some((p) => !p.includes('*') && p.trim() === command.trim()) ? { effect: 'allow' } : { effect: 'ask' }
-  if (parts.length && parts.every((part) => allowed.some((p) => matchesPattern(p, part)))) return { effect: 'allow' }
-  return { effect: 'ask' }
-}
-
-/** The program and, for git-like tools, its subcommand: what an "always allow" rule names. */
-function prefixOf(part: string): string {
-  const words = part.match(/"[^"]*"|'[^']*'|\S+/g) ?? []
-  // PowerShell's call operator stays in the rule: `& "C:\Tools\x.exe" …` -> `& "C:\Tools\x.exe" *`.
-  const lead = words[0] === '&' || words[0] === '.' ? `${words[0]} ` : ''
-  const program = words[lead ? 1 : 0] ?? ''
-  const name = program.replace(/^["']|["']$/g, '').split(/[\\/]/).pop()!.replace(/\.exe$/i, '').toLowerCase()
-  const sub = words[lead ? 2 : 1]
-  if (SUBCOMMAND_PROGRAMS.has(name) && sub && !sub.startsWith('-')) return `${lead}${program} ${sub}`
-  return program ? `${lead}${program}` : ''
-}
-
-/** The rules "Always allow" would save for this command: one per part not already allowed, like "python *". */
-export function proposeRules(command: string, rules: CommandRule[] = []): string[] {
-  // A rule like "python *" wouldn't allow it anyway (see beyondRules): nothing to offer to always allow.
-  if (beyondRules(command)) return []
-  const allowed = rules.filter((r) => r.effect === 'allow').map((r) => r.pattern)
-  const out: string[] = []
-  for (const part of splitCommands(command)) {
-    if (allowed.some((p) => matchesPattern(p, part))) continue
-    const prefix = prefixOf(part)
-    if (!prefix) continue
-    const rule = `${prefix} *`
-    if (!out.includes(rule)) out.push(rule)
+  const why = hardline(command) ?? parsed.commands.map((c) => (c.alias ? hardline(`${c.alias} ${c.args}`) : null)).find(Boolean) ?? null
+  if (why) return { effect: 'ask', hardline: why, rules: [], writes: [] }
+  const allowed = [...rules.filter((r) => r.effect === 'allow').map((r) => r.pattern), ...(options.chatAllowed ?? [])]
+  const covered = (item: string[]): boolean => item.some((f) => allowed.some((p) => matchesPattern(p, f)))
+  const needed: string[] = []
+  for (const c of parsed.commands) {
+    if (!c.name || covered(forms(c))) continue
+    const rule = ruleFor(c)
+    if (!needed.includes(rule)) needed.push(rule)
   }
-  return out
+  for (const m of parsed.methods) if (!covered([m]) && !needed.includes(m)) needed.push(m)
+  const moved = parsed.commands.some((c) => MOVES.has((c.alias ?? c.name ?? '').toLowerCase()))
+  const writes = [
+    ...new Set(
+      parsed.writes
+        .map((w) => target(w, options.cwd, moved))
+        .filter((p): p is string => p !== null)
+        .filter((p) => !p || !options.canWrite?.(p))
+    )
+  ]
+  if (!parsed.opaque && !needed.length && !writes.length) return { effect: 'allow' }
+  return { effect: 'ask', ...(parsed.opaque ? { opaque: true } : {}), rules: parsed.opaque ? [] : needed, writes }
 }
