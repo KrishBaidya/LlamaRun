@@ -58,6 +58,8 @@ const { builtinTools, callBuiltinTool } = await import('../src/main/assistant/bu
 const { allowedRequest } = await import('../src/main/assistant/render')
 const { changedFiles, undoChanges } = await import('../src/main/assistant/fileChanges')
 const { approvals } = await import('../src/main/assistant/approval')
+const { chatStore } = await import('../src/main/chats/store')
+const { stopParser } = await import('../src/main/assistant/shellParse')
 
 const { toolResultToText } = await import('../src/main/llm/toolPayload')
 const text = (r: Parameters<typeof toolResultToText>[0]): string => toolResultToText(r)
@@ -76,6 +78,7 @@ function answerWith(answer: ApprovalAnswer): ApprovalRequest[] {
 
 afterEach(() => approvals.removeAllListeners('changed'))
 afterAll(() => {
+  stopParser()
   rmSync(userData, { recursive: true, force: true })
   rmSync(elsewhere, { recursive: true, force: true })
 })
@@ -229,18 +232,19 @@ describe('file tools', () => {
   it('run commands under a saved rule without asking, and offer "Allow for this chat"', async () => {
     let asked = answerWith('always')
     expect(text(await callBuiltinTool('run_command', { command: 'echo first' }, { chatId: 'r1' }))).toContain('first')
-    expect(asked[0]).toMatchObject({ alwaysLabel: 'Always allow echo *', chatLabel: 'Allow for this chat' })
+    // echo is an alias, so the rule names the real command.
+    expect(asked[0]).toMatchObject({ alwaysLabel: 'Always allow Write-Output *', chatLabel: 'Allow for this chat' })
     asked = answerWith('deny')
     expect(text(await callBuiltinTool('run_command', { command: 'echo second' }, { chatId: 'r2' }))).toContain('second')
     expect(asked).toEqual([])
 
     asked = answerWith('chat')
-    await callBuiltinTool('run_command', { command: 'Write-Output one' }, { chatId: 'r3' })
-    await callBuiltinTool('run_command', { command: 'Write-Output two' }, { chatId: 'r3' })
+    await callBuiltinTool('run_command', { command: 'Get-Date' }, { chatId: 'r3' })
+    await callBuiltinTool('run_command', { command: 'Get-Date -Format yyyy' }, { chatId: 'r3' })
     expect(asked).toHaveLength(1)
     // Only for that chat.
     asked = answerWith('once')
-    await callBuiltinTool('run_command', { command: 'Write-Output three' }, { chatId: 'r4' })
+    await callBuiltinTool('run_command', { command: 'Get-Date -Format MM' }, { chatId: 'r4' })
     expect(asked).toHaveLength(1)
   }, 30_000)
 
@@ -253,6 +257,62 @@ describe('file tools', () => {
     const out = text(await callBuiltinTool('run_command', { command }, { chatId: 'r5', signal: stop.signal }))
     expect(out).toContain('(stopped)')
     expect(Date.now() - started).toBeLessThan(20_000)
+  }, 30_000)
+
+  // Asked for in chat: Accept edits, as in Claude Code. Files change without a card; commands still follow the rules.
+  it('in Accept edits, write files outside the chat folder without asking, except in guarded places', async () => {
+    const chat = chatStore.create('m')
+    chat.permissionMode = 'accept-edits'
+    chatStore.save(chat)
+    const asked = answerWith('deny')
+    const target = join(elsewhere, 'accepted.txt')
+    expect((await callBuiltinTool('write_file', { path: target, content: 'hi' }, { chatId: chat.id })).isError).toBe(false)
+    expect(readFileSync(target, 'utf8')).toBe('hi')
+    expect((await callBuiltinTool('edit_file', { path: target, old_string: 'hi', new_string: 'hello' }, { chatId: chat.id })).isError).toBe(false)
+    expect(asked).toEqual([])
+    // Llama Run's own settings and a .git folder still ask, and so does reading the user's files.
+    expect((await callBuiltinTool('write_file', { path: join(userData, 'settings.json'), content: '{}' }, { chatId: chat.id })).isError).toBe(true)
+    expect((await callBuiltinTool('write_file', { path: join(elsewhere, 'repo', '.git', 'hooks', 'pre-commit'), content: 'x' }, { chatId: chat.id })).isError).toBe(true)
+    writeFileSync(join(elsewhere, 'private.txt'), 'secret')
+    expect((await callBuiltinTool('read_file', { path: join(elsewhere, 'private.txt') }, { chatId: chat.id })).isError).toBe(true)
+    expect(asked.map((r) => r.title)).toEqual(['Let the model write this file?', 'Let the model write this file?', 'Let the model read this file?'])
+    // Commands still ask.
+    expect((await callBuiltinTool('run_command', { command: 'Get-Random' }, { chatId: chat.id })).isError).toBe(true)
+    expect(asked).toHaveLength(4)
+    // Manual asks again.
+    chat.permissionMode = undefined
+    chatStore.save(chat)
+    expect((await callBuiltinTool('write_file', { path: target, content: 'again' }, { chatId: chat.id })).isError).toBe(true)
+  }, 30_000)
+
+  it('ask before a command redirects into a file outside where writes are free, naming the file', async () => {
+    const project = mkdtempSync(join(tmpdir(), 'llamarun-proj-'))
+    let asked = answerWith('chat')
+    // Into the chat's folder: only the command itself is asked about.
+    await callBuiltinTool('run_command', { command: 'Write-Host -NoNewline; Write-Output inside > inside.txt' }, { chatId: 'w1', project })
+    // Windows PowerShell's > writes UTF-16.
+    expect(readFileSync(join(project, 'inside.txt'), 'utf16le')).toContain('inside')
+    expect(asked).toHaveLength(1)
+    expect(asked[0].detail).not.toContain('It writes')
+    // Elsewhere: the card says where, and "Allow for this chat" lets it write there from then on.
+    const outside = join(elsewhere, 'redirected.txt')
+    await callBuiltinTool('run_command', { command: `Write-Output out > "${outside}"` }, { chatId: 'w1', project })
+    expect(asked).toHaveLength(2)
+    expect(asked[1]).toMatchObject({ alwaysLabel: '', chatLabel: 'Allow for this chat' })
+    expect(asked[1].detail).toContain(`It writes ${outside}.`)
+    asked = answerWith('deny')
+    await callBuiltinTool('run_command', { command: `Write-Output again >> "${outside}"` }, { chatId: 'w1', project })
+    expect(asked).toEqual([])
+    expect(readFileSync(outside, 'utf16le')).toContain('again')
+    rmSync(project, { recursive: true, force: true })
+  }, 30_000)
+
+  it("tell the model at once when PowerShell can't parse a command, without asking", async () => {
+    const asked = answerWith('once')
+    const out = await callBuiltinTool('run_command', { command: 'cd x && npm run build' }, { chatId: 'p1' })
+    expect(out.isError).toBe(true)
+    expect(text(out)).toContain("PowerShell can't parse this command")
+    expect(asked).toEqual([])
   }, 30_000)
 
   // OpenCode's snapshots and Hermes' /undo: the user's files go back to how they were before the reply.

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { resolveThinking } from '@shared/thinking'
-import type { Chat, ChatAttachment, ChatEvent, ChatSetup, HookEvent, McpToolInfo, QueuedMessage, ChatMessage, ChatSummary, ContextUsage, ModelContextInfo, ModelInfo, RequestUsage, SlashCommand, ThinkingChoice } from '@shared/types'
+import type { Chat, ChatAttachment, ChatEvent, ChatSetup, HookEvent, McpToolInfo, PermissionMode, QueuedMessage, ChatMessage, ChatSummary, ContextUsage, ModelContextInfo, ModelInfo, RequestUsage, SlashCommand, ThinkingChoice } from '@shared/types'
 import { analytics } from '../analytics'
 import { approvals } from '../assistant/approval'
 import { builtinInstructions, builtinTools, callBuiltinTool, commandEnv, installNote, isBuiltinTool } from '../assistant/builtins'
@@ -658,6 +658,17 @@ class ChatService extends EventEmitter<{
     this.emit('event', { type: 'chat', chat })
   }
 
+  /** Manual or Accept edits, picked in the chat box; picking one leaves plan mode. */
+  setPermissionMode(id: string, mode: PermissionMode): void {
+    const chat = chatStore.get(id)
+    if (!chat) return
+    if (mode === 'accept-edits') chat.permissionMode = mode
+    else delete chat.permissionMode
+    delete chat.plan
+    chatStore.save(chat, false)
+    this.emit('event', { type: 'chat', chat })
+  }
+
   delete(id: string): void {
     this.cancel(id)
     agents.stopAll(id)
@@ -1192,6 +1203,7 @@ class ChatService extends EventEmitter<{
     if (this.running.has(chat.id)) throw new Error('Wait for the current response to finish, or stop it first.')
     if (!existing && options.thinking) chat.thinking = options.thinking
     if (!existing && options.setup?.plan) chat.plan = true
+    if (!existing && options.setup?.permissionMode === 'accept-edits') chat.permissionMode = 'accept-edits'
     if (!existing && validProject(options.setup?.project)) chat.project = options.setup!.project
     if (!chat.model) chat.model = settings.get('selectedModel')
     // A plugin may pick the model per message; typed messages use the chat's model.

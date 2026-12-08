@@ -5,6 +5,7 @@ import type {
   BundlePreview,
   ChannelStatus,
   ChatSetup,
+  PermissionMode,
   HookConfig,
   QueuedMessage,
   Chat,
@@ -92,6 +93,8 @@ export interface InvokeChannels {
   /** The agent a chat runs as; null for none. */
   /** Plan mode on or off for a chat. */
   'chats:setPlan': (id: string, plan: boolean) => void
+  /** What a chat does without asking outside plan mode (and plan mode off). */
+  'chats:setPermissionMode': (id: string, mode: PermissionMode) => void
   /** The folder a chat works in; null for none. */
   'chats:setProject': (id: string, folder: string | null) => void
   /** Asks for a folder; its path, or null if cancelled. */
@@ -394,6 +397,7 @@ export const INVOKE_CHANNELS = [
   'chats:setThinking',
   'chats:send',
   'chats:setPlan',
+  'chats:setPermissionMode',
   'chats:setProject',
   'chats:pickFolder',
   'chats:cancel',

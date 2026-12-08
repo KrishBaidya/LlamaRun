@@ -10,6 +10,7 @@ import { Composer, type ComposerHandle } from '@/components/chat/Composer'
 import { ContextRing } from '@/components/chat/ContextRing'
 import { MessageList } from '@/components/chat/MessageList'
 import { ModelPill } from '@/components/chat/ModelPill'
+import type { ChatMode } from '@/components/chat/ModePicker'
 import { QueuedMessages } from '@/components/chat/QueuedMessages'
 import { PluginStatusItems } from '@/components/plugins/surfaces'
 import { Rail } from '@/components/shell/Rail'
@@ -211,6 +212,7 @@ export function ChatApp() {
   // Before the chat exists, the choices wait here and go with its first message.
   const thinking = chat ? chat.thinking : draftThinking
   const plan = chat ? !!chat.plan : !!draftSetup.plan
+  const mode: ChatMode = plan ? 'plan' : ((chat ? chat.permissionMode : draftSetup.permissionMode) ?? 'manual')
   const project = chat ? chat.project : draftSetup.project
   const hasThread = !!chat?.messages.length
   // A chat only local models answered stays on this computer until the user syncs it.
@@ -248,7 +250,15 @@ export function ChatApp() {
 
   const setModel = useCallback((m: string) => (id ? void api.chats.setModel(id, m) : setDraftModel(m)), [id])
   const setThinking = useCallback((t: ThinkingChoice | undefined) => (id ? void api.chats.setThinking(id, t ?? null) : setDraftThinking(t)), [id])
-  const setPlan = useCallback((p: boolean) => (id ? void api.chats.setPlan(id, p) : setDraftSetup((s) => ({ ...s, plan: p }))), [id])
+  const setMode = useCallback(
+    (m: ChatMode) => {
+      if (m === 'plan') return id ? void api.chats.setPlan(id, true) : setDraftSetup((s) => ({ ...s, plan: true }))
+      // Manual or Accept edits leaves plan mode.
+      if (id) return void api.chats.setPermissionMode(id, m)
+      setDraftSetup((s) => ({ ...s, plan: undefined, permissionMode: m === 'manual' ? undefined : m }))
+    },
+    [id]
+  )
   const setProject = useCallback(
     (folder: string | undefined) => (id ? void api.chats.setProject(id, folder ?? null) : setDraftSetup((s) => ({ ...s, project: folder }))),
     [id]
@@ -294,6 +304,7 @@ export function ChatApp() {
       model={model}
       thinking={thinking}
       plan={plan}
+      mode={mode}
       project={project}
       recentProjects={recentProjects}
       version={version}
@@ -308,7 +319,7 @@ export function ChatApp() {
       onCompact={onCompact}
       setModel={setModel}
       setThinking={setThinking}
-      setPlan={setPlan}
+      setMode={setMode}
       setProject={setProject}
     />
   )
@@ -615,6 +626,7 @@ const ChatComposer = memo(function ChatComposer(props: {
   model: string
   thinking: ThinkingChoice | undefined
   plan: boolean
+  mode: ChatMode
   project: string | undefined
   recentProjects: string[]
   version: string
@@ -629,7 +641,7 @@ const ChatComposer = memo(function ChatComposer(props: {
   onCompact: () => void
   setModel: (m: string) => void
   setThinking: (t: ThinkingChoice | undefined) => void
-  setPlan: (p: boolean) => void
+  setMode: (m: ChatMode) => void
   setProject: (folder: string | undefined) => void
 }) {
   const { chatId, busy, hasThread, model, planApproval } = props
@@ -645,8 +657,8 @@ const ChatComposer = memo(function ChatComposer(props: {
       onQueue={chatId ? props.onQueue : undefined}
       plugins
       chatId={chatId}
-      planMode={props.plan}
-      onPlanModeChange={props.setPlan}
+      mode={props.mode}
+      onModeChange={props.setMode}
       project={props.project}
       recentProjects={props.recentProjects}
       onProjectChange={props.setProject}

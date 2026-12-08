@@ -1,10 +1,11 @@
 import { forwardRef, useImperativeHandle, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, ListTodo, X } from 'lucide-react'
+import { ArrowUp, X } from 'lucide-react'
 import type { ChatAttachment, SlashCommand } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { PluginButtons } from '@/components/plugins/surfaces'
 import { AttachmentStrip, PlusMenu, useAttachments } from './attachments'
 import { SlashMenu, useSlashMenu } from './slash'
+import { ModePicker, nextMode, type ChatMode } from './ModePicker'
 
 export interface ComposerHandle {
   focus: () => void
@@ -13,9 +14,9 @@ export interface ComposerHandle {
 }
 
 interface Props {
-  /** Plan mode is on: the box gets a plum ring, a reminder line and a chip that turns it off. Shift+Tab switches it. */
-  planMode?: boolean
-  onPlanModeChange?: (on: boolean) => void
+  /** Manual, Accept edits or Plan, picked from the mode chip; Shift+Tab goes to the next one. In Plan mode the box gets a plum ring. */
+  mode?: ChatMode
+  onModeChange?: (mode: ChatMode) => void
   busy: boolean
   onSend: (text: string, attachments: ChatAttachment[]) => Promise<unknown> | void
   onStop: () => void
@@ -47,8 +48,8 @@ interface Props {
 
 /**
  * The chat box: one frosted card with the prompt, then a row of
- * [+] [Plan mode] … [model · thinking] [context] [send]. Plan mode is entered with
- * /plan or Shift+Tab; there is no plan button.
+ * [+] [mode] … [model · thinking] [context] [send]. The mode is Manual, Accept edits
+ * or Plan: from the chip, with Shift+Tab, or /plan.
  */
 export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
   {
@@ -67,8 +68,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
     sheet,
     plugins,
     chatId,
-    planMode,
-    onPlanModeChange,
+    mode,
+    onModeChange,
     project,
     recentProjects,
     onProjectChange
@@ -131,7 +132,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
       className={cn(
         // A size container: the bottom row's labels shrink to icons when the box is narrow.
         '@container/composer glass-raised relative mx-auto w-full max-w-[680px] rounded-[20px] transition-[box-shadow,border-color]',
-        planMode && 'plan-ring',
+        mode === 'plan' && 'plan-ring',
         files.dragging && 'border-primary/60',
         className
       )}
@@ -178,10 +179,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
             setCommand(null)
             return
           }
-          if (e.key === 'Tab' && e.shiftKey && onPlanModeChange) {
-            // Shift+Tab switches plan mode, as in Claude Code.
+          if (e.key === 'Tab' && e.shiftKey && onModeChange) {
+            // Shift+Tab goes to the next mode, as in Claude Code.
             e.preventDefault()
-            onPlanModeChange(!planMode)
+            onModeChange(nextMode(mode ?? 'manual'))
             return
           }
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -209,18 +210,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
           onProjectChange={onProjectChange}
           side={hero ? 'bottom' : 'top'}
         />
-        {planMode && onPlanModeChange && (
-          <button
-            type="button"
-            onClick={() => onPlanModeChange(false)}
-            title="Plan mode: nothing changes until you approve. Shift+Tab to leave."
-            aria-label="Plan mode (click to leave)"
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] bg-(--accent-soft) px-2 text-[13px] font-semibold whitespace-nowrap text-primary transition-opacity hover:opacity-80 @min-[440px]/composer:px-2.5"
-          >
-            <ListTodo className="size-3.5" />
-            <span className="hidden @min-[440px]/composer:inline">Plan mode</span>
-          </button>
-        )}
+        {onModeChange && <ModePicker value={mode ?? 'manual'} onChange={onModeChange} />}
         {plugins && (
           <PluginButtons
             where="composer"
