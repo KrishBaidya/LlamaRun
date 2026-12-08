@@ -310,6 +310,8 @@ export interface ChatMessage {
   undoneFiles?: number
   /** User messages sent by a plugin (e.g. a voice assistant) rather than typed. */
   via?: { plugin: string; voice?: boolean; remote?: boolean }
+  /** Assistant messages, while streaming: the tool call the model is writing ("Editing studio.py"). Never saved. */
+  drafting?: string
   /** Assistant messages: stopped at the tool-round cap and can be continued. */
   toolLimit?: boolean
   /** Images and documents sent with it (or posted by a plugin). */
@@ -556,6 +558,8 @@ export type ChatEvent =
   | { type: 'thinking'; chatId: string; messageId: string; text: string }
   /** A tool call started; `part` is its card (status "running"). */
   | { type: 'tool'; chatId: string; messageId: string; tool: ChatToolCall; part?: ToolPart }
+  /** The model is writing a tool call ("Editing studio.py"); null once it's done or something else happens. */
+  | { type: 'drafting'; chatId: string; messageId: string; label: string | null }
   /** A tool call finished: the same part, with its result. */
   | { type: 'tool-done'; chatId: string; messageId: string; part: ToolPart }
   | { type: 'update'; chatId: string; message: ChatMessage }
