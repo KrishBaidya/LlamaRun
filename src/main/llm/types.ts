@@ -28,6 +28,17 @@ export interface ToolCallInfo {
   args: Record<string, unknown>
 }
 
+/**
+ * A tool call the model is still writing: its name, and the arguments so far (partial values
+ * cut where the stream is). Lets the chat say "Editing studio.py…" before the call is complete.
+ */
+export interface ToolDraft {
+  /** The provider's id for the call, when it has one. */
+  id?: string
+  name: string
+  args: Record<string, unknown>
+}
+
 /** One prior turn of a conversation, oldest first. The last entry is the new user message. */
 export interface HistoryMessage {
   role: 'user' | 'assistant'
@@ -78,6 +89,11 @@ export interface GenerateOptions {
   onAccepted?: () => void
   /** A thinking model's summary of its reasoning, as it streams (shown to the user, not part of the reply). */
   onThinking?: (text: string) => void
+  /**
+   * The model is writing a tool call (call it again as more arguments arrive). Optional: a
+   * provider that can't see calls until they're complete just never calls it.
+   */
+  onToolDraft?: (draft: ToolDraft) => void
   /** A tool call is about to run. */
   onTool?: (call: ToolCallInfo) => void
   /** A tool call finished (`result`), or threw (`error`). */

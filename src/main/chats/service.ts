@@ -49,6 +49,7 @@ import { COMPACT_SYSTEM, splitForCompaction, summariseInParts, SUMMARY_INTRO, vi
 import { compactThreshold, contextWindowFor, estimateParts, estimateTokens, usageOf } from './context'
 import { appendText, appendThinking, finishTool, recallLimits, replaceText, replyForModel, textOf, toolPart } from './parts'
 import { chatStore, titleFrom } from './store'
+import { draftLabel } from '@shared/toolDraft'
 import { EXIT_PLAN, exitPlanTool, runExitPlan } from '../assistant/exitPlan'
 
 const FLUSH_MS = 16
@@ -1234,6 +1235,14 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
       pendingThinking = ''
     }
 
+    // A tool call the model is still writing ("Editing studio.py"), shown until something else happens.
+    let drafting: string | null = null
+    const setDrafting = (label: string | null): void => {
+      if (label === drafting) return
+      drafting = label
+      this.emit('event', { type: 'drafting', chatId: chat.id, messageId: assistant.id, label })
+    }
+
     try {
       if (!chat.model) throw new GenerationError('No model selected. Choose one in Settings.', 'NO_MODEL')
 
@@ -1346,7 +1355,12 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
             }
           })
         },
+        onToolDraft: (draft) => {
+          flush()
+          setDrafting(draftLabel(draft.name, draft.args))
+        },
         onThinking: (t) => {
+          setDrafting(null)
           // Sent in the order it happened: text waiting to go out goes first.
           if (pending) flush()
           appendThinking(parts, t)
@@ -1354,6 +1368,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
           timer ??= setTimeout(flush, FLUSH_MS)
         },
         onToken: (t) => {
+          setDrafting(null)
           if (pendingThinking) flush()
           firstTokenAt ||= Date.now()
           assistant.content += t
@@ -1362,6 +1377,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
           timer ??= setTimeout(flush, FLUSH_MS)
         },
         onTool: (call) => {
+          setDrafting(null)
           flush()
           toolCalls++
           const tool = { name: call.name, server: call.server }
@@ -1418,6 +1434,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
       }
     } finally {
       if (timer) clearTimeout(timer)
+      setDrafting(null)
       computer.endTurn(chat.id)
       this.running.delete(chat.id)
       const changed = changedFiles(chat.id, assistant.id)

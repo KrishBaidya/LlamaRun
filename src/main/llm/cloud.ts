@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { request, serverUrl, SessionChangedError } from '../server/client'
+import { partialArgs } from '@shared/toolDraft'
 import { clearOldResults, fitRequestImages, keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
 import { JsonObjectStreamParser } from './streamParser'
 import { SupersededResults, toolSpecs } from './toolPayload'
@@ -76,6 +77,10 @@ export interface CloudStreamEvent {
   delta?: string
   toolCallId?: string
   toolName?: string
+  /** AI SDK 5+ tool-input-start / tool-input-delta: the call's id. */
+  id?: string
+  /** AI SDK 4 tool-call-delta: more of the call's JSON arguments. */
+  argsTextDelta?: string
   /** Gemini 3 signs tool calls here; the signature goes back with the call. */
   providerMetadata?: { google?: { thoughtSignature?: string } }
   /** AI SDK 4 */
@@ -145,6 +150,21 @@ export function toolCallOf(part: CloudStreamPart): CloudToolCall | null {
   const args = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
   const signature = e.providerMetadata?.google?.thoughtSignature
   return { id: e.toolCallId, name: e.toolName, args, ...(typeof signature === 'string' && signature ? { thoughtSignature: signature } : {}) }
+}
+
+/**
+ * A tool call the model is still writing: its start (AI SDK 5+ `tool-input-start`, 4
+ * `tool-call-streaming-start`) or more of its JSON arguments (`tool-input-delta`,
+ * `tool-call-delta`). Null for anything else.
+ */
+export function toolInputOf(part: CloudStreamPart): { id: string; name?: string; delta: string } | null {
+  const e = eventOf(part)
+  const id = e.id ?? e.toolCallId
+  if (typeof id !== 'string' || !id) return null
+  if (e.type === 'tool-input-start' || e.type === 'tool-call-streaming-start') return { id, name: e.toolName, delta: '' }
+  if (e.type === 'tool-input-delta') return { id, name: e.toolName, delta: typeof e.delta === 'string' ? e.delta : '' }
+  if (e.type === 'tool-call-delta') return { id, name: e.toolName, delta: typeof e.argsTextDelta === 'string' ? e.argsTextDelta : '' }
+  return null
 }
 
 /** The request body for one round: structured turns for current servers, the JSON-encoded pairs in `prompt` for older ones. */
@@ -247,6 +267,8 @@ export async function generateCloud(
 
     // A model can ask for several tools in one step; run them all.
     const toolCalls: CloudToolCall[] = []
+    // Calls still being written, by id: their name and the JSON arguments so far.
+    const drafts = new Map<string, { name?: string; text: string }>()
     let roundText = ''
     const parser = new JsonObjectStreamParser()
     const decoder = new TextDecoder()
@@ -275,8 +297,21 @@ export async function generateCloud(
             opts.onUsage?.(usage)
             continue
           }
+          const input = toolInputOf(part)
+          if (input) {
+            const draft = drafts.get(input.id) ?? { text: '' }
+            draft.name ??= input.name
+            draft.text += input.delta
+            drafts.set(input.id, draft)
+            if (draft.name) opts.onToolDraft?.({ id: input.id, name: draft.name, args: partialArgs(draft.text) })
+            continue
+          }
           const call = toolCallOf(part)
-          if (call) toolCalls.push(call)
+          if (call) {
+            toolCalls.push(call)
+            // Complete now, but it runs only when the round's stream ends.
+            opts.onToolDraft?.({ id: call.id, name: call.name, args: call.args })
+          }
         }
       }
     } catch (err) {
