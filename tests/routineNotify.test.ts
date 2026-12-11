@@ -14,7 +14,13 @@ vi.mock('electron', async (importOriginal) => ({
 vi.mock('../src/main/windows/chat', () => ({ openChatWindow: () => undefined }))
 
 /** What the fake run does: maybe call notify_user, then reply. */
-const run = vi.hoisted(() => ({ notify: null as string | null, hang: null as Promise<void> | null, stop: null as (() => void) | null, stopped: false }))
+const run = vi.hoisted(() => ({
+  notify: null as string | null,
+  hang: null as Promise<void> | null,
+  stop: null as (() => void) | null,
+  stopped: false,
+  followUp: null as ((chatId: string, done: Promise<unknown>, limits?: { routine?: boolean }) => void) | null
+}))
 vi.mock('../src/main/chats/service', async () => {
   const { callBuiltinTool } = await import('../src/main/assistant/builtins')
   return {
@@ -30,14 +36,17 @@ vi.mock('../src/main/chats/service', async () => {
       cancel: () => {
         run.stopped = true
         run.stop?.()
+      },
+      on: (event: string, listener: NonNullable<typeof run.followUp>) => {
+        if (event === 'followUp') run.followUp = listener
       }
     }
   }
 })
 
-const { runRoutine, stopRoutine } = await import('../src/main/routines/scheduler')
+const { runRoutine, stopRoutine, startRoutines } = await import('../src/main/routines/scheduler')
 const { routineStore } = await import('../src/main/routines/store')
-const { builtinTools } = await import('../src/main/assistant/builtins')
+const { builtinTools, callBuiltinTool } = await import('../src/main/assistant/builtins')
 
 beforeEach(() => {
   shown.length = 0
@@ -83,5 +92,19 @@ describe('routine notifications', () => {
     await first
     expect(routineStore.get(r.id)!.runningSince).toBeUndefined()
     expect(routineStore.get(r.id)!.lastStatus).toBe('stopped')
+  })
+
+  it("tells the user what a run's background work brought back after the run ended", async () => {
+    startRoutines()
+    const r = routineStore.add('watch the price', 'every 3h', undefined, true)
+    routineStore.update(r.id, { chatId: 'routine-chat-2' })
+    await callBuiltinTool('notify_user', { text: 'It dropped to 450.' }, { chatId: 'routine-chat-2' })
+    run.followUp!('routine-chat-2', Promise.resolve({ status: 'done', content: 'Checked.' }), { routine: true })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(shown).toEqual(['It dropped to 450.'])
+    // A turn in that chat for work the user asked for themselves isn't the routine's to report.
+    run.followUp!('routine-chat-2', Promise.resolve({ status: 'error', content: '', error: 'x' }), {})
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(shown).toEqual(['It dropped to 450.'])
   })
 })

@@ -4,21 +4,28 @@ import { ZoomableImage } from '@/components/HtmlPreview'
 import { api } from '@/hooks/use-llamarun'
 import { cn } from '@/lib/utils'
 
-/** Each image is read from disk once per window. */
-const loaded = new Map<string, Promise<string | null>>()
+/**
+ * Images on screen, read from disk once while anything shows them (the chat
+ * and the Previews tab share one read). Each is let go when nothing shows it,
+ * so switching or deleting chats frees their screenshots.
+ */
+const loaded = new Map<string, { request: Promise<string | null>; users: number }>()
 
 function useToolImage(id: string): string | null | undefined {
   const [src, setSrc] = useState<string | null | undefined>(undefined)
   useEffect(() => {
     let live = true
-    let request = loaded.get(id)
-    if (!request) {
-      request = api.chats.toolImage(id).catch(() => null)
-      loaded.set(id, request)
+    let entry = loaded.get(id)
+    if (!entry) {
+      entry = { request: api.chats.toolImage(id).catch(() => null), users: 0 }
+      loaded.set(id, entry)
     }
-    void request.then((value) => live && setSrc(value))
+    entry.users++
+    void entry.request.then((value) => live && setSrc(value))
     return () => {
       live = false
+      const current = loaded.get(id)
+      if (current && --current.users <= 0) loaded.delete(id)
     }
   }, [id])
   return src

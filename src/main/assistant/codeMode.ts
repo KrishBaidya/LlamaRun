@@ -189,6 +189,8 @@ export async function runCode(args: Record<string, unknown>, tools: ToolBridge, 
   const port = (server.address() as AddressInfo).port
 
   try {
+    // Stopped while it was being set up: the check and the stop listener below run in one go, so nothing slips between.
+    if (context.signal?.aborted) throw new Error('Stopped')
     const { stdout, stderr, exitCode, timedOut } = await new Promise<{ stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }>((done, fail) => {
       const proc = spawn(pythonExecutable(), ['-X', 'utf8', script], {
         cwd: context.project ?? skillWorkspace(),

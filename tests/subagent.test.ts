@@ -220,6 +220,26 @@ describe("agent_run", () => {
     expect(events.at(-1)).toMatchObject({ agent: { status: "done" } });
   });
 
+  it("starts stopped when the reply was stopped before it got going (a slow hook)", async () => {
+    const chat = newChat();
+    const stop = new AbortController();
+    stop.abort();
+    let signal: AbortSignal | undefined;
+    const generate = vi.fn(
+      async (_input: GenerateInput, opts: GenerateOptions) => {
+        signal = opts.signal;
+        return "";
+      },
+    );
+    await agents.call(
+      "agent_run",
+      { task: "write x" },
+      ctx(chat, generate, { signal: stop.signal }),
+    );
+    expect(signal?.aborted ?? true).toBe(true);
+    expect(chat.agents![0].status).toBe("stopped");
+  });
+
   it("uses the model it names, and refuses one the user does not have", async () => {
     const chat = newChat();
     const models: string[] = [];

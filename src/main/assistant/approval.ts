@@ -12,6 +12,25 @@ export type Approval = ApprovalAnswer
  * appears as a card in the chat that asked (see MessageList); a chat has at
  * most one open question, and stopping the reply denies it.
  */
+/**
+ * Chats held by whatever runs in them unwatched: a routine's run, a turn or
+ * sub-agent working for it. A chat stays held until the last of them lets go.
+ */
+class Holds {
+  private counts = new Map<string, number>()
+  add(chatId: string): void {
+    this.counts.set(chatId, (this.counts.get(chatId) ?? 0) + 1)
+  }
+  delete(chatId: string): void {
+    const left = (this.counts.get(chatId) ?? 0) - 1
+    if (left > 0) this.counts.set(chatId, left)
+    else this.counts.delete(chatId)
+  }
+  has(chatId: string): boolean {
+    return this.counts.has(chatId)
+  }
+}
+
 class Approvals extends EventEmitter<{ changed: [chatId: string, request: ApprovalRequest | null] }> {
   private pending = new Map<string, { chatId: string; request: ApprovalRequest; resolve: (a: Approval) => void }>()
   private queues = new Map<string, Promise<unknown>>()
@@ -21,7 +40,7 @@ class Approvals extends EventEmitter<{ changed: [chatId: string, request: Approv
    * Chats running with nobody to answer (a routine): every question is denied at
    * once, so only what the user's rules already allow happens (Hermes fails closed too).
    */
-  readonly unattended = new Set<string>()
+  readonly unattended = new Holds()
 
   /** `signal` takes the question down (answered "deny") when whoever asked stops waiting. */
   ask(chatId: string, request: Omit<ApprovalRequest, 'id'>, signal?: AbortSignal, onId?: (id: string) => void): Promise<Approval> {

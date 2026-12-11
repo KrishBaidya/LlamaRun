@@ -42,7 +42,7 @@ import { pluginWindows, registerPanelIpc } from './plugins/ui/panels'
 import { pluginSettings } from './plugins/ui/settingsForms'
 import { settings } from './settings'
 import { installSkills } from './skills/install'
-import { skillsDir, skillStore } from './skills/store'
+import { skillsDir, skillStore, skillWorkspace } from './skills/store'
 import { closeOnboarding } from './windows/onboarding'
 import { openChatWindow } from './windows/chat'
 import { appearance } from './windows/load'
@@ -227,9 +227,9 @@ export function registerIpc(): void {
   handle('chats:undoFiles', (_e, chatId, messageId) => chatService.undoFiles(String(chatId), String(messageId)))
   handle('chats:stopAgent', (_e, chatId, agentId) => agents.stop(String(chatId), String(agentId)))
   handle('chats:revealFile', (_e, chatId, path) => {
-    // Only shows the file in Explorer (never opens it), resolved against the chat's folder.
+    // Only shows the file in Explorer (never opens it), resolved where the chat's tools resolve it: its folder, else the skill workspace.
     const chat = chatStore.get(String(chatId))
-    const full = chat?.project ? resolve(chat.project, String(path)) : String(path)
+    const full = resolve(chat?.project ?? skillWorkspace(), String(path))
     if (isAbsolute(full) && existsSync(full)) shell.showItemInFolder(full)
   })
   handle('chats:answerQuestion', (_e, id, text) => approvals.reply(String(id), String(text ?? '')))

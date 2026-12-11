@@ -1,9 +1,9 @@
 import { Notification } from 'electron'
-import type { Routine } from '@shared/types'
-import { approvals } from '../assistant/approval'
+import type { ChatMessage, Routine } from '@shared/types'
 import { takeNotices } from '../assistant/builtins'
 import { channelHub } from '../channels'
 import { chatService } from '../chats/service'
+import type { TurnLimits } from '../chats/subagent'
 import { iconPath } from '../paths'
 import { openChatWindow } from '../windows/chat'
 import { routineStore } from './store'
@@ -57,33 +57,45 @@ export async function runRoutine(routine: Routine): Promise<void> {
   routineStore.update(routine.id, { next: schedule && !schedule.once ? schedule.next(new Date()) : null, lastRun: now, runningSince: now })
   let chatId = routine.chatId
   try {
-    if (chatId) approvals.unattended.add(chatId)
+    // Its turns deny every question themselves (nobody is watching), and so does what they start.
     const started = chatService.ask(chatId ?? null, routine.prompt, { model: routine.model, turn: { routine: true } })
     chatId = started.chatId
-    approvals.unattended.add(chatId)
     if (!routine.chatId) routineStore.update(routine.id, { chatId })
     const reply = await started.done
     const status = reply.status === 'done' ? 'done' : reply.status === 'cancelled' ? 'stopped' : 'error'
     routineStore.update(routine.id, { lastStatus: status })
-    // What the run asked to say (notify_user); otherwise its reply, unless the routine is quiet. Failures always show.
-    const asked = takeNotices(chatId)
-    const body = status === 'error' ? `Failed: ${reply.error ?? 'unknown error'}` : asked.length ? asked.join(' ') : routine.quiet ? '' : gist(reply.content)
-    if (body) {
-      channelHub.deliver(`Routine "${gist(routine.prompt).slice(0, 60)}": ${body}`)
-      const note = new Notification({ title: `Routine: ${gist(routine.prompt).slice(0, 60)}`, body: body.slice(0, 250), icon: iconPath() })
-      const id = chatId
-      note.on('click', () => openChatWindow(id))
-      note.show()
-    }
+    report(routine, chatId, reply)
   } catch {
     routineStore.update(routine.id, { lastStatus: 'error' })
     if (chatId) takeNotices(chatId)
   } finally {
-    if (chatId) approvals.unattended.delete(chatId)
     running.delete(routine.id)
     toldStillRunning.delete(routine.id)
     patch(routine.id, { runningSince: undefined })
   }
+}
+
+/** What a run (or an answer that came back after it) asked to say (notify_user); otherwise its reply, unless the routine is quiet. Failures always show. */
+function report(routine: Routine, chatId: string, reply: ChatMessage): void {
+  const asked = takeNotices(chatId)
+  const body = reply.status === 'error' ? `Failed: ${reply.error ?? 'unknown error'}` : asked.length ? asked.join(' ') : routine.quiet ? '' : gist(reply.content)
+  if (!body) return
+  channelHub.deliver(`Routine "${gist(routine.prompt).slice(0, 60)}": ${body}`)
+  const note = new Notification({ title: `Routine: ${gist(routine.prompt).slice(0, 60)}`, body: body.slice(0, 250), icon: iconPath() })
+  note.on('click', () => openChatWindow(chatId))
+  note.show()
+}
+
+/**
+ * Work a run left in the background (a sub-agent or sub-session) finished
+ * after the run ended: its answer is a new turn in the routine's chat, told
+ * the same way.
+ */
+function followUp(chatId: string, done: Promise<ChatMessage>, limits?: TurnLimits): void {
+  if (!limits?.routine) return
+  const routine = routineStore.list().find((r) => r.chatId === chatId)
+  if (!routine) return
+  void done.then((reply) => report(routine, chatId, reply)).catch(() => takeNotices(chatId))
 }
 
 /**
@@ -124,6 +136,7 @@ export function startRoutines(): void {
   if (timer) return
   // A run the app closed during isn't running any more.
   for (const r of routineStore.list()) if (r.runningSince) patch(r.id, { runningSince: undefined })
+  chatService.on('followUp', followUp)
   tick()
   timer = setInterval(() => tick(), TICK_MS)
   // "Run now" and new routines due at once don't wait for the next minute.

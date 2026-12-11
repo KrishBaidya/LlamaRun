@@ -222,6 +222,28 @@ describe('answers back to the parent', () => {
     reportBack(child, asked, reply)
     expect(agents.takeNotes(parent.id)[0].text).toBe(`[sub-session ${child.id} ("Hotels") finished]\nHotel Roma is cheapest: 120 EUR.`)
   })
+
+  it('sends the answer that comes back from work it handed off for the parent, not for work the user asked for there', () => {
+    const parent = parentChat()
+    callSession('session_start', { task: 't', title: 'Hotels' }, ctxFor(parent))
+    const [child] = sessionsOf(parent.id)
+    const fromParent = message('q', 'user', 'find hotels', { agent: { id: parent.id, name: 'Trip plan', kind: 'parent' } })
+    const handedOff = message('a1', 'assistant', 'A sub-agent is checking prices.')
+    // Its sub-agent finished: a new turn, started by that sub-agent's answer.
+    const back = message('q2', 'user', '[sub-agent "Prices" finished]', { agent: { id: 'agent-1', name: 'Prices' } })
+    const answer = message('a2', 'assistant', 'Hotel Roma: 120 EUR.')
+    child.messages = [fromParent, handedOff, back, answer]
+    reportBack(child, back, answer)
+    expect(agents.takeNotes(parent.id).map((n) => n.text)).toEqual([`[sub-session ${child.id} ("Hotels") finished]\nHotel Roma: 120 EUR.`])
+
+    // The user typed in the sub-session and asked for that work: its answer stays there.
+    const typed = message('q3', 'user', 'and flights?')
+    const back2 = message('q4', 'user', '[sub-agent "Flights" finished]', { agent: { id: 'agent-2', name: 'Flights' } })
+    const answer2 = message('a4', 'assistant', 'Flights: 90 EUR.')
+    child.messages.push(typed, message('a3', 'assistant', 'Checking.'), back2, answer2)
+    reportBack(child, back2, answer2)
+    expect(agents.takeNotes(parent.id)).toEqual([])
+  })
 })
 
 describe('deleting a forked chat', () => {

@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, nativeImage, Notification } from 'electron'
-import type { ChatEvent } from '@shared/types'
+import type { ChatEvent, ChatMessage } from '@shared/types'
 import { readDocument } from './attachments/read'
 import { PROTOCOL } from '@shared/constants'
 import { analytics } from './analytics'
@@ -279,6 +279,11 @@ if (process.argv.includes(UNINSTALL_SHORTCUTS_ARG)) {
           ...(!existing && options?.model ? { model: options.model } : {}),
           ...(options?.attachments?.length ? { attachments: options.attachments } : {})
         })
+      },
+      followUps: (listener) => {
+        const forward = (chatId: string, done: Promise<ChatMessage>, limits: { remote?: boolean } | undefined): void => listener(chatId, done, limits?.remote === true)
+        chatService.on('followUp', forward)
+        return () => chatService.off('followUp', forward)
       },
       watch: (chatId, listener) => {
         const forward = (event: ChatEvent): void => {
