@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cloudBody, generateCloud, setStructuredSupported, textOf, thinkingOf, toolCallOf } from '../src/main/llm/cloud'
 import { keepNewestImages, type Turn } from '../src/main/llm/conversation'
 import { toolResultToText, toolSpecs } from '../src/main/llm/toolPayload'
-import { MAX_TOOL_ROUNDS, toHistory, type ToolPause } from '../src/main/llm/types'
+import { toHistory } from '../src/main/llm/types'
 
 function streamResponse(parts: unknown[]): Response {
   return new Response(parts.map((p) => JSON.stringify(p)).join(''), { status: 200 })
@@ -246,70 +246,29 @@ describe('tool payload', () => {
     expect(toHistory(history, 10_000)).toHaveLength(5)
   })
 
-  it('sends no tools on the last round', async () => {
+  it('keeps calling tools until the model answers, with no cap', async () => {
     const bodies: { Tools?: unknown }[] = []
     vi.stubGlobal(
       'fetch',
       vi.fn(async (_url: string, init: RequestInit) => {
         bodies.push(JSON.parse(String(init.body)))
-        return streamResponse([{ text: { type: 'tool-call', toolCallId: 'x', toolName: 'loop', input: {} } }, { done: 'True' }])
-      })
-    )
-    await generateCloud('go', {
-      model: 'gemini-2.5-flash',
-      token: 't',
-      tools: {
-        tools: [{ name: 'loop', description: '', server: 's', inputSchema: {} }],
-        call: async () => ({ content: [{ type: 'text', text: 'ok' }] })
-      }
-    } as never)
-    expect(bodies).toHaveLength(MAX_TOOL_ROUNDS + 1)
-    expect(bodies.slice(0, -1).every((b) => Array.isArray(b.Tools))).toBe(true)
-    expect(bodies.at(-1)?.Tools).toBeUndefined()
-  })
-})
-
-describe('pausing at the tool-round cap', () => {
-  afterEach(() => vi.unstubAllGlobals())
-
-  it('pauses with the pending calls, then resumes without repeating work', async () => {
-    const bodies: { messages: Record<string, unknown>[]; Tools?: unknown }[] = []
-    let finish = false
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (_url: string, init: RequestInit) => {
-        bodies.push(JSON.parse(String(init.body)))
         return streamResponse(
-          finish
-            ? [{ text: { type: 'text-delta', text: 'Done.' } }, { done: 'True' }]
-            : [{ text: { type: 'tool-call', toolCallId: `c${bodies.length}`, toolName: 'step', input: { n: bodies.length } } }, { done: 'True' }]
+          bodies.length <= 30
+            ? [{ text: { type: 'tool-call', toolCallId: `c${bodies.length}`, toolName: 'loop', input: {} } }, { done: 'True' }]
+            : [{ text: { type: 'text-delta', text: 'Done.' } }, { done: 'True' }]
         )
       })
     )
     const call = vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }] }))
-    const tools = { tools: [{ name: 'step', description: '', server: 's', inputSchema: {} }], call }
-    let pause: ToolPause | undefined
-    const first = await generateCloud('go', { model: 'm', token: 't', tools, onPause: (p: ToolPause) => (pause = p) } as never)
-
-    expect(first).toBe('')
-    expect(bodies).toHaveLength(MAX_TOOL_ROUNDS + 1)
+    const out = await generateCloud('go', {
+      model: 'gemini-2.5-flash',
+      token: 't',
+      tools: { tools: [{ name: 'loop', description: '', server: 's', inputSchema: {} }], call }
+    } as never)
+    expect(out).toBe('Done.')
+    expect(call).toHaveBeenCalledTimes(30)
+    expect(bodies).toHaveLength(31)
     expect(bodies.every((b) => Array.isArray(b.Tools))).toBe(true)
-    expect(call).toHaveBeenCalledTimes(MAX_TOOL_ROUNDS)
-    expect(pause?.backend).toBe('cloud')
-
-    finish = true
-    const onTool = vi.fn()
-    const second = await generateCloud('ignored', { model: 'm', token: 't', tools, onTool, resume: pause } as never)
-
-    expect(second).toBe('Done.')
-    expect(bodies).toHaveLength(MAX_TOOL_ROUNDS + 2)
-    // Only the held call runs, with the arguments the model gave it.
-    expect(call).toHaveBeenCalledTimes(MAX_TOOL_ROUNDS + 1)
-    expect(call.mock.calls.at(-1)).toEqual(['step', { n: MAX_TOOL_ROUNDS + 1 }])
-    expect(onTool).toHaveBeenCalledTimes(1)
-    const messages = bodies.at(-1)!.messages
-    expect(messages[0]).toEqual({ role: 'user', content: 'go' })
-    expect(messages).toHaveLength(1 + 2 * (MAX_TOOL_ROUNDS + 1))
   })
 })
 

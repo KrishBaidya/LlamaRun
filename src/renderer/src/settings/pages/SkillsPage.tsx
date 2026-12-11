@@ -101,7 +101,7 @@ function SkillCard({ skill }: { skill: SkillInfo }) {
         </div>
         {skill.unopenedFromSync && (
           <p className="flex items-start gap-1.5 text-2xs text-muted-foreground">
-            <AlertTriangle className="mt-px size-3 shrink-0" /> Synced from your other computer. Its scripts won't run here until you open its folder and look it over.
+            <AlertTriangle className="mt-px size-3 shrink-0" /> From another computer. Open its folder to allow its scripts.
           </p>
         )}
         {skill.requirementsError && (
@@ -242,7 +242,7 @@ export function SkillsPage() {
     <Page wide>
       <PageHeader
         title="Skills"
-        description="Folders of instructions and Python scripts that teach your AI new tasks, in the open SKILL.md format. They live in the shared skills folder (~/.agents/skills) that Codex, Cursor and other agents read too, and your Claude Code skills (~/.claude/skills) show up here as well."
+        description="Instructions and scripts that teach your AI new tasks."
         actions={
           <Button variant="outline" size="sm" onClick={() => void api.skills.openFolder()}>
             <FolderOpen /> Skills folder
@@ -262,8 +262,7 @@ export function SkillsPage() {
         <CardHeader>
           <CardTitle>Add a skill</CardTitle>
           <CardDescription>
-            Paste a link (GitHub, GitLab, Bitbucket, any git repository, a .zip or a SKILL.md), or drop a ZIP or folder here.
-            If it needs setting up, <b>Install with AI</b> reads its README and follows the steps, asking before every command.
+            Paste a link or drop a ZIP or folder.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
@@ -301,12 +300,12 @@ export function SkillsPage() {
 
       <Card>
         <CardContent className="divide-y py-0">
-          <SettingRow title="Use skills" description="Offer installed skills to your models. When one fits your request, the model loads it and can run its scripts (you're asked first).">
+          <SettingRow title="Use skills" description="Models load a skill when it fits.">
             <Switch checked={on} onCheckedChange={(v) => void update({ skillsEnabled: v })} />
           </SettingRow>
           <SettingRow
             title="Suggest what to keep after long tasks"
-            description={`After a reply with ${settings?.reviewMinToolCalls ?? 6} or more tool calls, a quick model proposes a skill or memories under it. Nothing is saved unless you click.`}
+            description={`Proposes a skill or memories. Nothing is saved unless you click.`}
           >
             <Switch checked={settings?.reviewAfterTasks !== false} onCheckedChange={(v) => void update({ reviewAfterTasks: v })} />
           </SettingRow>
@@ -320,7 +319,7 @@ export function SkillsPage() {
           <CardContent>
             <SettingRow
               title="Run commands in a sandbox"
-              description="Commands the model runs (and their scripts) can then change files only in the skills workspace and the chat's folder; they can still read files and use the internet. Windows marks those folders as writable from the sandbox when it first uses them. Installing with pip into Llama Run's Python won't work while it's on."
+              description="Commands can change files only in the chat's folder."
             >
               <Switch checked={settings?.commandSandbox === true} onCheckedChange={(v) => void update({ commandSandbox: v })} />
             </SettingRow>
@@ -331,7 +330,7 @@ export function SkillsPage() {
 
       {skills && !skills.length ? (
         <EmptyState icon={<Bot />} title="No skills yet">
-          Install Anthropic's example skills to see how they work: PDF and Word tools, spreadsheets, slide decks and more.
+          Try Anthropic's example skills.
         </EmptyState>
       ) : (
         <div className="@container">

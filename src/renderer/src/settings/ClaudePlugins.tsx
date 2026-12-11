@@ -68,7 +68,7 @@ export function ClaudePlugins() {
           <Package className="size-4" /> Claude Code plugins
         </CardTitle>
         <CardDescription>
-          Install a Claude Code plugin from a GitHub link or a folder: its skills, commands (as /commands), agents, hooks and MCP servers are added to Llama Run. You see everything it adds first.
+          Add a Claude Code plugin from a GitHub link or folder. You see what it adds first.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">

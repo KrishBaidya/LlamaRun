@@ -1,5 +1,5 @@
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync } from 'node:fs'
+import { isAbsolute, join, resolve } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, shell, systemPreferences } from 'electron'
 import type { EventChannel, EventChannels, InvokeChannel, InvokeChannels } from '@shared/ipc'
 import type { ChatSetup, McpServerConfig, PluginAppPermission, Settings, ThinkingChoice } from '@shared/types'
@@ -13,6 +13,9 @@ import { readDocument } from './attachments/read'
 import { auth, PROFILE_FRESH_MS } from './auth'
 import { chatService, contextFor } from './chats/service'
 import { searchChats } from './chats/search'
+import { toolImageData } from './chats/toolImages'
+import { agents } from './chats/subagent'
+import { chatStore } from './chats/store'
 import { activeHotkey, registerHotkey } from './hotkey'
 import { modelCatalog } from './llm'
 import { isCloudModel } from './llm/models'
@@ -23,6 +26,7 @@ import { mcp } from './mcp/manager'
 import { appContext } from './mcp/appContext'
 import { appTools } from './mcp/appTools'
 import { memoryStore } from './memory/store'
+import { stopRoutine } from './routines/scheduler'
 import { routineStore } from './routines/store'
 import { exportChat } from './chats/exportFile'
 import { cancelBundle, inspectBundle, installBundle, listBundles, removeBundle, setBundleEnabled } from './plugins/claudeBundle'
@@ -146,7 +150,6 @@ export function registerIpc(): void {
       'modelContext',
       'computerUse',
       'computerScreenshots',
-      'computerMaxSteps',
       'computerAllowedApps',
       'computerBlockedApps',
       'telemetryEnabled',
@@ -222,6 +225,13 @@ export function registerIpc(): void {
   handle('chats:compact', (_e, id, instructions) => chatService.compact(id, instructions))
   handle('chats:answerApproval', (_e, id, answer) => approvals.answer(id, answer))
   handle('chats:undoFiles', (_e, chatId, messageId) => chatService.undoFiles(String(chatId), String(messageId)))
+  handle('chats:stopAgent', (_e, chatId, agentId) => agents.stop(String(chatId), String(agentId)))
+  handle('chats:revealFile', (_e, chatId, path) => {
+    // Only shows the file in Explorer (never opens it), resolved against the chat's folder.
+    const chat = chatStore.get(String(chatId))
+    const full = chat?.project ? resolve(chat.project, String(path)) : String(path)
+    if (isAbsolute(full) && existsSync(full)) shell.showItemInFolder(full)
+  })
   handle('chats:answerQuestion', (_e, id, text) => approvals.reply(String(id), String(text ?? '')))
   handle('chats:keepSuggestion', (_e, chatId, messageId, what) => chatService.keepSuggestion(String(chatId), String(messageId), what))
   handle('chats:pendingApproval', (_e, chatId) => approvals.current(chatId))
@@ -234,9 +244,9 @@ export function registerIpc(): void {
   handle('chats:steer', (_e, chatId, id) => chatService.steer(String(chatId), String(id)))
   handle('chats:unqueue', (_e, chatId, id) => chatService.unqueue(String(chatId), String(id)))
   handle('chats:queued', (_e, chatId) => chatService.queuedFor(String(chatId)))
+  handle('chats:toolImage', (_e, id) => toolImageData(String(id)))
   handle('chats:edit', (_e, chatId, messageId, text, undo) => chatService.edit(String(chatId), String(messageId), String(text ?? ''), undo === true))
   handle('chats:switchVersion', (_e, chatId, messageId, index) => chatService.switchVersion(String(chatId), String(messageId), Number(index)))
-  handle('chats:continue', (_e, id) => void chatService.continue(id))
 
   handle('attachments:read', (_e, name, mimeType, bytes) => readDocument(String(name), String(mimeType ?? ''), bytes))
 
@@ -244,7 +254,7 @@ export function registerIpc(): void {
   handle('routines:list', () => routineStore.list())
   handle('routines:add', (_e, prompt, when, quiet) => (routineStore.add(String(prompt), String(when), undefined, quiet === true), routineStore.list()))
   handle('routines:setQuiet', (_e, id, quiet) => (routineStore.update(String(id), { quiet: quiet === true }), routineStore.list()))
-  handle('routines:act', (_e, id, action) => (routineStore.act(String(id), action), routineStore.list()))
+  handle('routines:act', (_e, id, action) => (action === 'stop' ? stopRoutine(String(id)) : routineStore.act(String(id), action), routineStore.list()))
   handle('memory:add', (_e, text) => (analytics.track('memory_changed', { action: 'add', source: 'user' }), memoryStore.add(String(text), 'user'), memoryStore.list()))
   handle('memory:update', (_e, id, text) => (analytics.track('memory_changed', { action: 'update', source: 'user' }), memoryStore.update(id, String(text), 'user'), memoryStore.list()))
   handle('memory:remove', (_e, id) => (analytics.track('memory_changed', { action: 'remove', source: 'user' }), memoryStore.remove(id), memoryStore.list()))

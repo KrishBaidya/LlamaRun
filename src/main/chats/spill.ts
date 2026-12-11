@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { SPILLED } from '../assistant/search'
+import { keptWhole } from '../llm/toolPayload'
 import type { McpToolResult } from '../mcp/manager'
 import { skillWorkspace } from '../skills/store'
 
@@ -74,7 +75,8 @@ let seq = 0
 export function spillResult(result: McpToolResult, toolName: string, chatId?: string): McpToolResult {
   const texts = result.content.filter((c) => (c as { type?: string }).type === 'text') as { type: 'text'; text: string }[]
   const text = texts.map((c) => c.text).join('\n')
-  if (text.length <= SPILL_AT) return result
+  // A sub-agent's answer always goes in whole.
+  if (text.length <= SPILL_AT || keptWhole(result)) return result
   const root = spillRoot()
   const dir = join(root, (chatId ?? 'other').replace(/[^\w-]/g, '_'))
   const body = readable(text)

@@ -208,7 +208,7 @@ export function ModelsPage() {
     <Page wide>
       <PageHeader
         title="Models"
-        description="Pick the default model for new chats. You can still switch models per chat from the composer."
+        description="The default model for new chats."
         actions={
           <Button variant="outline" onClick={() => void refresh()} disabled={refreshing}>
             <RefreshCw className={refreshing ? 'animate-spin' : ''} /> Refresh

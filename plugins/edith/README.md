@@ -10,7 +10,6 @@ Edith replaces the Jarvis sample. The main differences:
 | Answers | `llm.generate`, spoken once finished | The app's chat pipeline, **spoken sentence by sentence while it streams** |
 | MCP tools | No | Yes: your servers, like in chat, with the tool shown on the status card |
 | History | Kept in the plugin, lost on restart | **A chat per conversation** in LlamaRun's Chats, marked as spoken |
-| Long tool runs | n/a | At the tool-call limit she says so; say "continue" and she picks up where she stopped |
 
 Your audio never leaves your computer. Whisper and the voice detector run locally. The transcribed text goes to your model the same way a typed message would: to Ollama, or through LlamaRun's server for a cloud model.
 

@@ -1,5 +1,5 @@
 import type { McpToolResult } from '../mcp/manager'
-import { toolResultImages, toolResultToText } from './toolPayload'
+import { keptWhole, toolResultImages, toolResultToText } from './toolPayload'
 import type { HistoryImage } from './types'
 
 /**
@@ -10,7 +10,7 @@ import type { HistoryImage } from './types'
 export type Turn =
   | { role: 'user'; content: string; images?: HistoryImage[] }
   | { role: 'assistant'; content: string; toolCalls?: TurnToolCall[] }
-  | { role: 'tool'; toolCallId: string; toolName: string; content: string; isError?: boolean; images?: HistoryImage[]; cleared?: boolean }
+  | { role: 'tool'; toolCallId: string; toolName: string; content: string; isError?: boolean; images?: HistoryImage[]; cleared?: boolean; whole?: boolean }
 
 export interface TurnToolCall {
   id: string
@@ -36,6 +36,8 @@ export function toolTurn(call: TurnToolCall, result: McpToolResult | null, error
     toolCallId: call.id,
     toolName: call.name,
     content: toolResultToText(result),
+    // A sub-agent's answer is never turned into a stub (see clearOldResults).
+    ...(keptWhole(result) ? { whole: true } : {}),
     ...(result.isError ? { isError: true } : {}),
     ...(images.length ? { images: images.map((data) => ({ data, mediaType: mediaTypeOf(result, data) })) } : {})
   }
@@ -114,7 +116,7 @@ export function resultStub(toolName: string, content: string, readOnly = false):
  */
 export function clearOldResults(turns: Turn[], keep = KEEP_RESULTS, at = CLEAR_RESULTS_AT, readOnly: (toolName: string) => boolean = () => false): number {
   const results = turns.filter((t): t is Extract<Turn, { role: 'tool' }> => t.role === 'tool')
-  const older = results.slice(0, Math.max(0, results.length - keep)).filter((t) => !t.cleared)
+  const older = results.slice(0, Math.max(0, results.length - keep)).filter((t) => !t.cleared && !t.whole)
   const size = older.reduce((n, t) => n + t.content.length, 0)
   if (size < at) return 0
   for (const t of older) {

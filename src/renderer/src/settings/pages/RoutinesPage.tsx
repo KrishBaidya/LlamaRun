@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AlarmClock, Bell, BellOff, MessagesSquare, Pause, Play, Plus, Trash2, Zap } from 'lucide-react'
+import { AlarmClock, Bell, BellOff, Loader2, MessagesSquare, Pause, Play, Plus, Square, Trash2, Zap } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Routine } from '@shared/types'
 import { Badge } from '@/components/ui/badge'
@@ -11,19 +11,29 @@ import { errorMessage, relativeTime } from '@/lib/utils'
 import { EmptyState, Page, PageHeader } from '../components'
 
 const at = (t: number): string => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+/** A time today, else the date and time. */
+const since = (t: number): string =>
+  new Date(t).toDateString() === new Date().toDateString() ? new Date(t).toLocaleTimeString(undefined, { timeStyle: 'short' }) : at(t)
 
 function RoutineRow({ routine }: { routine: Routine }) {
-  const act = (action: 'pause' | 'resume' | 'remove' | 'run'): void => void api.routines.act(routine.id, action).catch((err) => toast.error(errorMessage(err)))
+  const act = (action: 'pause' | 'resume' | 'remove' | 'run' | 'stop'): void => void api.routines.act(routine.id, action).catch((err) => toast.error(errorMessage(err)))
   return (
     <div className="flex items-start gap-3 py-3">
       <div className="min-w-0 flex-1">
         <p className="text-sm">{routine.prompt}</p>
         <p className="mt-0.5 text-xs text-muted-foreground">
           {routine.when} · {routine.paused ? 'paused' : routine.next ? `next ${at(routine.next)}` : 'done'}
-          {routine.lastRun ? ` · last ran ${relativeTime(routine.lastRun)}` : ''}
+          {routine.runningSince ? '' : routine.lastRun ? ` · last ran ${relativeTime(routine.lastRun)}` : ''}
         </p>
       </div>
-      {routine.lastStatus && routine.lastStatus !== 'done' && <Badge variant="destructive">{routine.lastStatus === 'error' ? 'Failed' : 'Stopped'}</Badge>}
+      {routine.runningSince ? (
+        <Badge variant="secondary" title={`Running since ${at(routine.runningSince)}`}>
+          <Loader2 className="animate-spin" />
+          Running since {since(routine.runningSince)}
+        </Badge>
+      ) : (
+        routine.lastStatus && routine.lastStatus !== 'done' && <Badge variant="destructive">{routine.lastStatus === 'error' ? 'Failed' : 'Stopped'}</Badge>
+      )}
       <div className="flex shrink-0 items-center gap-0.5">
         <Button
           size="icon-sm"
@@ -38,9 +48,15 @@ function RoutineRow({ routine }: { routine: Routine }) {
             <MessagesSquare />
           </Button>
         )}
-        <Button size="icon-sm" variant="ghost" title="Run now" onClick={() => act('run')}>
-          <Zap />
-        </Button>
+        {routine.runningSince ? (
+          <Button size="icon-sm" variant="ghost" title="Stop this run" onClick={() => act('stop')}>
+            <Square />
+          </Button>
+        ) : (
+          <Button size="icon-sm" variant="ghost" title="Run now" onClick={() => act('run')}>
+            <Zap />
+          </Button>
+        )}
         {routine.paused ? (
           <Button size="icon-sm" variant="ghost" title="Resume" onClick={() => act('resume')}>
             <Play />
@@ -89,7 +105,7 @@ export function RoutinesPage() {
             <AlarmClock className="size-4" /> Scheduled
           </CardTitle>
           <CardDescription>
-            Nobody is there to approve during a run, so only commands you allowed with a rule (Settings › Skills) run, and computer use is off.
+            Only commands you allowed run. No computer use.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">

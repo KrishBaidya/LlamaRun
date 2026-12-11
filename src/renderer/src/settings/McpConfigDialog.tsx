@@ -68,7 +68,7 @@ export function McpConfigDialog({
             <Settings2 className="size-5" /> MCP Server Configuration
           </DialogTitle>
           <DialogDescription>
-            Review and edit the configuration before installing. Fill in any API keys under EnvironmentVariables.
+            Check the config and add any API keys before installing.
           </DialogDescription>
         </DialogHeader>
         <Textarea
@@ -92,7 +92,7 @@ export function McpConfigDialog({
         />
         {placeholders && !error && (
           <p className="text-xs text-warning">
-            This configuration contains placeholder values. Replace them before saving.
+            Replace the placeholder values first.
           </p>
         )}
         {error && <p className="text-xs text-destructive">{error}</p>}

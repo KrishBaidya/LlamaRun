@@ -183,8 +183,7 @@ function turnResult(chatId: string, m: ChatMessage): Record<string, unknown> {
     status: m.status,
     error: m.error ?? null,
     model: m.model ?? null,
-    tools: m.tools ?? [],
-    paused: Boolean(m.toolLimit)
+    tools: m.tools ?? []
   }
 }
 
@@ -1488,13 +1487,6 @@ class PluginHost extends EventEmitter<{
           },
           ephemeral: p.save === false
         })
-        return this.followTurn(record, chatId, String(p.stream ?? ''), done)
-      },
-      'chats.continue': (p) => {
-        need('chats')
-        const chatId = String(p.chat_id ?? '')
-        const done = chatService.continue(chatId)
-        if (!done) throw new Error('That reply has nothing to continue')
         return this.followTurn(record, chatId, String(p.stream ?? ''), done)
       },
       'chats.cancel': (p) => (need('chats'), chatService.cancel(String(p.chat_id ?? '')), null),

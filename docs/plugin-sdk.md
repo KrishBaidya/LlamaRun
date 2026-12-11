@@ -641,15 +641,13 @@ llm.generate(prompt: str, *, model: str | None = None) -> str
 SDK 1.2. Sends a message as if the user typed it, and waits for the reply. The turn goes through the whole chat pipeline:
 - the chat's history;
 - the user's MCP tools, if the plugin also has `mcp`;
-- other plugins' hooks;
-- the tool-call limit, which can be continued.
+- other plugins' hooks.
 
 It shows up live in the chat window, with the message marked as sent by your plugin.
 
 ```python
 chats.send(text, *, chat_id=None, model=None, instructions=None, tools=True, save=True, voice=False,
            on_token=None, on_tool=None, on_start=None) -> ChatReply
-chats.continue_(chat_id, *, on_token=None, on_tool=None) -> ChatReply   # after reply.paused
 chats.cancel(chat_id) -> None
 chats.list() -> list[ChatSummary]       # saved chats, newest first
 chats.get(chat_id) -> dict | None       # the chat with its messages
@@ -661,9 +659,7 @@ chats.open(chat_id) -> None             # show it in the chat window
 - `save=False` keeps a new chat in memory only: it's never listed or written to disk, but follow-ups with its id still work while the plugin runs.
 - `voice=True` shows the message as spoken (a microphone label) rather than sent.
 - The reply streams to `on_token`. `on_tool` gets a `ToolUse(name, server)` for each MCP tool call. `on_start(chat_id)` fires as soon as the chat exists, so you can open or cancel it while the reply is still coming. Callbacks run on a worker thread, in order.
-- `ChatReply` has `chat_id`, `message_id`, `text`, `status` (`"done"`, `"error"` or `"cancelled"`), `error`, `model`, `tools` and `paused`.
-  - Model errors come back as `status == "error"` rather than an exception.
-  - `paused` means the model reached the tool-call limit. `continue_` runs the tool calls it had asked for and carries on without repeating anything.
+- `ChatReply` has `chat_id`, `message_id`, `text`, `status` (`"done"`, `"error"` or `"cancelled"`), `error`, `model` and `tools`. Model errors come back as `status == "error"` rather than an exception.
 
 `send` blocks until the reply is finished, so call it from a worker thread. `cancel` is how another thread stops it early.
 
@@ -671,8 +667,6 @@ chats.open(chat_id) -> None             # show it in the chat window
 from llamarun import chats
 
 reply = chats.send("Summarise my unread email", on_token=lambda t: print(t, end=""))
-if reply.paused:
-    reply = chats.continue_(reply.chat_id)
 chats.open(reply.chat_id)
 ```
 

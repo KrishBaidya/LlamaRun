@@ -81,7 +81,7 @@ function ChannelCard({ status }: { status: ChannelStatus }) {
                       <p className="truncate text-xs text-muted-foreground" title={p.text}>
                         “{p.text}”
                       </p>
-                      <p className="text-2xs text-muted-foreground">Only allow it if this is you or someone you trust: they can use your PC through Llama Run.</p>
+                      <p className="text-2xs text-muted-foreground">Only allow people you trust: they can use your PC.</p>
                     </div>
                     <Button size="sm" onClick={() => act(api.channels.approve(status.id, p.peer))}>
                       <Check /> Allow
@@ -163,7 +163,7 @@ export function ChannelsPage() {
     <Page>
       <PageHeader
         title="Channels"
-        description="Message Llama Run from your phone through your own Telegram or Discord bot. Anyone new who messages it waits here until you allow or block them, and nobody can let themselves in. Each allowed person gets their own chat on this PC; approvals come as buttons; computer use stays off. The bot's / menu has /new, /stop, /model, /compact, /usage, /status and your skills. Llama Run has to be running (it lives in the tray)."
+        description="Message Llama Run from your phone through your own Telegram or Discord bot. New people wait here until you allow them."
       />
       {channels.map((c) => (
         <ChannelCard key={c.id} status={c} />

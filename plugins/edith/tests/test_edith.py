@@ -73,7 +73,7 @@ def test_streamed_reply_is_spoken_sentence_by_sentence():
 
 @pytest.mark.parametrize("said,expected", [
     ("Stop.", "stop"), ("Never mind", "stop"), ("Edith, stop please", "stop"),
-    ("Start over.", "reset"), ("Keep going", "continue"), ("Show me the chat", "open"),
+    ("Start over.", "reset"), ("Keep going", None), ("Show me the chat", "open"),
     ("Stop listening", "pause"), ("Stop the music in five minutes", None), ("What time is it?", None),
 ])
 def test_spoken_commands(said, expected):
@@ -89,10 +89,10 @@ def test_conversation_continues_until_it_goes_quiet():
     assert session.chat_id is None
     session.started("c1")
     assert session.generating == "c1"
-    session.finished("c1", paused=True)
-    assert session.chat_id == "c1" and session.paused and session.generating is None
+    session.finished("c1")
+    assert session.chat_id == "c1" and session.generating is None
     now[0] = 61
-    assert session.chat_id is None and not session.paused and session.last_chat_id == "c1"
+    assert session.chat_id is None and session.last_chat_id == "c1"
 
 
 def test_settings_form_covers_the_config():
@@ -341,7 +341,7 @@ def plugin(tmp_path, monkeypatch):
 
     def transport(method, params):
         calls.append((method, dict(params)))
-        if method in ("chats.send", "chats.continue"):
+        if method == "chats.send":
             result = replies.pop(0)
             for i, token in enumerate(result.pop("_tokens", [])):
                 chats._deliver({"stream": params["stream"], "seq": i, "type": "token", "text": token})
@@ -377,20 +377,6 @@ def test_questions_go_to_one_chat_with_voice_instructions(plugin):
     sends = [p for m, p in calls if m == "chats.send"]
     assert "chat_id" not in sends[0] and sends[1]["chat_id"] == "c1"
     assert sends[0]["voice"] is True and sends[0]["tools"] is True and "You are Edith" in sends[0]["instructions"]
-
-
-def test_tool_limit_can_be_continued_by_voice(plugin):
-    edith, calls, replies = plugin
-    replies += [
-        {"chat_id": "c1", "message_id": "m1", "text": "Working on it.", "status": "done", "paused": True},
-        {"chat_id": "c1", "message_id": "m1", "text": "Working on it. All done.", "status": "done"},
-    ]
-    tokens = []
-    first = edith._respond("build a castle in blender", tokens.append)
-    assert "Say continue" in first and edith.session.paused
-    edith._respond("keep going", tokens.append)
-    assert [m for m, _ in calls if m.startswith("chats.")] == ["chats.send", "chats.continue"]
-    assert not edith.session.paused
 
 
 def test_model_errors_are_spoken(plugin):

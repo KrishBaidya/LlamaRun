@@ -66,8 +66,9 @@ describe('background processes', () => {
     expect(processes.list('chat1')).toBe('No background commands in this chat.')
   })
 
-  it('caps how many run per chat', () => {
-    for (let i = 0; i < processes.MAX_PER_CHAT; i++) processes.startBackground('chat3', `job ${i}`, '.', {})
-    expect(() => processes.startBackground('chat3', 'one more', '.', {})).toThrow('already has')
+  it('runs as many per chat as asked for', () => {
+    for (let i = 0; i < 20; i++) processes.startBackground('chat3', `job ${i}`, '.', {})
+    expect(processes.list('chat3')).toContain('job 19')
+    processes.stopChat('chat3')
   })
 })

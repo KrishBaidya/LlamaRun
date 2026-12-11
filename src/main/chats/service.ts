@@ -13,14 +13,12 @@ import { computer, computerInstructions, isComputerTool } from '../computer/tool
 import {
   generate,
   GenerationError,
-  MAX_TOOL_ROUNDS,
   modelCatalog,
   type HistoryImage,
   type HistoryMessage,
-  type ToolBridge,
-  type ToolPause
+  type ToolBridge
 } from '../llm'
-import { toolResultToText } from '../llm/types'
+import { toolResultToText, type GenerateOptions } from '../llm/types'
 import { isCloudModel, loadCloudCatalog } from '../llm/models'
 import { mcp, type McpToolResult } from '../mcp/manager'
 import { catalogSize, catalogText, searchResultText, searchTools, shortForm, shouldDefer, TOOL_SEARCH, toolSearchTool } from './deferredTools'
@@ -31,7 +29,6 @@ import { memoryStore } from '../memory/store'
 import { skillStore, skillWorkspace } from '../skills/store'
 import { reviewTask } from './review'
 import { sideModel } from './sideModel'
-import { joinRound } from '../llm/toolRun'
 import { describeAccount, describeDays, describeRequests, describeUsage, usageStore, type AccountModelUsage } from '../usage'
 import { requestJson } from '../server/client'
 import { auth } from '../auth'
@@ -42,12 +39,15 @@ import { appContext } from '../mcp/appContext'
 import { appTools } from '../mcp/appTools'
 import { BUNDLE_INSTALL, bundleInstallTool, runBundleInstall } from '../plugins/bundleTool'
 import { allowedTools, READ_ONLY_TOOLS, runsInPlan, waitsForPlan } from '../assistant/planMode'
-import { AGENT_RUN, agentRunTool, runSubagent } from './subagent'
+import { AGENT_TOOLS, agents, agentTools, type AgentNote, type TurnLimits } from './subagent'
+import { callSession, reportBack, sessionInstructions, SESSION_TOOLS, sessionTools, type SessionHost } from './sessions'
 import * as notify from '../notify'
 import { stopChat as stopChatProcesses } from '../assistant/processes'
 import { COMPACT_SYSTEM, splitForCompaction, summariseInParts, SUMMARY_INTRO, visibleMessages } from './compact'
 import { compactThreshold, contextWindowFor, estimateParts, estimateTokens, usageOf } from './context'
-import { appendText, appendThinking, finishTool, recallLimits, replaceText, replyForModel, textOf, toolPart } from './parts'
+import { appendText, appendThinking, applySavedTurn, finishTool, recallLimits, replaceText, replyForModel, textOf, toolPart } from './parts'
+import { collectSavedTurn, dropSavedTurn, readSavedTurn } from '../llm/cloud'
+import { keepToolImages } from './toolImages'
 import { chatStore, titleFrom } from './store'
 import { draftLabel } from '@shared/toolDraft'
 import { EXIT_PLAN, exitPlanTool, runExitPlan } from '../assistant/exitPlan'
@@ -94,7 +94,15 @@ export interface SendOptions {
   hook?: HookEvent
   /** Typed by the user in a messaging app: their own message, so it runs like a typed one (without computer use). */
   remote?: boolean
+  /** Carries a background sub-agent's answer back to the model: shown as such, but runs like a typed message. */
+  agent?: ChatMessage['agent']
+  /** The limits of the turn it came from (a sub-agent's answer, a sub-session's task): this turn keeps to them. */
+  limits?: TurnLimits
 }
+
+/** What a routine's run is told: nobody is watching, so a command that hangs mustn't hold up the run. */
+const ROUTINE_RUN =
+  "This is a scheduled routine run and nobody is watching it. Start anything that may take a while (a build, a download, a test suite, a server) with run_command's background: true, check it with process_output, and stop it with process_stop if it hangs, so the run can't get stuck waiting on it."
 
 /** The user's own message: typed here, or in a messaging app (not sent by a plugin). */
 const typedBy = (m: ChatMessage): boolean => !m.via || m.via.remote === true
@@ -148,14 +156,18 @@ export interface ChatToolOptions {
   routine?: boolean
   /** Offer the computer_* tools (computer use is on and the user typed this turn). */
   computer?: { screenshots: boolean }
-  /** The turn's model and thinking, for agent_run's children. Without a model, agent_run isn't offered. */
+  /** The turn's model and thinking, for sub-agents. Without a model (or a chat), the agent tools aren't offered. */
   model?: string
   thinking?: ThinkingChoice
   signal?: AbortSignal
-  /** Plan mode: read-only tools only, and agent_run's helpers stay read-only. */
+  /** Plan mode: read-only tools only, and sub-agents stay read-only. */
   plan?: boolean
   /** The chat's project folder. */
   project?: string
+  /** Offer the sub-session tools (a chat turn, not a one-off request). */
+  sessions?: boolean
+  /** What the turn may do: the sub-agents and sub-sessions it starts keep to it. */
+  limits?: TurnLimits
 }
 
 
@@ -194,7 +206,8 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
     ...builtinTools(options),
     ...(options.computer ? computer.tools() : []),
     ...(options.shell ? [RUN_CODE_TOOL] : []),
-    ...(options.shell && options.model ? [agentRunTool()] : []),
+    ...(options.shell && options.model && options.chatId ? agentTools(knownModels) : []),
+    ...(options.sessions && options.shell && options.model && options.chatId ? sessionTools(knownModels) : []),
     // Tools the MCP Apps open in this chat offer (the user's own messages only).
     ...(options.shell ? appTools.toolsFor(options.chatId) : []),
     // Installing Claude Code plugins into Llama Run itself, with an approval card.
@@ -246,12 +259,12 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
   if (!current().length) return undefined
   // Tool-call hooks (the user's hooks.json and plugins') wrap every call, including those from scripts and sub-agents.
   const watched = Boolean(options.chatId) && pluginHost.hasToolHooks()
-  const hooked: ToolBridge['call'] = async (name, args) => {
-    if (!watched) return call(name, args)
+  const hooked: ToolBridge['call'] = async (name, args, callScope) => {
+    if (!watched) return call(name, args, callScope)
     const scope = { chatId: options.chatId!, cwd: options.project ?? skillWorkspace() }
     const pre = await pluginHost.beforeToolCall(name, args, scope)
     if (pre.blocked) return { content: [{ type: 'text', text: `${capitalize(pre.by ?? 'a hook')} blocked ${name}: ${pre.reason}` }], isError: true }
-    const result = await call(name, args)
+    const result = await call(name, args, callScope)
     const notes = await pluginHost.afterToolCall(name, args, toolResultToText(result), Boolean(result.isError), scope)
     return notes.length ? { ...result, content: [...result.content, { type: 'text', text: `\n[hook] ${notes.join('\n')}` }] } : result
   }
@@ -268,42 +281,60 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
     }
     return Promise.resolve({ content: [{ type: 'text', text: searchResultText(found, before, query) }] })
   }
-  const call: ToolBridge['call'] = (name, args) =>
-    name === TOOL_SEARCH && search
+  const call: ToolBridge['call'] = (name, args, scope) => {
+    const signal = scope?.signal ?? options.signal
+    return name === TOOL_SEARCH && search
       ? runSearch(args)
       : !reachable().some((t) => t.name === name)
       ? Promise.resolve({ content: [{ type: 'text', text: `${name} is not available in this chat${planNow() ? ' while plan mode is on' : ''}.` }], isError: true })
       : !runnable(name)
       ? Promise.resolve({ content: [{ type: 'text', text: waitsForPlan(name) }], isError: true })
       : name === EXIT_PLAN && options.chatId
-      ? runExitPlan(args, options.chatId, () => chatService.setPlan(options.chatId!, false), options.signal)
+      ? runExitPlan(args, options.chatId, () => chatService.setPlan(options.chatId!, false), signal)
       : isBuiltinTool(name)
-      ? callBuiltinTool(name, args, { chatId: options.chatId, messageId: options.messageId, project: options.project, signal: options.signal })
+      ? callBuiltinTool(name, args, { chatId: options.chatId, messageId: options.messageId, project: options.project, signal })
       : options.computer && isComputerTool(name)
         ? computer.call(name, args, { chatId: options.chatId, screenshots: options.computer.screenshots })
         : fromPlugins.has(name)
           ? pluginHost.callModelTool(name, args)
           : name === RUN_CODE
-            ? runCode(args, { tools: reachable().filter((t) => t.name !== RUN_CODE), call: hooked }, { chatId: options.chatId, project: options.project })
+            ? runCode(args, { tools: reachable().filter((t) => t.name !== RUN_CODE), call: hooked }, { chatId: options.chatId, project: options.project, signal })
             : name === BUNDLE_INSTALL
-              ? runBundleInstall(args, options.chatId, { addMcpServer: (s) => mcp.saveServer(s), removeMcpServer: (n) => mcp.remove(n) }, options.signal)
+              ? runBundleInstall(args, options.chatId, { addMcpServer: (s) => mcp.saveServer(s), removeMcpServer: (n) => mcp.remove(n) }, signal)
               : options.chatId && appTools.has(options.chatId, name)
-              ? appTools.call(options.chatId, name, args, options.signal)
-              : name === AGENT_RUN && options.model
-              ? runSubagent(args, {
-                  bridge: { tools: current().filter((t) => t.name !== AGENT_RUN), call: hooked, sequential: (n) => isComputerTool(n) || n === RUN_CODE },
+              ? appTools.call(options.chatId, name, args, signal)
+              : SESSION_TOOLS.includes(name) && options.sessions && options.model && options.chatId
+              ? Promise.resolve(
+                  callSession(name, args, {
+                    chatId: options.chatId,
+                    parentMessageId: options.messageId ?? '',
+                    model: options.model,
+                    models: knownModels,
+                    plan: planNow(),
+                    host: sessionHost,
+                    limits: options.limits
+                  })
+                )
+              : AGENT_TOOLS.includes(name) && options.model && options.chatId
+              ? agents.call(name, args, {
+                  chatId: options.chatId,
+                  parentMessageId: options.messageId ?? '',
+                  bridge: { tools: current().filter((t) => !AGENT_TOOLS.includes(t.name)), call: hooked, sequential: (n) => isComputerTool(n) || n === RUN_CODE },
                   model: options.model,
-                  thinking: options.thinking,
                   signal: options.signal,
+                  readOnly: planNow(),
                   generate,
-                  readOnly: planNow()
+                  optionsFor: (model) => agentOptions(model, model === options.model ? options.thinking : undefined),
+                  models: knownModels,
+                  limits: options.limits
                 })
               : (load([name]), mcp.callTool(name, args, mcpBound.get(name)))
+  }
   // Long results go to a file with a preview, where read_file can page through them (not for scripts: they get it all).
   // Llama Run's own read_file: a plugin's tool of that name can't open the local file the preview points to.
   const spill = own.some((t) => t.name === 'read_file')
-  const outer: ToolBridge['call'] = async (name, args) => {
-    const result = await hooked(name, args)
+  const outer: ToolBridge['call'] = async (name, args, scope) => {
+    const result = await hooked(name, args, scope)
     return spill && name !== 'read_file' && name !== RUN_CODE ? spillResult(result, name, options.chatId) : result
   }
   return {
@@ -453,14 +484,15 @@ function userContent(m: ChatMessage): string {
 
 /**
  * Conversation the model sees: user turns (as sent, with attachments) and
- * completed assistant turns. After a compaction, the summary stands in for
+ * completed (or interrupted) assistant turns. After a compaction, the summary stands in for
  * everything up to the point it covers.
  */
 export function historyFor(messages: ChatMessage[], compaction?: Chat['compaction']): HistoryMessage[] {
   const visible = visibleMessages(messages, compaction)
   const recall = recallLimits(visible.messages)
   const turns = visible.messages
-    .filter((m) => m.role === 'user' || m.status === 'done')
+    // A reply cut off by the app closing counts too: what it did is what Continue carries on from.
+    .filter((m) => m.role === 'user' || m.status === 'done' || m.interrupted)
     .map((m): HistoryMessage => {
       if (m.role !== 'user') return { role: m.role, content: replyForModel(m, recall.get(m.id) ?? false) }
       const images = (m.attachments ?? []).map(imageOf).filter((i): i is HistoryImage => !!i)
@@ -487,9 +519,26 @@ export function wantsShell(chat: Pick<Chat, 'installer'>, text: string): boolean
   return /\binstall/i.test(text) && /\bskills?\b/i.test(text) && /(https?:\/\/|github\.com|gitlab\.com|\.git\b|\b[\w.-]+\/[\w.-]+\b)/i.test(text)
 }
 
+/** Model ids from the last catalog read, for agent_run's model list. */
+let knownModels: string[] = []
+
 async function modelInfo(model: string): Promise<ModelInfo | undefined> {
   const catalog = await modelCatalog().catch(() => null)
-  return catalog?.groups.flatMap((g) => g.models).find((m) => m.id === model)
+  const all = catalog?.groups.flatMap((g) => g.models)
+  if (all?.length) knownModels = all.map((m) => m.id)
+  return all?.find((m) => m.id === model)
+}
+
+/** What a sub-agent's requests carry for its model: as a chat turn's (context size, vision, thinking). */
+async function agentOptions(model: string, thinking: ThinkingChoice | undefined): Promise<Partial<GenerateOptions>> {
+  const info = await modelInfo(model)
+  const context = contextWindowFor(model, info, settings.all)
+  return {
+    vision: Boolean(info?.capabilities?.includes('vision')),
+    contextTokens: context.tokens,
+    historyChars: Math.floor(context.tokens * 4 * 0.9),
+    thinking: thinking ?? resolveThinking(info, { modelDefault: settings.get('modelContext')?.[model]?.thinking })
+  }
 }
 
 /** The context window this model gets (its own size, or the user's override). */
@@ -517,8 +566,6 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
   private running = new Map<string, AbortController>()
   /** Messages typed while a reply ran, per chat (see queue). */
   private queued = new Map<string, QueuedMessage[]>()
-  /** Replies stopped at the tool-round cap, per chat: the message and where it stopped. */
-  private paused = new Map<string, { messageId: string; pause: ToolPause; turn?: TurnOptions }>()
   /** Each chat's latest requests with their breakdown, for the usage view (this session only). */
   private requests = new Map<string, RequestUsage[]>()
 
@@ -596,7 +643,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
 
   delete(id: string): void {
     this.cancel(id)
-    this.paused.delete(id)
+    agents.stopAll(id)
     chatStore.delete(id)
     refreshPrompt(id)
     forgetChanges(id)
@@ -670,6 +717,40 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
 
   isRunning(id: string): boolean {
     return this.running.has(id)
+  }
+
+  /**
+   * Replies the app was cut off from (it closed or crashed) whose last cloud
+   * turn the server finished and kept: that turn's text goes into the reply,
+   * and the tool calls it asked for are shown as not run, for Continue to redo.
+   * A turn still being finished is asked for again a little later.
+   */
+  async collectInterrupted(attempt = 0): Promise<void> {
+    let waiting = false
+    for (const chat of chatStore.everyChat()) {
+      const message = chat.messages.findLast((m) => m.interrupted && m.round)
+      if (!message?.round) continue
+      const saved = await collectSavedTurn(message.round.id).catch(() => null)
+      if (!saved) continue
+      if (saved.status === 'running') {
+        waiting = true
+        continue
+      }
+      if (saved.status === 'done') applySavedTurn(message, readSavedTurn(saved.wire))
+      const round = message.round.id
+      delete message.round
+      chatStore.save(chat, false)
+      // Saved here: the server's copy can go.
+      if (saved.status === 'done') dropSavedTurn(round)
+      this.emit('event', { type: 'update', chatId: chat.id, message: { ...message } })
+    }
+    // The server finishes a turn within its 5 minutes.
+    if (waiting && attempt < 12) setTimeout(() => void this.collectInterrupted(attempt + 1), 30_000).unref?.()
+  }
+
+  /** Replies and sub-agents still working, across chats (quitting waits for them). */
+  working(): number {
+    return this.running.size + agents.working()
   }
 
   /** Whether any reply is running (sync leaves chats alone until none is). */
@@ -1001,20 +1082,26 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     if (!chat.model) chat.model = settings.get('selectedModel')
     // A plugin may pick the model per message; typed messages use the chat's model.
     if (existing && options.via && options.model) chat.model = options.model
-    this.dropPause(chat)
 
     const user: ChatMessage = { id: randomUUID(), role: 'user', content, status: 'done', createdAt: Date.now() }
     if (options.via) user.via = options.via
     if (attachments.length) user.attachments = attachments
     if (options.skill) user.skill = options.skill
     if (options.hook) user.hook = options.hook
-    if (!chat.messages.length) chat.title = titleFrom(content || attachments[0].name)
+    if (options.agent) user.agent = options.agent
+    // A sub-session keeps the title its parent gave it.
+    if (!chat.messages.length && !chat.parent) chat.title = titleFrom(content || attachments[0].name)
     chat.messages.push(user)
     chatStore.save(chat)
     this.emit('event', { type: 'chat', chat })
     // The user's own words about a plugin ("this clock is too small") go into its ledger.
-    if (!options.via && !options.hook && !options.skill && !attachments.length) void import('../plugins/selfRepair').then((r) => r.noteUserWords(chat, user))
-    return { chatId: chat.id, done: this.run(chat, user, undefined, options.remote ? { ...options.turn, remote: true } : options.turn, !options.via || options.remote === true) }
+    if (!options.via && !options.hook && !options.agent && !options.skill && !attachments.length) void import('../plugins/selfRepair').then((r) => r.noteUserWords(chat, user))
+    // A sub-agent's answer or a sub-session's task can do no more than the turn it came from.
+    const remote = options.remote || options.limits?.remote
+    const routine = options.turn?.routine || options.limits?.routine
+    const turn = remote || routine ? { ...options.turn, ...(remote ? { remote: true } : {}), ...(routine ? { routine: true } : {}) } : options.turn
+    const typed = options.limits ? options.limits.typed : !options.via || options.remote === true
+    return { chatId: chat.id, done: this.run(chat, user, turn, typed) }
   }
 
   retry(chatId: string): void {
@@ -1023,7 +1110,6 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     const idx = chat.messages.map((m) => m.role).lastIndexOf('user')
     if (idx < 0) return
     const user = chat.messages[idx]
-    this.dropPause(chat)
     // A regenerated reply that used a plugin is a sign the plugin didn't do what was wanted.
     const regenerated = chat.messages.slice(idx + 1)
     if (regenerated.length) void import('../plugins/selfRepair').then((r) => r.noteReplySignal(chat, 'retry', regenerated))
@@ -1031,7 +1117,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     user.prompt = undefined
     chatStore.save(chat)
     this.emit('event', { type: 'chat', chat })
-    void this.run(chat, user, undefined, undefined, typedBy(user))
+    void this.run(chat, user, undefined, typedBy(user))
   }
 
   /**
@@ -1103,12 +1189,32 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     this.sendQueued(chat.id)
   }
 
-  /** After a reply: what was queued goes as the next message (all of it at once). A stopped reply keeps the queue. */
+  /** After a reply: what was queued goes as the next message (all of it at once), else a sub-agent's answer. A stopped reply keeps the queue. */
   private sendQueued(chatId: string): void {
     const items = this.queued.get(chatId)
-    if (!items?.length || this.running.has(chatId)) return
+    if (this.running.has(chatId)) return
+    if (!items?.length) return this.agentFinished(chatId)
     this.setQueue(chatId, [])
     void this.send(chatId, items.map((i) => i.text).join('\n\n')).catch(() => {})
+  }
+
+  /**
+   * A background sub-agent finished: a running reply takes its answer before
+   * its next step (see steer); an idle chat gets it as a new turn, one answer
+   * at a time. After the user stopped a reply, answers wait for their next message.
+   */
+  agentFinished(chatId: string): void {
+    if (this.running.has(chatId) || !agents.hasNotes(chatId)) return
+    const chat = chatStore.get(chatId)
+    const last = chat?.messages[chat.messages.length - 1]
+    if (!chat || (last?.role === 'assistant' && last.status === 'cancelled')) return
+    const [note] = agents.takeNotes(chatId, 1)
+    try {
+      this.start(chatId, note.text, { agent: note.agent, limits: note.limits })
+    } catch {
+      // Something started in between: its end hands the answer over.
+      agents.putBack(chatId, note)
+    }
   }
 
   /**
@@ -1124,13 +1230,12 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     const { messages, dropped } = editMessage(chat.messages, messageId, text.trim())
     if (dropped.length) void import('../plugins/selfRepair').then((r) => r.noteReplySignal(chat, 'edit', dropped))
     if (undoFiles) for (const m of dropped) if (m.changedFiles?.length && !m.undoneFiles) this.undoFiles(chatId, m.id)
-    this.dropPause(chat)
     this.forgetCompactionPast(chat, messages)
     chat.messages = messages
     const user = messages[messages.length - 1]
     chatStore.save(chat)
     this.emit('event', { type: 'chat', chat })
-    void this.run(chat, user, undefined, undefined, typedBy(user))
+    void this.run(chat, user, undefined, typedBy(user))
   }
 
   /** Shows another version of an edited message with the replies it had. */
@@ -1140,7 +1245,6 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     if (this.running.has(chatId)) throw new Error('Wait for the reply to finish, or stop it, first')
     const messages = switchVersion(chat.messages, messageId, index)
     if (messages === chat.messages) return
-    this.dropPause(chat)
     this.forgetCompactionPast(chat, messages)
     chat.messages = messages
     chatStore.save(chat)
@@ -1152,44 +1256,9 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     if (chat.compaction && !messages.some((m) => m.id === chat.compaction!.throughMessageId)) delete chat.compaction
   }
 
-  /**
-   * Carries on a reply that stopped at the tool-round cap. It runs the tool
-   * calls the model had asked for and sends the saved conversation once, so
-   * nothing already done is repeated (unlike sending "continue").
-   */
-  continue(chatId: string): Promise<ChatMessage> | null {
-    const chat = chatStore.get(chatId)
-    const paused = this.paused.get(chatId)
-    if (!chat || !paused || this.running.has(chatId)) return null
-    const assistant = chat.messages[chat.messages.length - 1]
-    const user = chat.messages.findLast((m) => m.role === 'user')
-    if (assistant?.id !== paused.messageId || !user) {
-      this.dropPause(chat)
-      return null
-    }
-    this.paused.delete(chatId)
-    assistant.toolLimit = undefined
-    assistant.note = undefined
-    assistant.status = 'streaming'
-    return this.run(chat, user, { assistant, pause: paused.pause }, paused.turn, typedBy(user))
-  }
-
-  /** A new message or retry makes a paused run stale. */
-  private dropPause(chat: Chat): void {
-    const paused = this.paused.get(chat.id)
-    if (!paused) return
-    this.paused.delete(chat.id)
-    const message = chat.messages.find((m) => m.id === paused.messageId)
-    if (message) {
-      message.toolLimit = undefined
-      message.note = undefined
-    }
-  }
-
   private async run(
     chat: Chat,
     user: ChatMessage,
-    resume?: { assistant: ChatMessage; pause: ToolPause },
     turn?: TurnOptions,
     /** A turn the user typed (not a plugin): it gets the approved shell and web tools. */
     typed = false
@@ -1197,8 +1266,10 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     const controller = new AbortController()
     this.running.set(chat.id, controller)
     this.emit('changed', this.list())
+    // What this turn may do: the sub-agents and sub-sessions it starts, and their answers, keep to it.
+    const limits: TurnLimits = { typed, ...(turn?.routine ? { routine: true } : {}), ...(turn?.remote || user.via?.remote ? { remote: true } : {}) }
 
-    const assistant: ChatMessage = resume?.assistant ?? {
+    const assistant: ChatMessage = {
       id: randomUUID(),
       role: 'assistant',
       content: '',
@@ -1208,12 +1279,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
       ...(chat.plan ? { plan: true } : {}),
       createdAt: Date.now()
     }
-    // Replies from before parts existed (a paused one being continued) start their list with the text so far.
-    assistant.parts ??= assistant.content ? [{ type: 'text', text: assistant.content }] : []
-    const parts = assistant.parts
-    const prior = assistant.content
-    let pause: ToolPause | undefined
-    let maxRounds = MAX_TOOL_ROUNDS
+    const parts = assistant.parts!
     // For analytics: timing, tool use and (Ollama) token counts of this turn.
     const startedAt = Date.now()
     let firstTokenAt = 0
@@ -1226,9 +1292,15 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     let pending = ''
     let pendingThinking = ''
     let timer: NodeJS.Timeout | null = null
+    // What's written so far is saved every few seconds, so a crash or a killed app loses little.
+    let savedAt = Date.now()
     const flush = (): void => {
       if (timer) clearTimeout(timer)
       timer = null
+      if (Date.now() - savedAt > 3000) {
+        savedAt = Date.now()
+        chatStore.save(chat, false)
+      }
       if (pendingThinking) this.emit('event', { type: 'thinking', chatId: chat.id, messageId: assistant.id, text: pendingThinking })
       if (pending) this.emit('event', { type: 'delta', chatId: chat.id, messageId: assistant.id, text: pending })
       pending = ''
@@ -1246,17 +1318,14 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     try {
       if (!chat.model) throw new GenerationError('No model selected. Choose one in Settings.', 'NO_MODEL')
 
-      // A continued reply already went through the before-hooks.
-      const before = resume
-        ? { cancel: false, cancelled_by: undefined, reason: undefined, input_text: user.prompt ?? user.content, model: resume.pause.model }
-        : await pluginHost.beforeTextGeneration(
-            user.content,
-            chat.model,
-            // The user's own messages go through prompt and session-start hooks too.
-            typed && !turn?.routine
-              ? { chatId: chat.id, cwd: validProject(chat.project) ?? skillWorkspace(), newChat: chat.messages.filter((m) => m.role === 'user').length === 1 }
-              : undefined
-          )
+      const before = await pluginHost.beforeTextGeneration(
+        user.content,
+        chat.model,
+        // The user's own messages go through prompt and session-start hooks too.
+        typed && !turn?.routine
+          ? { chatId: chat.id, cwd: validProject(chat.project) ?? skillWorkspace(), newChat: chat.messages.filter((m) => m.role === 'user').length === 1 }
+          : undefined
+      )
       if (before.cancel) {
         assistant.status = 'cancelled'
         assistant.note = before.reason
@@ -1268,7 +1337,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
         this.emit('event', { type: 'message', chatId: chat.id, message: { ...assistant } })
         return { ...assistant }
       }
-      if (!resume && before.input_text !== user.content) {
+      if (before.input_text !== user.content) {
         user.prompt = before.input_text
         this.emit('event', { type: 'update', chatId: chat.id, message: { ...user } })
       }
@@ -1279,27 +1348,36 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
       const shell = typed
       const install = typed && wantsShell(chat, user.prompt ?? user.content)
       const computerOn = computerFor(typed && !user.via?.remote, info, turn)
-      maxRounds = computerOn ? Math.min(500, Math.max(MAX_TOOL_ROUNDS, settings.get('computerMaxSteps') || 0)) : MAX_TOOL_ROUNDS
-      if (!resume) await this.autoCompact(chat, model, context, controller.signal, shell, computerOn)
+      await this.autoCompact(chat, model, context, controller.signal, shell, computerOn)
       if (controller.signal.aborted) throw new Error('Stopped')
 
       // What session-start and prompt hooks added.
       const hookContext = 'context' in before ? (before.context ?? '') : ''
 
-      if (resume) emitUpdate()
-      else {
-        chat.messages.push(assistant)
-        this.emit('event', { type: 'message', chatId: chat.id, message: { ...assistant } })
-      }
+      chat.messages.push(assistant)
+      this.emit('event', { type: 'message', chatId: chat.id, message: { ...assistant } })
 
       // The chat's choice, else the model's default from Model settings, else low for computer-use steps.
       const turnThinking = resolveThinking(info, { chat: chat.thinking, modelDefault: settings.get('modelContext')?.[model]?.thinking, computerOn: Boolean(computerOn) })
-      const prompt = promptFor([turn?.system, hookContext, appContext.text(chat.id)].filter(Boolean).join('\n\n') || undefined, shell, Boolean(computerOn), install, chat.id)
+      const prompt = promptFor([turn?.system, turn?.routine ? ROUTINE_RUN : undefined, sessionInstructions(chat), hookContext, appContext.text(chat.id)].filter(Boolean).join('\n\n') || undefined, shell, Boolean(computerOn), install, chat.id)
       const history = withTurnNote(historyFor(chat.messages.slice(0, -1), chat.compaction), prompt.note)
       const bridge =
         turn?.tools === false
           ? undefined
-          : chatTools({ shell, chatId: chat.id, messageId: assistant.id, computer: computerOn, routine: turn?.routine, model, thinking: turnThinking, signal: controller.signal, plan: chat.plan, project: validProject(chat.project) })
+          : chatTools({
+              shell,
+              chatId: chat.id,
+              messageId: assistant.id,
+              computer: computerOn,
+              routine: turn?.routine,
+              model,
+              thinking: turnThinking,
+              signal: controller.signal,
+              plan: chat.plan,
+              project: validProject(chat.project),
+              sessions: true,
+              limits
+            })
       // For the per-request breakdown: what this turn started with.
       const startParts = estimateParts(history, prompt.system)
       const text = await generate(history, {
@@ -1308,30 +1386,31 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
         cacheKey: chat.ephemeral ? undefined : chat.id,
         tools: bridge,
         system: prompt.system,
-        maxToolRounds: maxRounds,
         vision: Boolean(info?.capabilities?.includes('vision')),
         thinking: turnThinking,
         // Compaction keeps the history inside the window; this cut is the safety net.
         historyChars: Math.floor(context.tokens * 4 * 0.9),
         contextTokens: context.tokens,
-        resume: resume?.pause,
         onAccepted: () => {
           if (assistant.reachedCloud) return
           assistant.reachedCloud = true
           emitUpdate()
         },
-        onPause: (p) => {
-          pause = p
-        },
         steer: () => {
           const notes = this.takeSteer(chat.id)
-          if (!notes.length) return undefined
+          // Background sub-agents' answers that arrived while it worked.
+          const answers: AgentNote[] = agents.takeNotes(chat.id)
+          if (!notes.length && !answers.length) return undefined
           flush()
           for (const text of notes) {
             parts.push({ type: 'steer', text })
             this.emit('event', { type: 'steer', chatId: chat.id, messageId: assistant.id, text })
           }
-          return notes.join('\n\n')
+          for (const { agent, text } of answers) {
+            parts.push({ type: 'steer', text, agent })
+            this.emit('event', { type: 'steer', chatId: chat.id, messageId: assistant.id, text, agent })
+          }
+          return [...notes, ...answers.map((a) => a.text)].join('\n\n')
         },
         onUsage: (u) => {
           usage.inputTokens += u.inputTokens
@@ -1386,10 +1465,19 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
           assistant.tools = [...(assistant.tools ?? []), tool]
           this.emit('event', { type: 'tool', chatId: chat.id, messageId: assistant.id, tool, part: { ...part } })
         },
+        // Saved with the reply, so after a crash the app can collect the turn the server finished.
+        onRound: (requestId) => {
+          const last = parts[parts.length - 1]
+          assistant.round = { id: requestId, parts: parts.length, tail: last && 'text' in last ? last.text.length : 0 }
+          // On disk at once: a crash before the first token can still collect the turn.
+          chatStore.save(chat, false)
+        },
         onToolResult: (id, result, error) => {
           const part = parts.find((p) => p.type === 'tool' && p.id === id)
           if (part?.type !== 'tool') return
           finishTool(part, result, error)
+          const images = keepToolImages(result)
+          if (images.length) part.images = images
           this.emit('event', { type: 'tool-done', chatId: chat.id, messageId: assistant.id, part: { ...part } })
         }
       })
@@ -1401,16 +1489,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
         assistant.content = textOf(parts)
         return { ...assistant }
       }
-      // A continued reply carries on after a paragraph break, like a new round.
-      assistant.content = joinRound(prior, text, Boolean(prior && text))
-      if (pause) {
-        // Stopped at the cap; after-hooks run once the reply is finished.
-        this.paused.set(chat.id, { messageId: assistant.id, pause, turn })
-        assistant.toolLimit = true
-        assistant.note = `Paused after ${maxRounds} rounds of tool calls`
-        assistant.status = 'done'
-        return { ...assistant }
-      }
+      assistant.content = text
       const after = await pluginHost.afterTextGeneration(before.input_text, assistant.content, model)
       if (after.response_text !== assistant.content) assistant.parts = replaceText(parts, after.response_text)
       assistant.content = after.response_text
@@ -1437,21 +1516,24 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
       setDrafting(null)
       computer.endTurn(chat.id)
       this.running.delete(chat.id)
+      delete assistant.round
       const changed = changedFiles(chat.id, assistant.id)
       if (changed.length) assistant.changedFiles = changed
-      if (!resume && assistant.status === 'done') assistant.durationMs = Date.now() - startedAt
+      if (assistant.status === 'done') assistant.durationMs = Date.now() - startedAt
       emitUpdate()
       chatStore.save(chat)
+      // A sub-session's answer to its parent goes back to it.
+      if (chat.parent) reportBack(chat, user, assistant, limits)
       // Told only when they're elsewhere; routines notify on their own.
-      if (typed && !turn?.routine && toolCalls > 0 && !pause && !controller.signal.aborted) notify.replyFinished(chat.id, chat.title, assistant.status, assistant.content, assistant.error)
-      trackGeneration(assistant, { startedAt, firstTokenAt, toolCalls, usage, paused: !!pause, via: user.via ? 'plugin' : typed ? 'typed' : 'app', resumed: !!resume })
+      if (typed && !turn?.routine && toolCalls > 0 && !controller.signal.aborted) notify.replyFinished(chat.id, chat.title, assistant.status, assistant.content, assistant.error)
+      trackGeneration(assistant, { startedAt, firstTokenAt, toolCalls, usage, via: user.via ? 'plugin' : typed ? 'typed' : 'app' })
       // A long task that finished: propose what's worth keeping, without holding up the reply.
       const reviewing = settings.get('reviewAfterTasks') !== false && (settings.get('skillsEnabled') !== false || settings.get('memoryEnabled') !== false)
-      if (reviewing && typed && !pause && assistant.status === 'done' && toolCalls >= (settings.get('reviewMinToolCalls') || 6)) void this.review(chat, assistant, assistant.model || chat.model)
+      if (reviewing && typed && assistant.status === 'done' && toolCalls >= (settings.get('reviewMinToolCalls') || 6)) void this.review(chat, assistant, assistant.model || chat.model)
       // Steers the reply never got to (it answered without another tool round) go as the next message, with the rest.
       if (this.queued.get(chat.id)?.length) this.setQueue(chat.id, (this.queued.get(chat.id) ?? []).map((i) => ({ id: i.id, text: i.text })))
-      if (assistant.status === 'done' && typed && !pause && !turn?.routine) void this.stopHooks(chat, user)
-      else if (assistant.status !== 'cancelled' && !pause) setImmediate(() => this.sendQueued(chat.id))
+      if (assistant.status === 'done' && typed && !turn?.routine) void this.stopHooks(chat, user)
+      else if (assistant.status !== 'cancelled') setImmediate(() => this.sendQueued(chat.id))
     }
     return { ...assistant }
   }
@@ -1464,12 +1546,12 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
  */
 function trackGeneration(
   assistant: ChatMessage,
-  turn: { startedAt: number; firstTokenAt: number; toolCalls: number; usage: { inputTokens: number; outputTokens: number }; paused: boolean; via: string; resumed: boolean }
+  turn: { startedAt: number; firstTokenAt: number; toolCalls: number; usage: { inputTokens: number; outputTokens: number }; via: string }
 ): void {
   const model = assistant.model ?? ''
   const provider = model && isCloudModel(model) ? 'cloud' : 'ollama'
   const durationMs = Date.now() - turn.startedAt
-  const status = turn.paused ? 'tool_cap' : assistant.status === 'cancelled' && assistant.note !== 'Stopped' ? 'cancelled_by_plugin' : assistant.status === 'cancelled' ? 'stopped' : assistant.status
+  const status = assistant.status === 'cancelled' && assistant.note !== 'Stopped' ? 'cancelled_by_plugin' : assistant.status === 'cancelled' ? 'stopped' : assistant.status
   analytics.track('generation_finished', {
     status,
     error_code: assistant.status === 'error' ? (assistant.errorCode ?? 'UNKNOWN') : undefined,
@@ -1478,8 +1560,7 @@ function trackGeneration(
     duration_ms: durationMs,
     ttft_ms: turn.firstTokenAt ? turn.firstTokenAt - turn.startedAt : undefined,
     tool_calls: turn.toolCalls,
-    via: turn.via,
-    resumed: turn.resumed
+    via: turn.via
   })
   if (provider !== 'ollama' || !model) return
   analytics.track('$ai_generation', {
@@ -1499,3 +1580,16 @@ function trackGeneration(
 }
 
 export const chatService = new ChatService()
+agents.on('event', (event) => chatService.emit('event', event))
+
+/** What sub-sessions need from the chat service. */
+const sessionHost: SessionHost = {
+  ask: (chatId, text, options) => chatService.ask(chatId, text, options),
+  isRunning: (chatId) => chatService.isRunning(chatId),
+  cancel: (chatId) => chatService.cancel(chatId),
+  changed: (chat) => {
+    chatService.emit('event', { type: 'chat', chat })
+    chatService.emit('changed', chatService.list())
+  }
+}
+agents.on('finished', (chatId) => chatService.agentFinished(chatId))
