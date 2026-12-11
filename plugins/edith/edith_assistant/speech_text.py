@@ -97,12 +97,11 @@ _STOP = {"stop", "cancel", "never mind", "nevermind", "nothing", "forget it", "b
          "thats all", "quiet"}
 _RESET = {"new conversation", "start over", "start a new conversation", "reset", "forget everything",
           "clear the conversation", "new chat", "start a new chat", "fresh start"}
-_CONTINUE = {"continue", "keep going", "go on", "carry on", "go ahead", "yes continue", "please continue"}
 _OPEN = {"open the chat", "open chat", "show me the chat", "show the chat", "show me", "open the conversation",
          "show the conversation", "show me the conversation", "open it", "show it"}
 _PAUSE = {"stop listening", "go to sleep", "pause listening", "sleep", "mute yourself", "take a break"}
 
-COMMANDS = {"stop": _STOP, "reset": _RESET, "continue": _CONTINUE, "open": _OPEN, "pause": _PAUSE}
+COMMANDS = {"stop": _STOP, "reset": _RESET, "open": _OPEN, "pause": _PAUSE}
 
 
 def normalize(text: str) -> str:
@@ -110,7 +109,7 @@ def normalize(text: str) -> str:
 
 
 def command_for(text: str, name: str = "") -> Optional[str]:
-    """Return the command ("stop", "reset", "continue", "open", "pause") when the
+    """Return the command ("stop", "reset", "open", "pause") when the
     whole utterance is one, else None."""
     said = normalize(text)
     if name:

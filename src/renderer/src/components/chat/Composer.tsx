@@ -213,7 +213,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
           <button
             type="button"
             onClick={() => onPlanModeChange(false)}
-            title="Plan mode: Llama Run reads and plans, and changes nothing until you approve the plan. Click, Shift+Tab or /plan to leave."
+            title="Plan mode: nothing changes until you approve. Shift+Tab to leave."
             aria-label="Plan mode (click to leave)"
             className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] bg-(--accent-soft) px-2 text-[13px] font-semibold whitespace-nowrap text-primary transition-opacity hover:opacity-80 @min-[440px]/composer:px-2.5"
           >

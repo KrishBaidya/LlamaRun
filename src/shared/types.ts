@@ -59,8 +59,6 @@ export interface Settings {
   computerUse: boolean
   /** Send window screenshots to models that can see images. */
   computerScreenshots: boolean
-  /** Most tool rounds in one computer-use reply before it pauses. */
-  computerMaxSteps: number
   /** Apps the user chose "Always allow" for (lower case, without .exe). */
   computerAllowedApps: string[]
   /** Apps Llama Run must never control, matched by name. */
@@ -183,6 +181,13 @@ export interface TextPart {
 }
 
 /** One tool call in a reply: what was asked, and what came back. */
+/** An image a tool returned. The chat window asks for it by id (chats:toolImage). */
+export interface ToolImage {
+  id: string
+  width: number
+  height: number
+}
+
 export interface ToolPart {
   type: 'tool'
   id: string
@@ -191,10 +196,16 @@ export interface ToolPart {
   /** The model's arguments (long values cut). */
   args?: Record<string, unknown>
   status: 'running' | 'done' | 'error'
-  /** The result as text, cut to a few KB for storage; images are left out. */
+  /** The result as text, cut to a few KB for storage; images are kept apart (`images`). */
   result?: string
+  /** Images the tool returned (a screenshot, a generated picture), kept as files on this PC. */
+  images?: ToolImage[]
   /** agent_run: the tool calls the agent made, in order. */
   steps?: ToolStep[]
+  /** agent_run, agent_message: the sub-agent it started or talked to (Chat.agents). */
+  agent?: string
+  /** session_start, session_message, session_stop: the sub-session (a chat) it started or talked to. */
+  session?: string
   /** An MCP App: the tool's own interface, shown with its result. */
   app?: McpAppRef
 }
@@ -248,6 +259,42 @@ export interface ThinkingPart {
 export interface SteerPart {
   type: 'steer'
   text: string
+  /** A sub-agent's or sub-session's answer (or a parent chat's message) that arrived while the reply was working, not the user's words. */
+  agent?: AgentRef
+}
+
+/**
+ * Who sent a message that isn't the user's: a sub-agent of this chat, a
+ * sub-session (a chat this one started), or the parent chat that started this one.
+ */
+export interface AgentRef {
+  /** The sub-agent's id, or the chat's. */
+  id: string
+  name: string
+  kind?: 'session' | 'parent'
+}
+
+/**
+ * A sub-agent the model started with agent_run: its own conversation with a
+ * model, kept with the chat. The model can run it in the background and keep
+ * talking to it (agent_message); the chat window shows it in the side panel.
+ */
+export interface SubAgent {
+  id: string
+  /** A few words for the panel ("Check the API docs"). */
+  name: string
+  model: string
+  /** Only reading and looking things up (plan mode, or the model asked). */
+  readOnly?: boolean
+  /** Runs while the main reply carries on; its answer comes back as a message. */
+  background?: boolean
+  status: 'running' | 'done' | 'error' | 'stopped'
+  /** Its conversation: the tasks and messages it was given, and its replies with their tool calls. */
+  messages: ChatMessage[]
+  /** The main reply that started it. */
+  parentMessageId: string
+  createdAt: number
+  updatedAt: number
 }
 
 /** An assistant reply in the order it happened: text, tool, text, tool, ... */
@@ -294,6 +341,13 @@ export interface ChatMessage {
   errorCode?: GenerationErrorCode
   /** Assistant messages: why generation was cancelled. */
   note?: string
+  /** Assistant messages: the app closed or crashed while it was being written; the chat offers Continue. */
+  interrupted?: boolean
+  /**
+   * Assistant messages being written: the cloud model turn in progress (its id, which the server keeps it under
+   * if the app is cut off) and where it starts in `parts` (how many parts, and the last one's text length).
+   */
+  round?: { id: string; parts: number; tail: number }
   /** Tools the reply used, in order. Kept with `parts` for plugins and older chats. */
   tools?: ChatToolCall[]
   /**
@@ -312,8 +366,6 @@ export interface ChatMessage {
   via?: { plugin: string; voice?: boolean; remote?: boolean }
   /** Assistant messages, while streaming: the tool call the model is writing ("Editing studio.py"). Never saved. */
   drafting?: string
-  /** Assistant messages: stopped at the tool-round cap and can be continued. */
-  toolLimit?: boolean
   /** Images and documents sent with it (or posted by a plugin). */
   attachments?: ChatAttachment[]
   /** Assistant messages a plugin posted itself, not written by a model. */
@@ -324,6 +376,8 @@ export interface ChatMessage {
   skill?: { name: string; instructions: string }
   /** User messages a hook sent (a Stop hook's feedback), not typed. */
   hook?: HookEvent
+  /** User messages carrying a sub-agent's or sub-session's answer (or a parent chat's message) to the model, not typed. */
+  agent?: AgentRef
   /** User messages that were edited: every version, each with the replies that followed it (‹ 1/2 ›). */
   versions?: MessageVersion[]
   /** Which of `versions` is showing. */
@@ -435,6 +489,10 @@ export interface Chat {
   loadedTools?: string[]
   /** Loaded tools sent in short form: the ones loaded before a compaction (tool_search restores one in full). */
   shortTools?: string[]
+  /** Sub-agents the model started in this chat, oldest first. */
+  agents?: SubAgent[]
+  /** A sub-session: the chat whose model started it (session_start), the reply that did, and that chat's title then. */
+  parent?: { chatId: string; messageId?: string; title: string }
 }
 
 /** Chosen in the chat box before a chat exists; goes with its first message. */
@@ -546,12 +604,14 @@ export interface ChatSummary {
   messageCount: number
   preview: string
   generating: boolean
+  /** A sub-session: the chat that started it. */
+  parent?: string
 }
 
 /** Streaming updates for one chat, broadcast to every window showing it. */
 export type ChatEvent =
   | { type: 'queue'; chatId: string; items: QueuedMessage[] }
-  | { type: 'steer'; chatId: string; messageId: string; text: string }
+  | { type: 'steer'; chatId: string; messageId: string; text: string; agent?: AgentRef }
   | { type: 'message'; chatId: string; message: ChatMessage }
   | { type: 'delta'; chatId: string; messageId: string; text: string }
   /** More of the model's thinking, streamed like `delta`. */
@@ -568,6 +628,8 @@ export type ChatEvent =
   | { type: 'status'; chatId: string; status: 'compacting' | null }
   /** The model is waiting for the user to allow a command or script (null: answered). */
   | { type: 'approval'; chatId: string; request: ApprovalRequest | null }
+  /** A sub-agent changed: `agent` without its messages, and the messages that changed (added or updated, by id). */
+  | { type: 'agent'; chatId: string; agent: Omit<SubAgent, 'messages'>; messages: ChatMessage[] }
 
 /** A shell command rule: `pattern` matches a whole command, `*` matching anything; a pattern ending in " *" also matches the command alone. */
 export interface CommandRule {
@@ -711,6 +773,8 @@ export interface Routine {
   model?: string
   /** A run notifies only when it calls notify_user (OpenClaw's heartbeat): "tell me if X changes" stays silent otherwise. */
   quiet?: boolean
+  /** When the run going now started; none while it isn't running. */
+  runningSince?: number
 }
 
 /** What the review after a long task proposes keeping. */

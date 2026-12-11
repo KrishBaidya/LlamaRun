@@ -76,7 +76,7 @@ export function HooksPage() {
           <CardTitle className="flex items-center gap-2">
             <Webhook className="size-4" /> When they run
           </CardTitle>
-          <CardDescription>A matcher (for the tool events) is a pattern of tool names: Llama Run's (run_command, write_file) or Claude Code's (Bash, Write|Edit).</CardDescription>
+          <CardDescription>Matchers are tool names, like run_command or Bash|Write.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
           {EVENTS.map(({ event, when }) => (
@@ -92,7 +92,7 @@ export function HooksPage() {
         <CardHeader>
           <CardTitle>hooks.json</CardTitle>
           <CardDescription>
-            Commands run in PowerShell, starting in the chat's folder; $env:CLAUDE_PROJECT_DIR and $env:LLAMARUN_CHAT_ID are set.
+            Runs in PowerShell in the chat's folder.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">

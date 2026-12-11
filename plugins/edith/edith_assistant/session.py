@@ -21,8 +21,6 @@ class ChatSession:
         self._chat_id: Optional[str] = None
         self._last_chat_id: Optional[str] = None
         self._last = 0.0
-        self.paused = False
-        """The last reply stopped at the tool-call limit and can be continued."""
         self.generating: Optional[str] = None
         """Chat id of a reply still being written, so it can be cancelled."""
 
@@ -32,7 +30,6 @@ class ChatSession:
         with self._lock:
             if self._chat_id and self.timeout and self._clock() - self._last > self.timeout:
                 self._chat_id = None
-                self.paused = False
             return self._chat_id
 
     @property
@@ -46,14 +43,12 @@ class ChatSession:
             self.generating = chat_id
             self._last = self._clock()
 
-    def finished(self, chat_id: str, paused: bool = False) -> None:
+    def finished(self, chat_id: str) -> None:
         with self._lock:
             self._chat_id = self._last_chat_id = chat_id
             self.generating = None
-            self.paused = paused
             self._last = self._clock()
 
     def reset(self) -> None:
         with self._lock:
             self._chat_id = None
-            self.paused = False

@@ -35,6 +35,7 @@ import { errorMessage } from '@/lib/utils'
 import { SidePane, type PaneView, type SidePaneHandle } from './SidePane'
 import { PlanSheet } from './PlanSheet'
 import { PANEL_TABS, SidePanel, type PanelTab } from './SidePanel'
+import { AgentPanel, OpenChat } from '@/components/chat/agentPanel'
 
 function initialChatId(): string | null {
   const m = /^#\/c\/(.+)$/.exec(window.location.hash)
@@ -99,10 +100,12 @@ export function ChatApp() {
     if (!inside) peekTimer.current = window.setTimeout(() => setPeek(null), 250)
   }, [])
   useEffect(() => () => window.clearTimeout(peekTimer.current), [])
-  // The side panel: Plan, Activity, Context.
+  // The side panel: Plan, Agents, Tasks, Changes, Files, Terminal, Previews.
   const [panelOpen, setPanelOpen] = useState(false)
   const [panelTab, setPanelTab] = useState<PanelTab>('plan')
-  const panelVisible = panelOpen && width >= PANEL_MIN_WIDTH
+  const [agentId, setAgentId] = useState<string | null>(null)
+  const panelAllowed = width >= PANEL_MIN_WIDTH
+  const panelVisible = panelOpen && panelAllowed
 
   const select = useCallback((id: string | null) => {
     setChatId(id)
@@ -110,7 +113,7 @@ export function ChatApp() {
     requestAnimationFrame(() => composer.current?.focus())
   }, [])
 
-  const { chat, busy, compacting, approval, send, compact, stop, retry, resume, error, queued, queue, steer, unqueue } = useChat(chatId, select)
+  const { chat, busy, compacting, approval, send, compact, stop, retry, error, queued, queue, steer, unqueue } = useChat(chatId, select)
 
   useEffect(() => {
     if (settings) setDraftModel((m) => m || settings.selectedModel)
@@ -239,6 +242,7 @@ export function ChatApp() {
     wasPlan.current = plan
     setPanelOpen(plan)
     setPanelTab('plan')
+    setAgentId(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
@@ -273,6 +277,13 @@ export function ChatApp() {
     setPanelTab('plan')
     setPanelOpen(true)
   }, [])
+  // An agent pill or answer in the chat opens that sub-agent in the side panel.
+  const openAgent = useCallback((agent: string) => {
+    setAgentId(agent)
+    setPanelTab('agents')
+    setPanelOpen(true)
+  }, [])
+  const agentPanel = useMemo(() => (panelAllowed ? { open: openAgent, agents: chat?.agents ?? [] } : null), [panelAllowed, openAgent, chat?.agents])
 
   const composerEl = (
     <ChatComposer
@@ -373,12 +384,13 @@ export function ChatApp() {
               ) : hasThread ? (
                 <>
                   <McpAppFullScreen>
+                    <AgentPanel.Provider value={agentPanel}>
+                    <OpenChat.Provider value={select}>
                     <MessageList
                       chatId={chat!.id}
                       messages={chat!.messages}
                       busy={busy}
                       onRetry={retry}
-                      onContinue={resume}
                       compaction={chat!.compaction}
                       compacting={compacting}
                       approval={approval}
@@ -386,6 +398,8 @@ export function ChatApp() {
                       planInPanel={panelVisible && panelTab === 'plan'}
                       className="[mask-image:linear-gradient(to_bottom,black_calc(100%-28px),transparent)]"
                     />
+                    </OpenChat.Provider>
+                    </AgentPanel.Provider>
                   </McpAppFullScreen>
                   {/* The box sits under the thread: messages end above it and never scroll behind it. */}
                   <div className="shrink-0 px-6 pb-4">{composerEl}</div>
@@ -396,7 +410,18 @@ export function ChatApp() {
             </main>
 
             {panelVisible && (
-              <SidePanel tab={panelTab} onTab={setPanelTab} messages={chat?.messages ?? []} approval={approval} planMode={plan} project={project} />
+              <SidePanel
+                tab={panelTab}
+                onTab={setPanelTab}
+                chat={hasThread ? chat : null}
+                chats={chats ?? []}
+                approval={approval}
+                planMode={plan}
+                project={project}
+                agentId={agentId}
+                onAgent={setAgentId}
+                onOpenChat={select}
+              />
             )}
             <McpAppSidePanel />
 
@@ -426,9 +451,8 @@ export function ChatApp() {
 }
 
 function PanelTabIcon({ tab }: { tab: PanelTab }) {
-  if (tab === 'plan') return <ListTodo className="size-[13px] text-primary" />
-  if (tab === 'activity') return <Wrench className="size-[13px] text-primary" />
-  return <Folder className="size-[13px] text-primary" />
+  const Icon = PANEL_TABS.find((t) => t.id === tab)?.icon ?? ListTodo
+  return <Icon className="size-[13px] text-primary" />
 }
 
 /** The middle of the bar: the chat's title and project, then More and Share (and the side panel toggle). */
@@ -517,7 +541,7 @@ function ChatTitle({
         </>
       )}
       {!panelOpen && (
-        <BarButton title="Open the side panel: plan, activity, context" onClick={onOpenPanel}>
+        <BarButton title="Open the side panel" onClick={onOpenPanel}>
           <PanelRight />
         </BarButton>
       )}

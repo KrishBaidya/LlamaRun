@@ -63,18 +63,18 @@ describe('computer-use turns with Ollama', () => {
     expect(toolMessages.at(-1)!.content).toBe('full state 3\n[image image/png]')
   })
 
-  it('runs more rounds than a normal chat when allowed', async () => {
-    ollama.rounds = 12
-    const out = await generateOllama('do a long task', { model: 'llama3', tools, maxToolRounds: 20 } as never)
+  it('runs as many rounds as the model needs', async () => {
+    ollama.rounds = 40
+    const out = await generateOllama('do a long task', { model: 'llama3', tools } as never)
     expect(out).toBe('Done.')
-    expect(ollama.requests).toHaveLength(13)
+    expect(ollama.requests).toHaveLength(41)
   })
 })
 
 describe('computer-use turns with cloud models', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  it('cuts older window states from later requests, sends only the newest screenshot, and honours the step cap', async () => {
+  it('cuts older window states from later requests, and sends only the newest screenshot', async () => {
     const requests: { role: string; content: string; images?: unknown[] }[][] = []
     vi.stubGlobal(
       'fetch',
@@ -82,13 +82,13 @@ describe('computer-use turns with cloud models', () => {
         const body = JSON.parse(String(init.body)) as { messages: { role: string; content: string; images?: unknown[] }[]; Tools?: unknown }
         requests.push(body.messages)
         const n = requests.length
-        const part = body.Tools ? { text: { type: 'tool-call', toolCallId: `c${n}`, toolName: 'look', input: { n } } } : { text: { type: 'text-delta', text: 'Done.' } }
+        const part = n < 4 ? { text: { type: 'tool-call', toolCallId: `c${n}`, toolName: 'look', input: { n } } } : { text: { type: 'text-delta', text: 'Done.' } }
         return new Response(JSON.stringify(part) + JSON.stringify({ done: 'True' }), { status: 200 })
       })
     )
-    const out = await generateCloud('go', { model: 'gemini-2.5-flash', token: 't', tools, maxToolRounds: 3, vision: true } as never)
+    const out = await generateCloud('go', { model: 'gemini-2.5-flash', token: 't', tools, vision: true } as never)
     expect(out).toBe('Done.')
-    // Three rounds with tools, then one without, so the model answers.
+    // Three rounds of tool calls, then the answer.
     expect(requests).toHaveLength(4)
     const results = requests.at(-1)!.filter((m) => m.role === 'tool')
     expect(results.map((m) => m.content)).toEqual(['old state 1', 'old state 2', 'full state 3\n[image image/png]'])

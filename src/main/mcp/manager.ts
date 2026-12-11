@@ -101,6 +101,10 @@ export interface McpToolResult {
   superseded?: string
   /** agent_run: the calls the agent made, shown in the tool card. */
   steps?: import('@shared/types').ToolStep[]
+  /** agent_run, agent_message: the sub-agent's id, so the card can open it in the side panel. */
+  agent?: string
+  /** session_*: the sub-session's chat id, so the card can open it. */
+  session?: string
   /** The tool has an MCP App: shown with the result. */
   app?: McpAppRef
 }

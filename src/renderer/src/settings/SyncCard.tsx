@@ -56,10 +56,7 @@ export function SyncCard() {
       <CardHeader className="pb-2">
         <CardTitle>Sync</CardTitle>
         <CardDescription>
-          Your settings, chats, skills, MCP servers you reach at a web address, and plugins from the store are saved to your account, so every computer you sign in
-          on has them. Local MCP servers (ones that run a command) and plugins built on this computer stay on this computer. Keys, tokens, plugin data and what
-          may run without asking stay on each computer too; a store plugin asks for its permissions on each computer, and a synced skill's scripts don't run until
-          you open the skill there.
+          Settings, chats, skills and store plugins follow your account. Keys, local servers and plugin data stay on each computer.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col">
@@ -71,7 +68,7 @@ export function SyncCard() {
         {!!status.localChats && (
           <SettingRow
             title={`${status.localChats} chat${status.localChats === 1 ? '' : 's'} on this computer only`}
-            description="Only local models answered in them, so they weren’t uploaded. Sync them to have them everywhere."
+            description="Answered by local models, so not uploaded."
           >
             <Button disabled={busy} onClick={() => void run(() => api.sync.localChats(), true)}>
               <CloudUpload /> Sync them

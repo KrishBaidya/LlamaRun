@@ -363,7 +363,7 @@ function AutoUpdate() {
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium">Update verified plugins automatically</div>
         <div className="text-xs text-muted-foreground">
-          Daily, when the new version asks for nothing more. The version it replaces is kept, and put back if the new one doesn’t load.
+          When it asks for nothing new. Rolls back if it fails.
         </div>
       </div>
       <Button variant="outline" size="sm" disabled={checking} onClick={() => void check()}>
@@ -415,7 +415,7 @@ function MarketplaceBrowse({ market, error, reload }: { market: MarketplacePlugi
   if (!market.length)
     return (
       <EmptyState icon={<Blocks />} title="No plugins in the marketplace yet">
-        Build your own with the llamarun SDK (docs/plugin-sdk.md), or install one from disk on the Installed tab.
+        Build one with the SDK, or install from disk.
       </EmptyState>
     )
   return (
@@ -479,7 +479,7 @@ export function PluginsPage() {
     <Page>
       <PageHeader
         title="Plugins"
-        description="Extend Llama Run with Python plugins. Each one runs on the bundled Python in its own sandbox, with only the permissions you allow."
+        description="Add tools and panels to Llama Run."
       />
       <Tabs defaultValue="installed">
         <TabsList>

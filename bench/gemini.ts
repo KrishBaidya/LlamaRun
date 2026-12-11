@@ -4,11 +4,11 @@
  * benchmarks. Everything else is the app's: the tool specs, the shared tool
  * runner, tool results as real turns with the newest screenshot inside the
  * function response (as the server sends them), pruning of superseded window
- * states, low thinking for computer-use steps, the step
- * cap with a last round without tools, and paragraph breaks between rounds.
+ * states, low thinking for computer-use steps, no cap on tool rounds, and
+ * paragraph breaks between rounds.
  */
 import { keepNewestImages, toolTurn, type Turn } from '../src/main/llm/conversation'
-import { MAX_TOOL_ROUNDS, type GenerateOptions } from '../src/main/llm/types'
+import type { GenerateOptions } from '../src/main/llm/types'
 import { SupersededResults, toolSpecs } from '../src/main/llm/toolPayload'
 import { joinRound, runToolCalls } from '../src/main/llm/toolRun'
 
@@ -73,7 +73,6 @@ export async function generateGemini(
   const turns: Turn[] = [{ role: 'user', content: prompt }]
   const raw = new Map<Turn, Part[]>()
   const declarations = opts.tools ? toolSpecs(opts.tools.tools).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })) : []
-  const maxRounds = opts.maxToolRounds ?? MAX_TOOL_ROUNDS
   const superseded = new SupersededResults()
   let output = ''
   let seq = 0
@@ -84,8 +83,7 @@ export async function generateGemini(
       ...(opts.system ? { systemInstruction: { parts: [{ text: opts.system }] } } : {}),
       ...(opts.thinking ? { generationConfig: { thinkingConfig: { thinkingLevel: opts.thinking === 'minimal' ? 'low' : opts.thinking } } } : {})
     }
-    // As in the app: the last round goes without tools so the model has to answer.
-    if (declarations.length && round < maxRounds) body.tools = [{ functionDeclarations: declarations }]
+    if (declarations.length) body.tools = [{ functionDeclarations: declarations }]
     const res = await fetchWithRetry(`${API}/${opts.model}:generateContent`, opts.apiKey, body, opts.signal)
     const data = (await res.json()) as {
       candidates?: { content?: Content; finishReason?: string }[]
@@ -107,9 +105,6 @@ export async function generateGemini(
     }
     const calls = content.parts.filter((p) => p.functionCall).map((p) => ({ id: `call_${++seq}`, name: p.functionCall!.name, args: { ...(p.functionCall!.args ?? {}) } }))
     if (!calls.length || !opts.tools) return output
-    // The app pauses here for the user to continue (cloud.ts); with nobody to ask, the run ends.
-    // Gemini can still call tools in the last round even though none were sent.
-    if (round >= maxRounds) return output
     const turn: Turn = { role: 'assistant', content: text, toolCalls: calls }
     raw.set(turn, content.parts)
     turns.push(turn)

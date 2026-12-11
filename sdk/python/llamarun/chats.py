@@ -41,7 +41,6 @@ __all__ = [
     "cancel",
     "clear_context",
     "compact",
-    "continue_",
     "get",
     "list",
     "open",
@@ -71,8 +70,6 @@ class ChatReply:
     error: Optional[str] = None
     model: Optional[str] = None
     tools: List[ToolUse] = field(default_factory=list)
-    paused: bool = False
-    """The model hit the tool-call limit. :func:`continue_` carries on where it stopped."""
 
     @property
     def ok(self) -> bool:
@@ -156,7 +153,6 @@ def _run(method: str, params: dict, on_token, on_tool, on_start) -> ChatReply:
         error=result.get("error"),
         model=result.get("model"),
         tools=[ToolUse(str(t.get("name", "")), str(t.get("server", ""))) for t in result.get("tools") or []],
-        paused=bool(result.get("paused")),
     )
 
 
@@ -199,21 +195,6 @@ def send(
     if instructions:
         params["instructions"] = str(instructions)
     return _run("chats.send", params, on_token, on_tool, on_start)
-
-
-def continue_(
-    chat_id: str,
-    *,
-    on_token: Optional[TokenHandler] = None,
-    on_tool: Optional[ToolHandler] = None,
-) -> ChatReply:
-    """Carry on a reply that stopped at the tool-call limit (``reply.paused``).
-
-    The tool calls the model had asked for run, then the saved conversation is
-    sent once: nothing already done is repeated. The new text is added to the
-    same reply; the returned ``text`` is the whole reply so far.
-    """
-    return _run("chats.continue", {"chat_id": chat_id}, on_token, on_tool, None)
 
 
 def cancel(chat_id: str) -> None:

@@ -16,3 +16,11 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`
 }
+
+/** A tool result without the "[image image/png]" lines that stand in for images shown apart. */
+export function withoutImageMarks(text: string): string {
+  return text
+    .replace(/^\[(?:image|audio)(?: [^\]\n]*)?\]$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}

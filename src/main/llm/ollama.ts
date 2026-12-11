@@ -2,25 +2,11 @@ import { Ollama, type Message, type Tool } from 'ollama'
 import type { ModelCapability, ModelInfo } from '@shared/types'
 import { OLLAMA_HOST } from '@shared/constants'
 import { CLEAR_RESULTS_AT, KEEP_RESULTS, resultStub } from './conversation'
-import { SupersededResults, toolResultImages, toolSpecs } from './toolPayload'
+import { keptWhole, SupersededResults, toolResultImages, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
-import {
-  GenerationError,
-  MAX_TOOL_ROUNDS,
-  toHistory,
-  toolResultToText,
-  type GenerateInput,
-  type GenerateOptions,
-  type ToolPause
-} from './types'
+import { GenerationError, toHistory, toolResultToText, type GenerateInput, type GenerateOptions } from './types'
 
 type ToolCall = NonNullable<Message['tool_calls']>[number]
-
-/** What an Ollama pause holds: the chat messages (ending with the assistant's tool request) and the calls not yet run. */
-interface OllamaPauseState {
-  messages: Message[]
-  pending: ToolCall[]
-}
 
 function isConnectionError(err: unknown): boolean {
   const e = err as { cause?: { code?: string }; code?: string; message?: string }
@@ -118,17 +104,14 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
   const onAbort = (): void => client.abort()
   opts.signal?.addEventListener('abort', onAbort)
 
-  const resumed = opts.resume?.backend === 'ollama' ? (opts.resume.state as OllamaPauseState) : undefined
-  const messages: Message[] = resumed
-    ? [...resumed.messages]
-    : [
-        ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
-        ...toHistory(input, opts.historyChars).map((m) => ({
-          role: m.role,
-          content: m.content,
-          ...(m.images?.length ? { images: m.images.map((i) => i.data) } : {})
-        }))
-      ]
+  const messages: Message[] = [
+    ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
+    ...toHistory(input, opts.historyChars).map((m) => ({
+      role: m.role,
+      content: m.content,
+      ...(m.images?.length ? { images: m.images.map((i) => i.data) } : {})
+    }))
+  ]
   // Read each round: the tools can change mid-reply (leaving plan mode).
   let toolsSupported = true
   const toolsNow = (): Tool[] | undefined =>
@@ -140,9 +123,8 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
       : undefined
 
   const bridge = opts.tools
-  const maxRounds = opts.maxToolRounds ?? MAX_TOOL_ROUNDS
   const superseded = new SupersededResults()
-  const results: { message: Message; name: string; cleared?: boolean }[] = []
+  const results: { message: Message; name: string; cleared?: boolean; whole?: boolean }[] = []
   const runTools = async (calls: ToolCall[]): Promise<void> => {
     if (!bridge) return
     const outcomes = await runToolCalls(
@@ -162,10 +144,10 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
         delete message.images
       })
       messages.push(message)
-      results.push({ message, name: call.name })
+      results.push({ message, name: call.name, ...(keptWhole(result) ? { whole: true } : {}) })
     }
     // Older results become stubs in one batch once they pile up (see clearOldResults).
-    const older = results.slice(0, Math.max(0, results.length - KEEP_RESULTS)).filter((r) => !r.cleared)
+    const older = results.slice(0, Math.max(0, results.length - KEEP_RESULTS)).filter((r) => !r.cleared && !r.whole)
     if (older.reduce((n, r) => n + r.message.content.length, 0) >= CLEAR_RESULTS_AT) {
       for (const r of older) {
         r.message.content = resultStub(r.name, r.message.content, bridge?.tools.some((t) => t.name === r.name && (t.readOnly === true || t.readOnlyHint === true)) === true)
@@ -181,10 +163,8 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
   const think = opts.thinking ? { think: opts.thinking !== 'off' } : {}
   let output = ''
   try {
-    if (resumed) await runTools(resumed.pending)
     for (let round = 0; !opts.signal?.aborted; round++) {
-      // Without a way to pause, the last round goes without tools so the model has to answer.
-      const roundTools = opts.onPause || round < maxRounds ? toolsNow() : undefined
+      const roundTools = toolsNow()
       let stream
       try {
         stream = await client.chat({ model: opts.model, messages, tools: roundTools, stream: true, options, ...think })
@@ -216,11 +196,6 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
 
       if (!toolCalls.length || !bridge) return output
       messages.push({ role: 'assistant', content, tool_calls: toolCalls })
-      if (round >= maxRounds) {
-        const state: OllamaPauseState = { messages: [...messages], pending: toolCalls }
-        opts.onPause?.({ backend: 'ollama', model: opts.model, state } satisfies ToolPause)
-        return output
-      }
       await runTools(toolCalls)
       const note = opts.steer?.()
       if (note) messages.push({ role: 'user', content: note })

@@ -69,14 +69,6 @@ export function planOf(messages: ChatMessage[], approval: ApprovalRequest | null
   return { text, title: text.trim() ? planTitle(text) : 'Plan', steps, pending }
 }
 
-export interface ActivityItem {
-  id: string
-  name: string
-  server: string
-  hint: string
-  status: ToolPart['status']
-}
-
 /** A short hint of what a tool call was about: its first text argument. */
 export function argHint(args: ToolPart['args']): string {
   const value = Object.values(args ?? {}).find((v) => typeof v === 'string' && v.trim()) as string | undefined
@@ -85,27 +77,45 @@ export function argHint(args: ToolPart['args']): string {
   return line.length > 60 ? `${line.slice(0, 59)}…` : line
 }
 
-/** Every tool call in the chat, latest first (the Activity tab). */
-export function activityOf(messages: ChatMessage[], limit = 40): ActivityItem[] {
-  return toolParts(messages)
-    .filter((p) => p.name !== 'todo_update')
-    .slice(-limit)
-    .reverse()
-    .map((p) => ({ id: p.id, name: p.name, server: p.server, hint: argHint(p.args), status: p.status }))
-}
-
 const PATH_KEYS = ['path', 'file', 'file_path', 'filePath', 'filename']
+const WRITE_TOOLS = /^(write_file|edit_file|create_file|delete_file|move_file|apply_patch)$/
 
-/** What the chat is working with (the Context tab): its folder, files the tools touched, MCP servers used. */
-export function contextOf(messages: ChatMessage[], project: string | undefined): { folder?: string; files: string[]; servers: string[] } {
-  const files = new Set<string>()
-  const servers = new Set<string>()
+/** The files the chat's tools read or changed (the Files tab), latest last; changed ones marked. */
+export function filesOf(messages: ChatMessage[]): { path: string; changed: boolean }[] {
+  const files = new Map<string, boolean>()
   for (const p of toolParts(messages)) {
-    if (p.server && p.server !== BUILTIN_SERVER) servers.add(p.server)
+    // A search's path is where it looked (often a folder), not a file it used.
+    if (/grep|glob|search|find|list/.test(p.name)) continue
     for (const key of PATH_KEYS) {
       const v = p.args?.[key]
-      if (typeof v === 'string' && v.trim() && v.length < 260) files.add(v.trim())
+      if (typeof v !== 'string' || !v.trim() || v.length >= 260) continue
+      const path = v.trim()
+      const changed = files.get(path) || WRITE_TOOLS.test(p.name)
+      files.delete(path)
+      files.set(path, changed)
     }
   }
-  return { folder: project, files: [...files].slice(-24), servers: [...servers] }
+  return [...files].slice(-60).map(([path, changed]) => ({ path, changed }))
+}
+
+/** The latest to-do list (the Tasks tab). */
+export function tasksOf(messages: ChatMessage[]): { text: string; status: StepStatus }[] {
+  const todo = toolParts(messages).filter((p) => p.name === 'todo_update').at(-1)
+  return todo ? todoItems(todo) : []
+}
+
+/** The commands the chat ran, oldest first (the Terminal tab). */
+export function commandsOf(messages: ChatMessage[], limit = 30): { id: string; command: string; output: string; status: ToolPart['status'] }[] {
+  return toolParts(messages)
+    .filter((p) => p.name === 'run_command' && typeof p.args?.command === 'string')
+    .slice(-limit)
+    .map((p) => ({ id: p.id, command: String(p.args!.command), output: p.result ?? '', status: p.status }))
+}
+
+/** Tool calls that returned pictures, latest first (the Previews tab). */
+export function previewsOf(messages: ChatMessage[], limit = 30): ToolPart[] {
+  return toolParts(messages)
+    .filter((p) => p.images?.length)
+    .slice(-limit)
+    .reverse()
 }

@@ -338,14 +338,14 @@ def test_chat_send_streams_in_order(fake):
         ]:
             chats._deliver({"stream": stream, **msg})
         return {"chat_id": "c1", "message_id": "m1", "text": "Hello", "status": "done",
-                "tools": [{"name": "get_weather", "server": "wx"}], "paused": False}
+                "tools": [{"name": "get_weather", "server": "wx"}]}
 
     fake.results["chats.send"] = host
     tokens, tools, started = [], [], []
     reply = chats.send("hi", instructions="Be brief", voice=True,
                        on_token=tokens.append, on_tool=tools.append, on_start=started.append)
     assert tokens == ["Hel", "lo"] and started == ["c1"] and tools[0].name == "get_weather"
-    assert reply.ok and reply.text == "Hello" and reply.chat_id == "c1" and not reply.paused
+    assert reply.ok and reply.text == "Hello" and reply.chat_id == "c1"
     sent = [c for m, c in fake.calls if m == "chats.send"][0]
     assert sent["instructions"] == "Be brief" and sent["voice"] is True and "chat_id" not in sent
     assert chats._streams == {}

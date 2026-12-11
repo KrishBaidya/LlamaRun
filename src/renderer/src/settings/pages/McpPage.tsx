@@ -442,7 +442,7 @@ export function McpPage() {
   const tab = params.get('tab') === 'available' ? 'available' : 'installed'
   return (
     <Page wide>
-      <PageHeader title="MCP Servers" description="Connect Model Context Protocol servers to give models and plugins new tools." />
+      <PageHeader title="MCP Servers" description="Connect MCP servers for new tools." />
       <Tabs value={tab} onValueChange={(v) => setParams(v === 'available' ? { tab: v } : {}, { replace: true })}>
         <TabsList>
           <TabsTrigger value="installed">Installed MCP Servers</TabsTrigger>

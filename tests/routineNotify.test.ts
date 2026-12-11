@@ -14,7 +14,7 @@ vi.mock('electron', async (importOriginal) => ({
 vi.mock('../src/main/windows/chat', () => ({ openChatWindow: () => undefined }))
 
 /** What the fake run does: maybe call notify_user, then reply. */
-const run = vi.hoisted(() => ({ notify: null as string | null }))
+const run = vi.hoisted(() => ({ notify: null as string | null, hang: null as Promise<void> | null, stop: null as (() => void) | null, stopped: false }))
 vi.mock('../src/main/chats/service', async () => {
   const { callBuiltinTool } = await import('../src/main/assistant/builtins')
   return {
@@ -23,20 +23,28 @@ vi.mock('../src/main/chats/service', async () => {
         chatId: 'routine-chat',
         done: (async () => {
           if (run.notify) await callBuiltinTool('notify_user', { text: run.notify }, { chatId: 'routine-chat' })
-          return { status: 'done', content: 'Nothing new on the page.' }
+          if (run.hang) await run.hang
+          return { status: run.stopped ? 'cancelled' : 'done', content: 'Nothing new on the page.' }
         })()
-      })
+      }),
+      cancel: () => {
+        run.stopped = true
+        run.stop?.()
+      }
     }
   }
 })
 
-const { runRoutine } = await import('../src/main/routines/scheduler')
+const { runRoutine, stopRoutine } = await import('../src/main/routines/scheduler')
 const { routineStore } = await import('../src/main/routines/store')
 const { builtinTools } = await import('../src/main/assistant/builtins')
 
 beforeEach(() => {
   shown.length = 0
   run.notify = null
+  run.hang = null
+  run.stop = null
+  run.stopped = false
 })
 
 describe('routine notifications', () => {
@@ -58,5 +66,22 @@ describe('routine notifications', () => {
     const r = routineStore.add('summarise the news', 'daily 9:00')
     await runRoutine(r)
     expect(shown).toEqual(['Nothing new on the page.'])
+  })
+
+  it('a run still going when due again is reported once and shows as running, and Stop ends it', async () => {
+    run.hang = new Promise<void>((resolve) => (run.stop = resolve))
+    const r = routineStore.add('build the site', 'every 1h')
+    const first = runRoutine(r)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(routineStore.get(r.id)!.runningSince).toBeTypeOf('number')
+    // Due again, twice: the user hears once, and the schedule moves on.
+    await runRoutine(routineStore.get(r.id)!)
+    await runRoutine(routineStore.get(r.id)!)
+    expect(shown.filter((b) => b.startsWith('Still running since'))).toHaveLength(1)
+    expect(routineStore.get(r.id)!.next).toBeGreaterThan(Date.now())
+    stopRoutine(r.id)
+    await first
+    expect(routineStore.get(r.id)!.runningSince).toBeUndefined()
+    expect(routineStore.get(r.id)!.lastStatus).toBe('stopped')
   })
 })

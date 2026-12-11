@@ -107,7 +107,7 @@ export function MemoryPage() {
     <Page>
       <PageHeader
         title="Memory"
-        description="What your AI knows about you. It sees these on every message, and saves, corrects or forgets them as you chat."
+        description="What your AI knows about you."
         actions={
           items?.length ? (
             <Button
@@ -124,7 +124,7 @@ export function MemoryPage() {
       />
       <Card>
         <CardContent className="divide-y py-0">
-          <SettingRow title="Use memory" description="Turn off to stop the AI reading or changing memories. Nothing is deleted.">
+          <SettingRow title="Use memory" description="Off: the AI ignores memories. Nothing is deleted.">
             <Switch checked={on} onCheckedChange={(v) => void update({ memoryEnabled: v })} />
           </SettingRow>
         </CardContent>
@@ -151,7 +151,7 @@ export function MemoryPage() {
           </div>
           {items && !items.length ? (
             <EmptyState icon={<Brain />} title="Nothing yet">
-              As you chat, the AI saves lasting facts about you here: your name, work, preferences and projects.
+              Facts about you show up here as you chat.
             </EmptyState>
           ) : (
             <div className="divide-y">{items?.map((m) => <MemoryRow key={m.id} item={m} />)}</div>

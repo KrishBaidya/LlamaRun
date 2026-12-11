@@ -117,6 +117,9 @@ async function main(): Promise<void> {
     writeFileSync(values.out!, JSON.stringify(result, null, 2))
     return result
   }
+  // The app has no step cap; the bench stops a run at --max-steps tool calls so one task can't run up the bill.
+  const maxSteps = Number(values['max-steps'])
+  const stop = new AbortController()
   const bridge: ToolBridge = {
     tools: computer.tools(),
     sequential: isComputerTool,
@@ -126,6 +129,10 @@ async function main(): Promise<void> {
       const result = await computer.call(name, args, { screenshots: vision })
       steps.push({ tool: name, args, ms: Math.round(performance.now() - start), isError: Boolean(result.isError), result: toolResultToText(result, 2000) })
       save()
+      if (steps.length >= maxSteps && !stop.signal.aborted) {
+        error = `Stopped after ${maxSteps} steps`
+        stop.abort()
+      }
       return result
     }
   }
@@ -136,7 +143,7 @@ async function main(): Promise<void> {
     model,
     tools: bridge,
     system: computerInstructions(),
-    maxToolRounds: Number(values['max-steps']),
+    signal: stop.signal,
     vision,
     ...(model.startsWith('script/') ? {} : { thinking: 'low' as const })
   }

@@ -16,7 +16,6 @@ from .speech_text import command_for
 
 # Settings that apply to the next question without restarting the microphone and models.
 LIVE_SETTINGS = {"model", "instructions", "use_tools", "save_chats", "conversation_timeout_minutes", "notifications"}
-TOOL_LIMIT_NOTE = "I've used a lot of tools on this one. Say continue and I'll keep going."
 
 
 class Edith(llamarun.Plugin):
@@ -235,10 +234,6 @@ class Edith(llamarun.Plugin):
             key = self.config.shortcut.replace("CommandOrControl", "Ctrl")
             return f"Okay, I'll stop listening. Press {key} when you need me." if key else "Okay, I'll stop listening."
         chat_id = self.session.chat_id
-        if command == "continue" and self.session.paused and chat_id:
-            # Carries on where the tool-call limit stopped it, without redoing anything.
-            self.session.started(chat_id)
-            return self._ask(text, lambda **kw: chats.continue_(chat_id, **kw), on_token)
         cfg = self.config
         return self._ask(text, lambda **kw: chats.send(
             text,
@@ -264,7 +259,7 @@ class Edith(llamarun.Plugin):
         return self._finish(question, reply, on_token)
 
     def _finish(self, question: str, reply: chats.ChatReply, on_token) -> Optional[str]:
-        self.session.finished(reply.chat_id, paused=reply.paused)
+        self.session.finished(reply.chat_id)
         if reply.status == "cancelled":
             return None
         if reply.status == "error":
@@ -273,9 +268,6 @@ class Edith(llamarun.Plugin):
             on_token(message)
             return message
         text = reply.text
-        if reply.paused:
-            on_token(("\n\n" if text else "") + TOOL_LIMIT_NOTE)
-            text = f"{text}\n\n{TOOL_LIMIT_NOTE}".strip()
         if not text.strip():
             text = "Done."
             on_token(text)

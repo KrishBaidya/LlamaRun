@@ -6,12 +6,13 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { McpToolInfo } from '@shared/types'
 import type { McpToolResult } from '../mcp/manager'
-import { toolResultToText } from '../llm/toolPayload'
+import { keptWhole, toolResultToText } from '../llm/toolPayload'
 import type { ToolBridge } from '../llm/types'
 import { pythonExecutable } from '../paths'
 import { skillWorkspace } from '../skills/store'
 import { askApproval } from './approval'
 import { commandEnv } from './builtins'
+import { killTree } from './processes'
 
 /**
  * Code mode, like Hermes' execute_code and OpenCode's Code Mode: the model
@@ -26,11 +27,6 @@ import { commandEnv } from './builtins'
  */
 
 export const RUN_CODE = 'run_code'
-/** How long a script may run unless the call says otherwise. */
-const DEFAULT_TIMEOUT_S = 300
-const MAX_TIMEOUT_S = 600
-/** Tool calls one script may make. */
-export const MAX_TOOL_CALLS = 50
 /** What of a tool's result a script gets back. */
 const MAX_RESULT_CHARS = 100_000
 /** What of the script's output the model gets: head and tail, under what it's shown of a tool result. */
@@ -40,12 +36,12 @@ const OUTPUT_TAIL = 5000
 export const RUN_CODE_TOOL: McpToolInfo = {
   name: RUN_CODE,
   server: 'Llama Run',
-  description: `Run a Python script with Llama Run's bundled Python, in the skill workspace folder. It can call your other tools as functions with keyword arguments: \`from llamarun_tools import read_file, render_html\`, then \`text = read_file(path="notes.txt")\` returns what the tool returns as text; a failed call raises llamarun_tools.ToolError. Only what the script prints comes back to you, so loops and multi-step work cost one call. Limits: ${DEFAULT_TIMEOUT_S / 60} minutes (timeout can raise it to ${MAX_TIMEOUT_S / 60}), ${MAX_TOOL_CALLS} tool calls.`,
+  description: `Run a Python script with Llama Run's bundled Python, in the skill workspace folder. It can call your other tools as functions with keyword arguments: \`from llamarun_tools import read_file, render_html\`, then \`text = read_file(path="notes.txt")\` returns what the tool returns as text; a failed call raises llamarun_tools.ToolError. Only what the script prints comes back to you, so loops and multi-step work cost one call. It runs until it finishes, however long that takes.`,
   inputSchema: {
     type: 'object',
     properties: {
       code: { type: 'string', description: 'The Python script.' },
-      timeout: { type: 'integer', description: `Seconds before it is stopped (default ${DEFAULT_TIMEOUT_S}, at most ${MAX_TIMEOUT_S}).` }
+      timeout: { type: 'integer', description: 'Seconds before it is stopped, if you want it to stop early. By default it runs until it ends.' }
     },
     required: ['code']
   }
@@ -125,20 +121,24 @@ export interface CodeContext {
   chatId?: string
   /** The chat's project folder: the script runs there. */
   project?: string
+  /** The reply's (or sub-agent's) stop: it ends the script and its tool calls. */
+  signal?: AbortSignal
 }
 
 /** Runs the model's script; `tools` are the chat's tools it may call (run_code itself excluded). */
 export async function runCode(args: Record<string, unknown>, tools: ToolBridge, context: CodeContext): Promise<McpToolResult> {
   const code = typeof args.code === 'string' ? args.code : ''
   if (!code.trim()) throw new Error('"code" is required')
-  const timeout = Math.max(5, Math.min(MAX_TIMEOUT_S, Math.floor(Number(args.timeout) || DEFAULT_TIMEOUT_S)))
+  // No time limit unless the model sets one; stopping the reply ends the script.
+  const timeout = Number(args.timeout) > 0 ? Math.max(1, Math.floor(Number(args.timeout))) : undefined
+  if (context.signal?.aborted) throw new Error('Stopped')
   if (!(context.chatId && allowedChats.has(context.chatId))) {
     const answer = await askApproval(context.chatId, {
       title: 'Run this Python code?',
       command: code,
       detail: `In ${context.project ?? skillWorkspace()}. It can call Llama Run's tools; any that ask before acting still ask.`,
       alwaysLabel: 'Allow code for this chat'
-    })
+    }, context.signal)
     if (answer === 'deny') throw new Error('The user denied this code. Ask them how to continue.')
     if (answer === 'always' && context.chatId) allowedChats.add(context.chatId)
   }
@@ -152,6 +152,7 @@ export async function runCode(args: Record<string, unknown>, tools: ToolBridge, 
   writeFileSync(script, code, 'utf8')
 
   const token = randomBytes(24).toString('hex')
+  /** Counted for the report; a script may make as many as it needs. */
   let calls = 0
   const sockets = new Set<Socket>()
   const server = createServer((socket) => {
@@ -173,10 +174,10 @@ export async function runCode(args: Record<string, unknown>, tools: ToolBridge, 
           }
           const name = byPython.get(String(message.name ?? ''))
           if (!name) throw new Error(`No tool called ${String(message.name)}. Tools: ${names.join(', ')}`)
-          if (++calls > MAX_TOOL_CALLS) throw new Error(`This script already made ${MAX_TOOL_CALLS} tool calls, the most one script may make.`)
-          const result = await tools.call(name, message.arguments ?? {})
+          calls++
+          const result = await tools.call(name, message.arguments ?? {}, { signal: context.signal })
           // A failure arrives as ToolError, so the text needs no "Tool error:" in front.
-          const text = toolResultToText({ ...result, isError: false }, MAX_RESULT_CHARS)
+          const text = toolResultToText({ ...result, isError: false }, keptWhole(result) ? Infinity : MAX_RESULT_CHARS)
           socket.write(`${JSON.stringify(result.isError ? { id, error: text } : { id, text })}\n`)
         } catch (err) {
           socket.write(`${JSON.stringify({ id, error: (err as Error).message })}\n`)
@@ -197,24 +198,34 @@ export async function runCode(args: Record<string, unknown>, tools: ToolBridge, 
       let out = ''
       let err = ''
       let timedOut = false
-      const timer = setTimeout(() => {
-        timedOut = true
-        proc.kill()
-      }, timeout * 1000)
+      let stopped = false
+      const timer = timeout
+        ? setTimeout(() => {
+            timedOut = true
+            killTree(proc)
+          }, timeout * 1000)
+        : undefined
+      const stop = (): void => {
+        stopped = true
+        killTree(proc)
+      }
+      context.signal?.addEventListener('abort', stop, { once: true })
       proc.stdout.on('data', (d) => (out += d))
       proc.stderr.on('data', (d) => (err += d))
       proc.on('error', (e) => {
         clearTimeout(timer)
+        context.signal?.removeEventListener('abort', stop)
         fail(e)
       })
       proc.on('close', (code) => {
         clearTimeout(timer)
-        done({ stdout: out, stderr: err, exitCode: code, timedOut })
+        context.signal?.removeEventListener('abort', stop)
+        done({ stdout: out, stderr: err, exitCode: code, timedOut: timedOut || stopped })
       })
       proc.stdin.end()
     })
     const parts = [
-      timedOut ? `Stopped after ${timeout} seconds.` : `exit code: ${exitCode}`,
+      timedOut ? (context.signal?.aborted ? 'Stopped.' : `Stopped after ${timeout} seconds.`) : `exit code: ${exitCode}`,
       stdout.trim() ? clip(stdout.trim()) : '(nothing printed)',
       stderr.trim() && (exitCode !== 0 || timedOut) ? `stderr:\n${clip(stderr.trim())}` : '',
       calls ? `(${calls} tool call${calls === 1 ? '' : 's'})` : ''

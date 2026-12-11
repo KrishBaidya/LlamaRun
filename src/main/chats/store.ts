@@ -2,9 +2,27 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import type { Chat, ChatSummary } from '@shared/types'
+import type { Chat, ChatMessage, ChatSummary } from '@shared/types'
 import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
+import { pruneToolImages, removeToolImages, toolImageIds } from './toolImages'
+
+/** A chat's messages and its sub-agents'. */
+const messagesOf = (chat: Chat): ChatMessage[] => [...chat.messages, ...(chat.agents ?? []).flatMap((a) => a.messages)]
+
+/** The attachment folders a chat's messages use, edited versions' included. */
+function attachmentIdsOf(messages: ChatMessage[]): Set<string> {
+  const pending = [...messages]
+  const ids = new Set<string>()
+  while (pending.length) {
+    const message = pending.pop()!
+    for (const item of [message, ...(message.versions ?? [])]) {
+      for (const a of item.attachments ?? []) if (a.path && /^[\w-]{1,128}$/.test(a.id)) ids.add(a.id)
+    }
+    for (const version of message.versions ?? []) pending.push(...(version.tail ?? []))
+  }
+  return ids
+}
 
 const TITLE_LENGTH = 60
 
@@ -39,12 +57,22 @@ class ChatStore extends EventEmitter<{ changed: [] }> {
       const chat = readJson<Chat | null>(join(this.dir, file), null)
       if (chat?.id && Array.isArray(chat.messages)) {
         // A crash mid-stream leaves "streaming" messages behind; close them out.
-        for (const m of chat.messages) if (m.status === 'streaming') m.status = 'cancelled'
-        // Paused tool runs live in memory only, so they can't be continued after a restart.
-        for (const m of chat.messages) delete m.toolLimit
+        for (const m of chat.messages) {
+          if (m.status !== 'streaming') continue
+          m.status = 'cancelled'
+          m.interrupted = true
+        }
+        // Sub-agents stop with the app.
+        for (const a of chat.agents ?? []) {
+          if (a.status === 'running') a.status = 'stopped'
+          for (const m of a.messages) if (m.status === 'streaming') m.status = 'cancelled'
+        }
         this.chats.set(chat.id, chat)
       }
     }
+    // Tool images no saved chat uses (a plugin's unsaved chat, say) go a little after startup.
+    const chats = this.chats
+    setTimeout(() => pruneToolImages(new Set([...chats.values()].flatMap((c) => [...toolImageIds(messagesOf(c))]))), 60_000).unref?.()
     return this.chats
   }
 
@@ -62,7 +90,8 @@ class ChatStore extends EventEmitter<{ changed: [] }> {
           messageCount: c.messages.length,
           preview: (last?.content ?? '').slice(0, 120),
           generating: isGenerating(c.id),
-          ...(c.project ? { project: c.project } : {})
+          ...(c.project ? { project: c.project } : {}),
+          ...(c.parent ? { parent: c.parent.chatId } : {})
         }
       })
   }
@@ -96,17 +125,11 @@ class ChatStore extends EventEmitter<{ changed: [] }> {
   }
 
   delete(id: string): void {
-    // The attached files kept for the model go with the chat, edited versions' too. Only plain ids:
-    // an id is a folder name under Attachments, never a path (synced chats come from elsewhere).
-    const pending = [...(this.all().get(id)?.messages ?? [])]
-    const attachmentIds = new Set<string>()
-    while (pending.length) {
-      const message = pending.pop()!
-      for (const item of [message, ...(message.versions ?? [])]) {
-        for (const a of item.attachments ?? []) if (a.path && /^[\w-]{1,128}$/.test(a.id)) attachmentIds.add(a.id)
-      }
-      for (const version of message.versions ?? []) pending.push(...(version.tail ?? []))
-    }
+    // The attached files kept for the model go with the chat, edited versions' too, unless another chat
+    // (a sub-session forked from it, or its parent) has them too. Only plain ids: an id is a folder name
+    // under Attachments, never a path (synced chats come from elsewhere).
+    const attachmentIds = attachmentIdsOf(this.all().get(id)?.messages ?? [])
+    for (const other of this.all().values()) if (other.id !== id) for (const kept of attachmentIdsOf(other.messages)) attachmentIds.delete(kept)
     const root = resolve(userDataPath('Attachments'))
     for (const attachmentId of attachmentIds) {
       const dir = resolve(root, attachmentId)
@@ -115,6 +138,8 @@ class ChatStore extends EventEmitter<{ changed: [] }> {
     const chat = this.all().get(id)
     if (chat) this.deleted.add(chat)
     this.all().delete(id)
+    // Its tool images, unless a branch of it still shows them.
+    if (chat) removeToolImages(toolImageIds(messagesOf(chat)), new Set([...this.all().values()].flatMap((c) => [...toolImageIds(messagesOf(c))])))
     this.revisions.delete(id)
     rmSync(join(this.dir, `${id}.json`), { force: true })
     this.emit('changed')

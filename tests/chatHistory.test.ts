@@ -25,6 +25,11 @@ describe('historyFor', () => {
       { role: 'user', content: 'again' }
     ])
   })
+
+  it('keeps a reply the app closed on, so Continue carries on from it', () => {
+    const history = historyFor([msg('user', 'build it'), msg('assistant', 'Made the folder', { status: 'cancelled', interrupted: true }), msg('user', 'Continue')])
+    expect(history.map((m) => m.content)).toEqual(['build it', 'Made the folder', 'Continue'])
+  })
 })
 
 describe('titleFrom', () => {

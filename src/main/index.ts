@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { app, dialog, nativeImage, Notification } from 'electron'
+import { app, BrowserWindow, dialog, nativeImage, Notification } from 'electron'
 import type { ChatEvent } from '@shared/types'
 import { readDocument } from './attachments/read'
 import { PROTOCOL } from '@shared/constants'
@@ -162,9 +162,34 @@ if (process.argv.includes(UNINSTALL_SHORTCUTS_ARG)) {
   app.on('window-all-closed', () => {})
 
   let shuttingDown = false
+  let finishing = false
   app.on('before-quit', (e) => {
+    if (shuttingDown) return markQuitting()
+    // A reply still being written can finish first, with the windows hidden (it stays in the tray).
+    if (!finishing && chatService.working() > 0) {
+      e.preventDefault()
+      const choice = dialog.showMessageBoxSync({
+        type: 'question',
+        title: 'Llama Run',
+        message: 'A reply is still being written.',
+        detail: 'Finish it in the background, then quit?',
+        buttons: ['Finish, then quit', 'Quit now', 'Cancel'],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true
+      })
+      if (choice === 2) return
+      finishing = true
+      if (choice === 1) return app.quit()
+      for (const w of BrowserWindow.getAllWindows()) w.hide()
+      const wait = setInterval(() => {
+        if (chatService.working() > 0) return
+        clearInterval(wait)
+        app.quit()
+      }, 1000)
+      return
+    }
     markQuitting()
-    if (shuttingDown) return
     shuttingDown = true
     e.preventDefault()
     stopProcesses()
@@ -212,6 +237,8 @@ if (process.argv.includes(UNINSTALL_SHORTCUTS_ARG)) {
       // And repair the AI-built ones when they fail (and what failed before this version of Llama Run).
       ;(await import('./plugins/selfRepair')).startSelfRepair()
     })
+    // Replies cut off when the app last closed: collect the turns the server finished for them.
+    later(3500, () => chatService.collectInterrupted())
     later(4000, startRoutines)
     later(4500, startChannels)
     // Looks for a new version in the background (packaged builds only).

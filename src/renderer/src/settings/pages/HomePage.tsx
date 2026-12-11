@@ -92,7 +92,7 @@ function AccountCard({ profile }: { profile: UserProfile }) {
         <CardHeader>
           <CardTitle>Account</CardTitle>
           <CardDescription>
-            Sign in to use cloud models like Gemini and OpenAI. The free plan includes 200 cloud model requests a month.
+            Sign in for cloud models. Free plan: 200 requests a month.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -242,7 +242,7 @@ export function HomePage() {
       <Card>
         <CardHeader>
           <CardTitle>Default model</CardTitle>
-          <CardDescription>Used for new chats. Cloud models run through your LlamaRun account; Ollama models run locally.</CardDescription>
+          <CardDescription>Used for new chats.</CardDescription>
         </CardHeader>
         <CardContent className="flex items-center gap-3">
           {current ? (
@@ -295,7 +295,7 @@ export function HomePage() {
           <Separator />
           <SettingRow
             title="Overlay conversation"
-            description="The overlay continues your last chat. Start a fresh one after this much inactivity."
+            description="Start a new overlay chat after this long idle."
           >
             <Select
               value={String(draft.overlayNewChatAfterMinutes)}
@@ -314,11 +314,11 @@ export function HomePage() {
             </Select>
           </SettingRow>
           <Separator />
-          <SettingRow title="Tinted glass" description="Plum-tinted glass instead of the neutral grey. Only the colours change, in every window, straight away.">
+          <SettingRow title="Tinted glass" description="Plum glass instead of grey.">
             <Switch checked={settings?.tintedGlass === true} onCheckedChange={(v) => void update({ tintedGlass: v })} />
           </SettingRow>
           <Separator />
-          <SettingRow title="Animation Opacity" description="Strength of the glow shown while a response is generating in the hotkey overlay.">
+          <SettingRow title="Animation Opacity" description="Glow while the overlay answers.">
             <Slider
               className="w-48"
               min={0}
@@ -330,7 +330,7 @@ export function HomePage() {
             <span className="w-10 text-right text-sm tabular-nums">{draft.appOpacity}%</span>
           </SettingRow>
           <Separator />
-          <SettingRow title="Overlay size" description="Width, and how tall it can grow while answering, as a percentage of the screen.">
+          <SettingRow title="Overlay size" description="As a share of the screen.">
             <div className="flex flex-col gap-3">
               {(['windowWidthPct', 'windowHeightPct'] as const).map((key) => (
                 <div key={key} className="flex items-center gap-3">
@@ -364,13 +364,11 @@ export function HomePage() {
         <CardHeader className="pb-2">
           <CardTitle>Long conversations</CardTitle>
           <CardDescription>
-            Like Claude, Llama Run summarises older messages when a chat nears its model's context window (or 120K tokens, whichever comes first), so long chats keep
-            working. Each model has its own window; set per-model overrides on the Models page. Type <code>/compact</code> in a
-            chat to do it now.
+            Older messages are summarised when a chat gets long. Type <code>/compact</code> to do it now.
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <SettingRow title="Auto-compact" description="Summarise older messages automatically when the conversation gets close to the limit.">
+          <SettingRow title="Auto-compact" description="Summarise older messages near the limit.">
             <Switch checked={draft.autoCompact} onCheckedChange={(v) => set('autoCompact', v)} />
           </SettingRow>
           <Separator />
@@ -396,7 +394,7 @@ export function HomePage() {
         <CardContent>
           <SettingRow
             title="Share anonymous usage data"
-            description="Counts which features are used and how replies perform, to help improve Llama Run. Never your messages, replies, files or memories."
+            description="Feature counts only, never your messages or files."
           >
             <Switch checked={draft.telemetryEnabled} onCheckedChange={(v) => set('telemetryEnabled', v)} />
           </SettingRow>

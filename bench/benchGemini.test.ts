@@ -55,7 +55,7 @@ describe("the bench's Gemini backend (Llama Run's loop, direct API)", () => {
     })
   })
 
-  it('sends the last round without tools at the step cap, and retries rate limits', async () => {
+  it('keeps calling tools until the model answers, and retries rate limits', async () => {
     const bodies: Record<string, any>[] = []
     let first = true
     vi.stubGlobal(
@@ -67,16 +67,16 @@ describe("the bench's Gemini backend (Llama Run's loop, direct API)", () => {
         }
         const body = JSON.parse(String(init.body))
         bodies.push(body)
-        return ok({ candidates: [{ content: { role: 'model', parts: body.tools ? [call('computer_look', { window: bodies.length })] : [{ text: 'Stopped.' }] } }] })
+        return ok({ candidates: [{ content: { role: 'model', parts: bodies.length < 3 ? [call('computer_look', { window: bodies.length })] : [{ text: 'Stopped.' }] } }] })
       })
     )
     vi.useFakeTimers({ toFake: ['setTimeout'] })
-    const run = generateGemini('loop', { model: 'm', apiKey: 'k', tools, maxToolRounds: 2 })
+    const run = generateGemini('loop', { model: 'm', apiKey: 'k', tools })
     await vi.runAllTimersAsync()
     const out = await run
     vi.useRealTimers()
     expect(out).toBe('Stopped.')
-    expect(bodies.map((b) => Boolean(b.tools))).toEqual([true, true, false])
+    expect(bodies.map((b) => Boolean(b.tools))).toEqual([true, true, true])
   })
 
   it('reports API errors', async () => {
