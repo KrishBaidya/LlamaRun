@@ -9,6 +9,7 @@ import type {
   SubAgent,
   ToolStep,
 } from "@shared/types";
+import { approvals } from "../assistant/approval";
 import { READ_ONLY_TOOLS } from "../assistant/planMode";
 import type { McpToolResult } from "../mcp/manager";
 import type {
@@ -451,7 +452,11 @@ class Agents extends EventEmitter<{
     this.controllers.set(key, controller);
     // One the reply waits for stops with it; a background one has its own stop button.
     const parentStopped = (): void => controller.abort();
-    if (!background) ctx.signal?.addEventListener("abort", parentStopped);
+    if (!background) {
+      // Stopped before it got here (a slow hook, say): it starts stopped.
+      if (ctx.signal?.aborted) controller.abort();
+      else ctx.signal?.addEventListener("abort", parentStopped);
+    }
 
     const history = historyOf(agent.messages);
     const user: ChatMessage = {
@@ -490,6 +495,9 @@ class Agents extends EventEmitter<{
     };
 
     const steps: ToolStep[] = [];
+    // Working for a routine, maybe after its run ended: its tools ask in the chat, and nobody is there to answer.
+    const unwatched = Boolean(ctx.limits?.routine);
+    if (unwatched) approvals.unattended.add(chat.id);
     try {
       if (controller.signal.aborted) throw new Error("Stopped");
       const tools = ctx.bridge
@@ -596,6 +604,7 @@ class Agents extends EventEmitter<{
       agent.status = "error";
       return { text: reply.error, isError: true, steps };
     } finally {
+      if (unwatched) approvals.unattended.delete(chat.id);
       if (timer) clearTimeout(timer);
       ctx.signal?.removeEventListener("abort", parentStopped);
       this.controllers.delete(key);

@@ -562,7 +562,12 @@ export function computerFor(typed: boolean, info: ModelInfo | undefined, turn?: 
  * One generation per chat at a time; every change is emitted as a ChatEvent so
  * the overlay and chat window stay in sync when showing the same thread.
  */
-class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSummary[]] }> {
+class ChatService extends EventEmitter<{
+  event: [ChatEvent]
+  changed: [ChatSummary[]]
+  /** A turn that work left in the background started when it finished (a sub-agent's or sub-session's answer), with the limits of the turn that started that work. */
+  followUp: [chatId: string, done: Promise<ChatMessage>, limits: TurnLimits | undefined]
+}> {
   private running = new Map<string, AbortController>()
   /** Messages typed while a reply ran, per chat (see queue). */
   private queued = new Map<string, QueuedMessage[]>()
@@ -575,9 +580,15 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     this.requests.set(chatId, list.slice(-MAX_REQUESTS_KEPT))
   }
 
+  /** Cut-off turns the server keeps for this app until it collects them (turn id → chat id). Nothing on the server expires. */
+  private readonly keptTurns = new Map<string, string>()
+
   constructor() {
     super()
-    chatStore.on('changed', () => this.emit('changed', this.list()))
+    chatStore.on('changed', () => {
+      this.dropOrphanedTurns()
+      this.emit('changed', this.list())
+    })
     indicator.on('stop', (chatId) => this.cancel(chatId))
   }
 
@@ -727,18 +738,31 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
    */
   async collectInterrupted(attempt = 0): Promise<void> {
     let waiting = false
+    const pending: { chatId: string; messageId: string; round: string }[] = []
     for (const chat of chatStore.everyChat()) {
-      const message = chat.messages.findLast((m) => m.interrupted && m.round)
-      if (!message?.round) continue
-      const saved = await collectSavedTurn(message.round.id).catch(() => null)
+      const asked = chat.messages.findLast((m) => m.interrupted && m.round)
+      if (!asked?.round) continue
+      pending.push({ chatId: chat.id, messageId: asked.id, round: asked.round.id })
+      this.keptTurns.set(asked.round.id, chat.id)
+    }
+    for (const { chatId, messageId, round } of pending) {
+      if (!this.keptTurns.has(round)) continue
+      const saved = await collectSavedTurn(round).catch(() => null)
       if (!saved) continue
       if (saved.status === 'running') {
         waiting = true
         continue
       }
+      // The copy in memory now: sync may have replaced the chat while the server answered. A reply running in it waits.
+      const chat = chatStore.get(chatId)
+      const message = chat?.messages.find((m) => m.id === messageId)
+      if (!chat || this.running.has(chat.id) || message?.round?.id !== round) {
+        if (chat && this.running.has(chat.id)) waiting = true
+        continue
+      }
       if (saved.status === 'done') applySavedTurn(message, readSavedTurn(saved.wire))
-      const round = message.round.id
       delete message.round
+      this.keptTurns.delete(round)
       chatStore.save(chat, false)
       // Saved here: the server's copy can go.
       if (saved.status === 'done') dropSavedTurn(round)
@@ -746,6 +770,19 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     }
     // The server finishes a turn within its 5 minutes.
     if (waiting && attempt < 12) setTimeout(() => void this.collectInterrupted(attempt + 1), 30_000).unref?.()
+  }
+
+  /**
+   * The server keeps a cut-off turn until the app collects it, so one nothing
+   * here can collect any more is let go: its chat was deleted, or its reply was
+   * retried, continued, edited away or replaced by sync.
+   */
+  private dropOrphanedTurns(): void {
+    for (const [round, chatId] of this.keptTurns) {
+      if (chatStore.get(chatId)?.messages.some((m) => m.round?.id === round)) continue
+      this.keptTurns.delete(round)
+      dropSavedTurn(round)
+    }
   }
 
   /** Replies and sub-agents still working, across chats (quitting waits for them). */
@@ -1210,7 +1247,9 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
     if (!chat || (last?.role === 'assistant' && last.status === 'cancelled')) return
     const [note] = agents.takeNotes(chatId, 1)
     try {
-      this.start(chatId, note.text, { agent: note.agent, limits: note.limits })
+      const started = this.start(chatId, note.text, { agent: note.agent, limits: note.limits })
+      // Told where the work was asked for: a messaging app, a routine's notification.
+      this.emit('followUp', chatId, started.done, note.limits)
     } catch {
       // Something started in between: its end hands the answer over.
       agents.putBack(chatId, note)
@@ -1315,6 +1354,8 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
       this.emit('event', { type: 'drafting', chatId: chat.id, messageId: assistant.id, label })
     }
 
+    // Working for a routine (its own run, a sub-session it started, an answer coming back): nobody is there to approve.
+    if (limits.routine) approvals.unattended.add(chat.id)
     try {
       if (!chat.model) throw new GenerationError('No model selected. Choose one in Settings.', 'NO_MODEL')
 
@@ -1512,6 +1553,7 @@ class ChatService extends EventEmitter<{ event: [ChatEvent]; changed: [ChatSumma
         }
       }
     } finally {
+      if (limits.routine) approvals.unattended.delete(chat.id)
       if (timer) clearTimeout(timer)
       setDrafting(null)
       computer.endTurn(chat.id)

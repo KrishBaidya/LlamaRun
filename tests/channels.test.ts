@@ -192,6 +192,7 @@ describe('the channel hub', () => {
   const choices: { text: string; options: { label: string; value: string }[] }[] = []
   let chatEvents: ((e: ChatEvent) => void) | null = null
   let events: ChannelEvents | null = null
+  let followUp: ((chatId: string, done: Promise<{ status: string; content: string }>, remote: boolean) => void) | null = null
   const port = {
     ask: vi.fn(async (_chatId: string | undefined, text: string) => ({ chatId: 'chat-9', done: Promise.resolve({ status: 'done', content: `You said: ${text}` }) })),
     busy: vi.fn(() => false),
@@ -216,6 +217,7 @@ describe('the channel hub', () => {
     ],
     requestNotice: vi.fn(),
     watch: (_chatId: string, listener: (e: ChatEvent) => void) => ((chatEvents = listener), () => (chatEvents = null)),
+    followUps: (listener: NonNullable<typeof followUp>) => ((followUp = listener), () => (followUp = null)),
     attach: vi.fn(async (file: { kind: 'image' | 'document'; name: string }) => ({ id: 'a1', kind: file.kind, name: file.name, mimeType: 'image/jpeg', size: 3 }))
   }
 
@@ -294,6 +296,17 @@ describe('the channel hub', () => {
     await run
     expect(edits.at(-1)).toEqual({ id: 'm0', text: '**Here** is your cat.', final: true })
     expect(images).toEqual(['C:\\pics\\cat.png'])
+  })
+
+  it('sends an answer that background work brought back later to whoever asked here', async () => {
+    const before = sent.length
+    followUp!('chat-9', Promise.resolve({ status: 'done', content: 'The prices are in: 120 EUR.' }), true)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(sent.slice(before)).toEqual([{ peer: '42', text: 'The prices are in: 120 EUR.' }])
+    // Work asked for at the PC stays there.
+    followUp!('chat-9', Promise.resolve({ status: 'done', content: 'Desktop only.' }), false)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(sent.length).toBe(before + 1)
   })
 
   it('reads photos and files someone sends', async () => {

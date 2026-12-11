@@ -210,16 +210,30 @@ function send(parent: Chat, child: Chat, text: string, ctx: SessionContext, firs
 }
 
 /**
+ * A turn started by the sub-session's own background work (a sub-agent or a
+ * sub-session of its own) finishing: it carries on whatever started that work,
+ * so its answer goes to the parent when the parent asked for it (not when the
+ * user typed in the sub-session).
+ */
+function continuesParentWork(child: Chat, user: ChatMessage, fromParent: (a: ChatMessage['agent']) => boolean): boolean {
+  if (!user.agent || user.agent.kind === 'parent') return false
+  const at = child.messages.indexOf(user)
+  const origin = child.messages
+    .slice(0, at < 0 ? child.messages.length : at)
+    .findLast((m) => m.role === 'user' && (!m.agent || m.agent.kind === 'parent'))
+  return Boolean(origin && fromParent(origin.agent))
+}
+
+/**
  * A sub-session's reply ended: when the parent asked for it (the turn's message,
  * or one it read mid-reply), the answer goes back to the parent.
  */
 export function reportBack(child: Chat, user: ChatMessage, reply: ChatMessage, limits?: TurnLimits): void {
   const parentId = child.parent?.chatId
   if (!parentId) return
-  const asked = [user.agent, ...(reply.parts ?? []).map((p) => (p.type === 'steer' ? p.agent : undefined))].some(
-    (a) => a?.kind === 'parent' && a.id === parentId
-  )
-  if (!asked || !chatStore.get(parentId)) return
+  const fromParent = (a: ChatMessage['agent']): boolean => a?.kind === 'parent' && a.id === parentId
+  const asked = [user.agent, ...(reply.parts ?? []).map((p) => (p.type === 'steer' ? p.agent : undefined))].some(fromParent)
+  if (!(asked || continuesParentWork(child, user, fromParent)) || !chatStore.get(parentId)) return
   if (reply.status === 'cancelled' && stoppedByParent.delete(child.id)) return
   const verb = reply.status === 'cancelled' ? 'was stopped' : reply.status === 'error' ? 'failed' : 'finished'
   // The reply's last message (its summary), not the narration between tool calls.

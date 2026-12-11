@@ -137,6 +137,22 @@ describe.skipIf(!hasPython)('run_code', () => {
     expect(Date.now() - started).toBeLessThan(20_000)
   }, 30_000)
 
+  it('does not start a script the reply was stopped while it was being set up', async () => {
+    const stop = new AbortController()
+    approvals.removeAllListeners('changed')
+    approvals.on('changed', (_chat, request) => {
+      if (!request) return
+      // Allowed, and stopped straight after: before the script's files and port are ready.
+      queueMicrotask(() => {
+        approvals.answer(request.id, 'once')
+        stop.abort()
+      })
+    })
+    const started = Date.now()
+    await expect(runCode({ code: 'import time\ntime.sleep(60)' }, bridge(), { chatId: 'c-setup-stop', signal: stop.signal })).rejects.toThrow('Stopped')
+    expect(Date.now() - started).toBeLessThan(10_000)
+  }, 30_000)
+
   it('asks before running code, and "Allow code for this chat" lasts for the chat', async () => {
     let asked = answerWith('deny')
     await expect(runCode({ code: 'print(1)' }, bridge(), { chatId: 'c9' })).rejects.toThrow('denied')

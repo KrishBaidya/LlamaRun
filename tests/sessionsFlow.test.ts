@@ -16,6 +16,7 @@ vi.mock('../src/main/llm', async (importOriginal) => {
 
 const { chatService } = await import('../src/main/chats/service')
 const { chatStore } = await import('../src/main/chats/store')
+const { approvals } = await import('../src/main/assistant/approval')
 const { sessionsOf } = await import('../src/main/chats/sessions')
 
 async function until(check: () => boolean, ms = 5000): Promise<void> {
@@ -85,6 +86,7 @@ describe('a sub-session, end to end', () => {
   it("keeps a routine's limits in the sub-session it starts and in the answer turn", async () => {
     let childOffered: string[] = []
     let answerOffered: string[] = []
+    let childUnwatched = false
     model.script = async (input, opts) => {
       const last = String(input[input.length - 1].content)
       const tools = opts.tools as ToolBridge | undefined
@@ -96,6 +98,9 @@ describe('a sub-session, end to end', () => {
       }
       if (last.startsWith('[chat "')) {
         childOffered = tools?.tools.map((t) => t.name) ?? []
+        // Nobody watches the sub-session either: its questions are denied, not left waiting.
+        const child = chatStore.everyChat().find((c) => c.parent && c.title === 'Shipping')
+        childUnwatched = Boolean(child && approvals.unattended.has(child.id))
         return '5 EUR.'
       }
       if (last.startsWith('[sub-session ')) {
@@ -112,5 +117,7 @@ describe('a sub-session, end to end', () => {
     expect(childOffered).not.toContain('routine_create')
     expect(answerOffered).not.toContain('routine_create')
     expect(answerOffered).toContain('notify_user')
+    expect(childUnwatched).toBe(true)
+    expect(chatStore.everyChat().some((c) => approvals.unattended.has(c.id))).toBe(false)
   })
 })
