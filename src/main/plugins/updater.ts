@@ -7,6 +7,7 @@ import { rollbackPlugin } from './evolve'
 import { pluginHost } from './host'
 import { discardReview, installPlugin } from './install'
 import { readManifest } from './manifest'
+import { expandGrants } from './permissions'
 import { downloadPlugin, listMarketplace, pinnedPublisher } from './marketplace'
 import { storePlugins } from './storeOrigin'
 
@@ -54,7 +55,8 @@ async function installUpdate(plugin: PluginInfo, version: string, inspection: Pl
   if (inspection.id !== plugin.id) throw new Error(`The download installs as "${inspection.id}", not "${plugin.id}".`)
   // The zip has to be the version it was offered as: an older signed release sent as a newer one isn't installed.
   if (inspection.version !== version) throw new Error(`The download is ${plugin.name} ${inspection.version}, not ${version}, so it wasn't installed.`)
-  const asksMore = inspection.permissions.map((p) => p.id).filter((p) => !plugin.granted.includes(p))
+  const had = expandGrants(plugin.granted)
+  const asksMore = inspection.permissions.map((p) => p.id).filter((p) => !had.includes(p))
   if (asksMore.length) throw new Error(`${plugin.name} ${version} asks for ${asksMore.join(', ')}: update it from Settings › Plugins to review that.`)
   let info: PluginInfo | undefined
   // The publisher's key and floor, the grants and the store version are saved only once it has loaded.

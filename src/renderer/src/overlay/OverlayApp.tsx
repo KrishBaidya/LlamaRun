@@ -32,10 +32,9 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { useChat, useChatList } from '@/hooks/use-chat'
 import { api, useIpcEvent, useSettings } from '@/hooks/use-llamarun'
 import { cn, relativeTime } from '@/lib/utils'
+import { firstHit, onResultsKey, topResults, type ShownResults } from '@shared/overlaySearch'
 
 const RECENT_COUNT = 5
-/** Plugin search results shown under the input at most (SDK 1.10). */
-const RESULT_COUNT = 8
 /** A pause in typing this long asks the plugins' search providers. */
 const SEARCH_DELAY_MS = 60
 
@@ -71,7 +70,14 @@ export function OverlayApp() {
   const root = useRef<HTMLDivElement>(null)
   /** What is typed, and plugins' results for it (SDK 1.10). */
   const [query, setQuery] = useState('')
-  const [results, setResults] = useState<PluginSearchResult[]>([])
+  /** The results shown, with the text they answer: Enter only trusts them for that text. */
+  const [shown, setShownState] = useState<ShownResults>({ query: '', results: [] })
+  const shownRef = useRef(shown)
+  const setShown = (next: ShownResults): void => {
+    shownRef.current = next
+    setShownState(next)
+  }
+  const results = shown.results
   /** Result picked with the arrow keys (or preselected as primary); -1 = none, so Enter asks the model. */
   const [hit, setHit] = useState(-1)
   const searchSeq = useRef(0)
@@ -174,18 +180,18 @@ export function OverlayApp() {
   useEffect(() => {
     const seq = ++searchSeq.current
     if (!searching) {
-      setResults([])
+      setShown({ query: '', results: [] })
       setHit(-1)
       return
     }
     const timer = setTimeout(() => {
       void api.plugins
-        .search(query)
+        .search(query, shownRef.current.results)
         .then((found) => {
           if (seq !== searchSeq.current) return
-          const top = found.slice(0, RESULT_COUNT)
-          setResults(top)
-          setHit(top[0]?.primary ? 0 : -1)
+          const top = topResults(found)
+          setShown({ query, results: top })
+          setHit(firstHit(top))
         })
         .catch(() => {})
     }, SEARCH_DELAY_MS)
@@ -211,17 +217,27 @@ export function OverlayApp() {
 
   /** Arrow keys walk the recent chats while the prompt is empty; Enter opens the picked one. */
   const onInputKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
-    if (showResults) {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault()
-        const step = e.key === 'ArrowDown' ? 1 : -1
-        setHit((i) => Math.max(-1, Math.min(results.length - 1, i + step)))
-      } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && hit >= 0 && results[hit]) {
-        e.preventDefault()
-        pickResult(results[hit])
+    const taken = onResultsKey(
+      { key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing },
+      { searching, query, shown: shownRef.current, hit },
+      {
+        search: (q, keep) => api.plugins.search(q, keep),
+        nextSearch: () => ++searchSeq.current,
+        currentSearch: () => searchSeq.current,
+        show: (fresh, first) => {
+          setShown(fresh)
+          setHit(first)
+        },
+        move: (step) => setHit((i) => Math.max(-1, Math.min(results.length - 1, i + step))),
+        pick: pickResult,
+        submit: () => input.current?.submit()
       }
+    )
+    if (taken.handled) {
+      e.preventDefault()
       return
     }
+    if (showResults) return
     if (!showRecent) return
     const empty = e.currentTarget.value === ''
     if (empty && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -346,6 +362,8 @@ export function OverlayApp() {
 interface InputHandle {
   focus: () => void
   setText: (text: string) => void
+  /** Sends what is typed to the model, as Enter does. */
+  submit: () => void
 }
 
 /** The bar itself: a borderless prompt that grows to a few lines, the model and send. */
@@ -366,9 +384,11 @@ const SpotlightInput = forwardRef<
   const [text, setText] = useState('')
   const area = useRef<HTMLTextAreaElement>(null)
   const files = useAttachments()
+  const submitRef = useRef<() => void>(() => {})
   useImperativeHandle(
     ref,
     () => ({
+      submit: () => submitRef.current(),
       focus: () => area.current?.focus(),
       setText: (value: string) => {
         setText(value)
@@ -391,6 +411,7 @@ const SpotlightInput = forwardRef<
     if (!canSend || busy) return
     send(text.trim(), files.items)
   }
+  submitRef.current = submit
 
   return (
     <div {...files.dropProps} className={cn('relative shrink-0', files.dragging && 'bg-primary/5')}>

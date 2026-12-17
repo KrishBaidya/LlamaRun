@@ -1,15 +1,18 @@
-"""System commands (lock, sleep, restart…) and Windows Settings pages."""
+"""System commands (lock, sleep, restart…) and Windows Settings pages.
+
+Llama Run does the power actions and opens Settings (``app.system_action``,
+``app.open_settings``): when the user picks one it runs (restart, shut down and
+sign out confirm first); when the model asks, everything but lock asks.
+"""
 
 from __future__ import annotations
 
-import os
-import subprocess
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Tuple
 
-from . import fuzzy, winapi
+from llamarun import app
 
-_NO_WINDOW = 0x08000000
+from . import desktop, fuzzy
 
 
 @dataclass(frozen=True)
@@ -20,22 +23,22 @@ class Command:
     icon: str
     run: Callable[[], None]
     aliases: Tuple[str, ...] = ()
-    #: Ends the session or loses unsaved work: asked first.
+    #: Ends the session or loses unsaved work: Llama Run confirms it first, even when the user picked it.
     confirm: bool = False
 
 
-def _shutdown(*args: str) -> Callable[[], None]:
-    return lambda: subprocess.Popen(["shutdown.exe", *args], creationflags=_NO_WINDOW)
+def _core(action: str) -> Callable[[], None]:
+    return lambda: app.system_action(action)
 
 
 COMMANDS: List[Command] = [
-    Command("lock", "Lock", "Lock this PC", "lock", winapi.lock, ("lock screen", "lock computer")),
-    Command("sleep", "Sleep", "Put this PC to sleep", "moon", lambda: winapi.suspend(False), ("suspend",)),
-    Command("hibernate", "Hibernate", "Hibernate this PC", "snowflake", lambda: winapi.suspend(True)),
-    Command("restart", "Restart", "Restart this PC now", "rotate-cw", _shutdown("/r", "/t", "0"), ("reboot",), True),
-    Command("shutdown", "Shut down", "Turn this PC off now", "power", _shutdown("/s", "/t", "0"), ("power off", "turn off"), True),
-    Command("signout", "Sign out", "Sign out of Windows", "log-out", _shutdown("/l"), ("log off", "logout", "log out"), True),
-    Command("recycle", "Empty Recycle Bin", "Windows asks before deleting", "trash-2", winapi.empty_recycle_bin, ("empty trash",)),
+    Command("lock", "Lock", "Lock this PC", "lock", _core("lock"), ("lock screen", "lock computer")),
+    Command("sleep", "Sleep", "Put this PC to sleep", "moon", _core("sleep"), ("suspend",)),
+    Command("hibernate", "Hibernate", "Hibernate this PC", "snowflake", _core("hibernate")),
+    Command("restart", "Restart", "Restart this PC now", "rotate-cw", _core("restart"), ("reboot",), True),
+    Command("shutdown", "Shut down", "Turn this PC off now", "power", _core("shutdown"), ("power off", "turn off"), True),
+    Command("signout", "Sign out", "Sign out of Windows", "log-out", _core("signout"), ("log off", "logout", "log out"), True),
+    Command("recycle", "Empty Recycle Bin", "Windows asks before deleting", "trash-2", desktop.empty_recycle_bin, ("empty trash",)),
 ]
 _BY_ID: Dict[str, Command] = {c.id: c for c in COMMANDS}
 
@@ -113,4 +116,4 @@ def settings_uri(name: str) -> str:
 
 
 def open_settings(name: str) -> None:
-    os.startfile(settings_uri(name))
+    app.open_settings(SETTINGS_PAGES[name])

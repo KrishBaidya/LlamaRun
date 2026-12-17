@@ -35,6 +35,7 @@ PERMISSIONS = (
     "native",
     "microphone",
     "clipboard",
+    "windows",
     "memory",
     "skills",
     "context",

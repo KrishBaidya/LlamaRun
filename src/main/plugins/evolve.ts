@@ -190,7 +190,7 @@ export interface EvolveArgs {
   /** auto: the failures it repairs, watched after it applies (probation). */
   signatureKeys?: string[]
   /** auto: a read-only tool call that failed, tried again once the fix is in. */
-  rerun?: { tool: string; args: Record<string, unknown> }
+  rerun?: { tool: string; args: Record<string, unknown>; caller?: 'user' | 'model'; allowed?: string[] }
   /** you: what the user's OK lets the new version reach (from the Fix list or the one prompt). */
   allow?: ReachEntry[]
   /** How the chat line says it: "fixed" (a failure) or "changed" (an improvement). */
@@ -401,7 +401,7 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
     if (args.rerun) {
       // The call that failed, again: it has to work now and return something.
       const ok = await pluginHost
-        .callModelTool(args.rerun.tool, args.rerun.args)
+        .callModelTool(args.rerun.tool, args.rerun.args, undefined, { caller: args.rerun.caller, allowed: args.rerun.allowed })
         .then((r) => !r.isError && (r.content as { type?: string; text?: string }[]).some((c) => c.type !== 'text' || isResult(c.text)))
         .catch(() => false)
       if (!ok) {

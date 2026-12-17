@@ -3,8 +3,8 @@ import { attachArgs, recentFailures, recordHealth, reduceExceptionMessage, reduc
 import { isEvolved } from './versions'
 import { recordReach, writeWatchFile, type ReachEntry } from './reach'
 import { recordCall } from './minedTests'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
-import { join } from 'node:path'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { app, dialog, globalShortcut, Notification, shell } from 'electron'
 import type {
   PluginAppPermission,
@@ -39,7 +39,10 @@ import { installPlugin, installRequirements, removePluginFolder } from './instal
 import { confirmPluginInstall, directoryServer, listServers, requestMcpServer, searchDirectory } from './installRequests'
 import { searchMarketplace } from './marketplace'
 import { orderPlugins, readManifest, type PluginManifest } from './manifest'
-import { allows, effectiveGrants, openablePath, openTarget } from './permissions'
+import { allows, effectiveGrants, openablePath, opensAsDocument, opensOffline, openTarget } from './permissions'
+import { approveToolCall, pluginToolKey } from './toolPermissions'
+import { actionFromParams, CORE_METHODS, listStartApps, performAction, type Caller } from '../coreActions'
+import { randomUUID } from 'node:crypto'
 import { PluginProcess, type LoadInfo } from './process'
 import { closePluginDialogs, showPluginDialog } from './ui/dialogs'
 import { hudHost } from './ui/hud'
@@ -195,10 +198,35 @@ function turnResult(chatId: string, m: ChatMessage): Record<string, unknown> {
 class PermissionDenied extends Error {}
 
 /**
+ * For the model's calls through a plugin without "network": the real path of a document that LlamaRun's offline
+ * viewer shows in place of its app, because the app could reach the internet (as openTarget does for the plugin's
+ * own calls). Null for folders, missing paths and files that open offline or ask anyway (programs and the like).
+ */
+function offlineViewerPath(path: string): string | null {
+  try {
+    const real = realpathSync.native(resolve(path))
+    return statSync(real).isFile() && opensAsDocument(real) && !opensOffline(real) ? real : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Supervises plugins. Each one runs in its own bundled-Python process with
  * the permissions the user granted; the SDK's host calls (models, MCP, UI,
  * other plugins) come back here over JSON-RPC and are checked per plugin.
  */
+/** Who started a call into a plugin, for the app.* calls it makes while handling it (see coreActions). */
+interface CallOrigin {
+  caller: Exclude<Caller, 'plugin'>
+  chatId?: string
+  signal?: AbortSignal
+  /** A failed call tried again after a fix: what the user allowed the first time; nothing else asks. */
+  replay?: ReadonlySet<string>
+  /** Told each thing the user allowed while the call ran. */
+  allowed?(key: string): void
+}
+
 class PluginHost extends EventEmitter<{
   changed: [PluginInfo[]]
   status: [PluginRuntimeStatus]
@@ -226,6 +254,24 @@ class PluginHost extends EventEmitter<{
   /** Opens in progress, so overlapping ones share one. */
   private readonly appOpens = new Map<string, Promise<void>>()
   private extras: AppExtras | null = null
+  /**
+   * Calls into plugins that someone started, while they run: a random token -> who started it. The token
+   * goes with the call (tools.call, ui.search_select, commands.run) and the SDK sends it back with the
+   * app.* calls the plugin makes while handling it; anything else (a made-up token, one of another
+   * plugin's, one whose call ended) counts as the plugin's own background work.
+   */
+  private readonly origins = new Map<string, { plugin: string } & CallOrigin>()
+
+  /** Runs `request` with a fresh origin token for this call, forgotten when it ends. */
+  private async withOrigin<T>(plugin: string, origin: CallOrigin, request: (token: string) => Promise<T>): Promise<T> {
+    const token = randomUUID()
+    this.origins.set(token, { plugin, ...origin })
+    try {
+      return await request(token)
+    } finally {
+      this.origins.delete(token)
+    }
+  }
 
   constructor() {
     super()
@@ -594,9 +640,10 @@ class PluginHost extends EventEmitter<{
 
   /**
    * Results for what is typed in the overlay, from every running plugin's search
-   * providers (SDK 1.10), best first. A provider that fails or is slow adds nothing.
+   * providers (SDK 1.10), best first. A provider that fails or is slow adds nothing. `shown` are the
+   * results the overlay shows now: their lists stay pickable until this new list replaces them.
    */
-  async search(query: string): Promise<PluginSearchResult[]> {
+  async search(query: string, shown: { plugin: string; provider: string; id: string }[] = []): Promise<PluginSearchResult[]> {
     const text = String(query ?? '').slice(0, 500)
     if (!text.trim() || text.trimStart().startsWith('/')) return []
     const lists = await Promise.all(
@@ -604,7 +651,9 @@ class PluginHost extends EventEmitter<{
         const record = this.records.get(plugin)
         if (!record?.process?.running || !allows(this.grantsOf(record) ?? [], 'search')) return []
         try {
-          const out = await record.process.request('ui.search', { id, query: text }, SEARCH_TIMEOUT_MS)
+          // Result ids are "<list>.<n>": the lists of what is shown.
+          const keep = [...new Set(shown.filter((r) => r.plugin === plugin && r.provider === id).map((r) => String(r.id).split('.')[0]))]
+          const out = await record.process.request('ui.search', { id, query: text, keep }, SEARCH_TIMEOUT_MS)
           return searchResults(out, { plugin, pluginName: this.pluginName(plugin), provider: id, providerLabel: label || this.pluginName(plugin) })
         } catch {
           return []
@@ -618,7 +667,10 @@ class PluginHost extends EventEmitter<{
   /** A search result was picked. Text it hands back goes in the overlay's input box. */
   async searchSelect(pluginId: string, provider: string, id: string): Promise<string | null> {
     if (!this.surfaceRegistry.hasSearchProvider(pluginId, provider)) throw new Error('That search provider is gone')
-    const out = await this.running(pluginId).request('ui.search_select', { id: provider, result: id }, CLICK_TIMEOUT_MS)
+    // The user picked it: what it opens or runs is theirs (see coreActions).
+    const out = await this.withOrigin(pluginId, { caller: 'user' }, (origin) =>
+      this.running(pluginId).request('ui.search_select', { id: provider, result: id, origin }, CLICK_TIMEOUT_MS)
+    )
     return typeof out === 'string' ? out.slice(0, 2000) : null
   }
 
@@ -676,7 +728,8 @@ class PluginHost extends EventEmitter<{
   async runCommand(pluginId: string, name: string, args: string, chatId: string): Promise<string | null> {
     const proc = this.records.get(pluginId)?.process
     if (!proc) throw new Error('The plugin is not running')
-    const reply = await proc.request('commands.run', { name, args, chat_id: chatId }, COMMAND_TIMEOUT_MS)
+    // The user typed it (in a chat or a messaging app): what it opens or runs is theirs.
+    const reply = await this.withOrigin(pluginId, { caller: 'user' }, (origin) => proc.request('commands.run', { name, args, chat_id: chatId, origin }, COMMAND_TIMEOUT_MS))
     return typeof reply === 'string' && reply.trim() ? reply : null
   }
 
@@ -1236,21 +1289,54 @@ class PluginHost extends EventEmitter<{
     return tools
   }
 
-  /** Runs a tool from `modelTools()` in the plugin that offers it. */
-  async callModelTool(name: string, args: Record<string, unknown>): Promise<McpToolResult> {
+  /**
+   * Runs a tool from `modelTools()` in the plugin that offers it. With `model` (a chat's model called it),
+   * the call first asks like an MCP tool (see toolPermissions), and what the tool opens or runs through
+   * Llama Run is the model's (see coreActions). Without it (a fix re-running a call), nothing asks and the
+   * plugin's own permissions apply.
+   */
+  async callModelTool(
+    name: string,
+    args: Record<string, unknown>,
+    model?: { chatId?: string; signal?: AbortSignal },
+    replay?: { caller?: 'user' | 'model'; allowed?: string[] }
+  ): Promise<McpToolResult> {
     const record = this.toolProviders().find((r) => r.load!.tools.some((t) => t.name === name))
     if (!record) throw new Error(`Tool not found: ${name}`)
+    // The user already allowed the tool for the call being tried again: only a live call asks.
+    if (model) {
+      const spec = record.load!.tools.find((t) => t.name === name)!
+      try {
+        await approveToolCall({ key: pluginToolKey(record.id, name), tool: name, owner: record.manifest!.name, alwaysAsk: spec.alwaysAsk === true }, args, model)
+      } catch (err) {
+        return { content: [{ type: 'text', text: (err as Error).message }], isError: true }
+      }
+    }
     let result: McpToolResult
+    // Who made the call (a call tried again is still theirs), and what the user allowed while it ran.
+    const caller = model ? 'model' : replay?.caller
+    const allowed: string[] = []
+    const call = { caller, allowed }
     try {
-      result = await record.process!.request<McpToolResult>('tools.call', { name, arguments: args }, TOOL_TIMEOUT_MS)
+      const send = (origin?: string): Promise<McpToolResult> =>
+        record.process!.request<McpToolResult>('tools.call', { name, arguments: args, ...(origin ? { origin } : {}) }, TOOL_TIMEOUT_MS)
+      result = caller
+        ? await this.withOrigin(
+            record.id,
+            model
+              ? { caller, ...model, allowed: (key) => void allowed.push(key) }
+              : { caller, replay: new Set(replay?.allowed ?? []), allowed: (key) => void allowed.push(key) },
+            send
+          )
+        : await send()
     } catch (err) {
       recordHealth(record.id, record.manifest!.version, 'tool', `${name}: ${(err as Error).message}`, Date.now(), { part: `tool ${name}` })
-      attachArgs(record.id, record.manifest!.version, `tool ${name}`, args)
+      attachArgs(record.id, record.manifest!.version, `tool ${name}`, args, Date.now(), call)
       throw err
     }
     // The plugin reported the failure (app.failure) before it answered: keep the call, to try it again after a fix.
     const content = Array.isArray(result?.content) ? result.content : []
-    if (result?.isError) attachArgs(record.id, record.manifest!.version, `tool ${name}`, args)
+    if (result?.isError) attachArgs(record.id, record.manifest!.version, `tool ${name}`, args, Date.now(), call)
     // A successful call is a sample the plugin's mined tests are made from (with what it reached).
     else recordCall(record.id, name, args, content, Array.isArray((result as { _effects?: unknown })._effects) ? ((result as unknown as { _effects: [string, string][] })._effects) : [])
     return { content, isError: Boolean(result?.isError) }
@@ -1532,29 +1618,66 @@ class PluginHost extends EventEmitter<{
         }
         return null
       },
-      'app.open_url': (p) => {
-        const url = String(p.url ?? '')
-        if (!/^(https?:|mailto:)/i.test(url)) throw new Error('only http(s) and mailto links can be opened')
-        // A link carries whatever is in it off the machine: to the browser, or to a webmail site
-        // that handles mailto. That's network access.
-        if (!allows(grants, 'network')) {
-          throw new PermissionDenied(`${manifest.name} needs the "network" permission to open links`)
-        }
-        void shell.openExternal(url)
-        return null
-      },
-      'app.open_path': async (p) => {
-        const target = openTarget(String(p.path ?? ''), dataDir, grants)
-        if ('denied' in target) throw new PermissionDenied(`${manifest.name} ${target.denied}`)
-        // Without "network": anything its app could fetch from the internet with (XML, a PDF, a page) opens offline.
-        if ('viewer' in target) {
-          showFile(plugin, target.viewer)
-          return null
-        }
-        const error = await shell.openPath(target.app)
-        if (error) throw new Error(error)
-        return null
-      },
+      // Opening and running things is Llama Run's (coreActions): who started the call decides, not the plugin.
+      // The plugin's own calls keep its permissions here: open_path goes through openTarget (without "network",
+      // documents whose apps could reach the internet show in LlamaRun's offline viewer), and links need "network".
+      ...Object.fromEntries(
+        CORE_METHODS.map((method) => [
+          method,
+          async (p: Record<string, unknown>) => {
+            const origin = this.origins.get(String(p.origin ?? ''))
+            const mine = origin?.plugin === record.id ? origin : undefined
+            const caller = mine?.caller ?? 'plugin'
+            const network = allows(grants, 'network')
+            // A link carries whatever is in it off the machine: to the browser, or to a webmail site that handles
+            // mailto. That's network access, for the plugin's own calls and for the model's through its tools.
+            if (method === 'app.open_url' && caller !== 'user' && (caller === 'plugin' || !network)) {
+              const url = String(p.url ?? '')
+              if (!/^(https?:|mailto:)/i.test(url)) throw new Error('only http(s) and mailto links can be opened')
+              if (!network) throw new PermissionDenied(`${manifest.name} needs the "network" permission to open links`)
+              void shell.openExternal(url)
+              return null
+            }
+            if (method === 'app.open_path' && caller === 'plugin') {
+              const target = openTarget(String(p.path ?? ''), dataDir, grants)
+              if ('denied' in target) throw new PermissionDenied(`${manifest.name} ${target.denied}`)
+              if ('viewer' in target) {
+                showFile(plugin, target.viewer)
+                return null
+              }
+              const error = await shell.openPath(target.app)
+              if (error) throw new Error(error)
+              return null
+            }
+            // For the model, without "network": a document whose app could reach the internet shows in the offline
+            // viewer, as for the plugin's own call; the user can open it in its app from there.
+            if (method === 'app.open_path' && caller === 'model' && !network) {
+              const shown = offlineViewerPath(String(p.path ?? ''))
+              if (shown) {
+                showFile(plugin, shown)
+                return null
+              }
+            }
+            try {
+              return await performAction(actionFromParams(method, p), {
+                caller,
+                chatId: mine?.chatId,
+                signal: mine?.signal,
+                allowed: mine?.replay,
+                unattended: !!mine?.replay,
+                onAllowed: mine?.allowed,
+                grants,
+                dataDir,
+                who: manifest.name
+              })
+            } catch (err) {
+              const message = (err as Error).message
+              throw /permission/.test(message) ? new PermissionDenied(message) : err
+            }
+          }
+        ])
+      ),
+      'app.list_apps': async (p) => (await listStartApps(p.refresh === true)).map((a) => ({ name: a.name, app_id: a.appId })),
       // LlamaRun's offline viewer: no permission needed, as nothing leaves the computer.
       'app.show_file': (p) => {
         const target = openablePath(String(p.path ?? ''), dataDir, allows(grants, 'filesystem'), true)

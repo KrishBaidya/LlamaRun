@@ -112,7 +112,9 @@ Every plugin runs in its own Python process. A plugin that crashes or hangs affe
 | `pages` | `ui.settings_page`: pages of its own in Settings (SDK 1.6) | The app checks each call. |
 | `attachments` | `ui.add_attachment_source`: entries in the chat box's attach menu (SDK 1.6) | The app checks each call. |
 | `search` | `ui.add_search_provider`: seeing what is typed in the overlay and showing results under it (SDK 1.10) | The app checks each call, and only asks plugins that have it. |
-| `microphone`, `clipboard` | Shown to the user | Declared only. They can't be enforced from Python. |
+| `clipboard` | `app.read_clipboard`, `app.write_clipboard`, `app.paste`, `app.clipboard_sequence` (SDK 1.11) | Llama Run does each call and checks it. |
+| `windows` | `app.list_windows`, `app.focus_window`: your open windows' titles, and bringing one to the front (SDK 1.11) | Llama Run does each call and checks it. A plugin already allowed `native` has it (and `clipboard`) without being asked again. |
+| `microphone` | Shown to the user | Declared only. It can't be enforced from Python. |
 
 Things that need no permission:
 - Your own `storage`, `settings` and data folder.
@@ -643,12 +645,35 @@ app.get_data_dir() -> Path                         # PluginData/<plugin id>, sur
 app.notify(title: str, message: str) -> None       # OS notification
 app.log(level: "debug"|"info"|"warning"|"error", message: str) -> None
 app.report_failure(kind: str, detail: str = "") -> None   # SDK 1.8: a failure without an exception
-app.open_url(url: str) -> None                     # http(s) or mailto, with "network"
-app.open_path(path) -> None                        # with the default app; data folder only without "filesystem" (after links); anything but folders, documents, images and media needs "subprocess"; without "network", anything but folders, images, audio, video and plain text opens in the viewer
+app.open_url(url: str) -> None                     # http(s)/mailto in the browser; your own calls and the model's need "network"
+app.open_path(path) -> None                        # with the default app; your own calls: data folder only without "filesystem" (after links), anything but folders, documents, images and media needs "subprocess"; without "network", anything but folders, images, audio, video and plain text opens in the viewer
 app.show_file(path) -> None                        # in LlamaRun's offline viewer (text, images, media, SVG, HTML with scripts off); no permission needed
+app.list_apps(refresh: bool = False) -> list       # SDK 1.11: the Start menu's apps, [{"name", "app_id"}]
+app.launch_app(app_id: str, args: str = "") -> None          # SDK 1.11: a Start menu app, or a program by path
+app.run_in_terminal(command: str, shell: str = "powershell") -> None   # SDK 1.11: in a terminal window ("cmd" too)
+app.system_action(action: str) -> None             # SDK 1.11: lock, sleep, hibernate, signout, restart, shutdown
+app.open_settings(page: str = "") -> None          # SDK 1.11: a Windows Settings page by its ms-settings: name
+app.list_windows() -> list                         # SDK 1.11: open windows, [{"hwnd", "title", "process", "path"}]
+app.focus_window(hwnd: int, title: str = "") -> None   # SDK 1.11: bring one to the front
+app.clipboard_sequence() -> int                    # SDK 1.11: changes whenever anything is copied
+app.read_clipboard() -> str | None                 # SDK 1.11: None when there's no text or it's marked private
+app.write_clipboard(text: str) -> bool             # SDK 1.11
+app.paste(text: str) -> None                       # SDK 1.11: copy, then Ctrl+V once your call has returned
+app.empty_recycle_bin() -> None                    # SDK 1.11: Windows asks first
+app.shell_icon(target, size: int = 48) -> bytes | None   # SDK 1.11: Explorer's icon for a path or shell:AppsFolder\<app id>, as PNG
 app.add_shortcut(accelerator: str, callback, *, id: str = "") -> None   # SDK 1.2
 app.remove_shortcut(id: str) -> None
 ```
+
+**Opening and running things is Llama Run's (SDK 1.11).** The calls above that open or start something are done by Llama Run, and who started the work your code is doing decides what happens, never your plugin:
+
+- **The user** picked your overlay result or typed your /command: it runs. Restart, shut down and sign out still confirm.
+- **The model** called your tool: folders, documents and media (images, audio, video, PDF, plain text, Office files that can't hold macros, HTML), http(s) and mailto links, and Start menu apps without arguments open. Programs, scripts, macro-enabled Office files, shortcuts outside the Start menu, unknown file types, other links and network paths ask the user every time, with no "always". Terminal commands are approved like the model's own `run_command`. Lock runs; the other power actions ask.
+- **Your plugin on its own** (a timer, a thread you started): your permissions decide, as before. Starting apps, terminals, power actions and Settings pages then needs `subprocess`.
+
+The Windows calls plugins used to make with `ctypes` (`native`) go the same way: the user's pick runs; the model may list windows, and is asked every time before it reads or changes the clipboard, pastes, switches windows or empties the Recycle Bin; your plugin on its own needs `clipboard`, `windows`, or `filesystem` for the Recycle Bin. `shell_icon` only draws a picture and never asks (an icon of a file outside your data folder needs `filesystem`).
+
+Llama Run tags each call it makes into your plugin and the SDK sends the tag back with these calls while you handle it; you can't set it yourself. Each raises `PluginError` when it is refused or the user says no: from a tool, let it reach the model (or raise `ToolError` with its message).
 
 `add_shortcut` registers a global shortcut, such as `"CommandOrControl+Alt+Space"` (Electron's [accelerator syntax](https://www.electronjs.org/docs/latest/api/accelerator)). `callback()` runs on a worker thread whenever it's pressed, even when LlamaRun isn't focused. Adding the same `id` again replaces the shortcut, which suits one the user picks in settings. It raises `PluginError` if the shortcut is invalid or already taken, including by LlamaRun's own overlay shortcut. Shortcuts are removed when the plugin stops. Global shortcuts take the key combination away from every other app, so let users change or turn off yours.
 
@@ -801,6 +826,7 @@ class DiceRoller(llamarun.Plugin):
 
 - The description is the docstring's first paragraph, and parameter descriptions come from its `Args:` section. The input schema comes from the type hints: `str`, `int`, `float`, `bool`, `list[...]`, `dict`, `Optional[...]` and `Literal[...]`. Parameters without a default are required.
 - `@llamarun.tool(name=..., description=..., parameters={...JSON Schema...})` overrides any of them. Names are 1 to 64 letters, digits, `_` or `-`.
+- Like MCP tools, the model's first call to each tool asks the user, who can allow it once or always (SDK 1.11). `@llamarun.tool(always_ask=True)` makes a tool ask on every call with no "always", for tools that share something private or can't be undone. Nothing a plugin declares makes a tool ask less. In routines a tool that would ask is refused.
 - A returned string goes to the model as is; anything else as JSON. Raise `llamarun.ToolError(message)` to report a failure the model should explain. Other exceptions are reported to the model and logged.
 - Tools run on the plugin's worker threads with its own permissions. They can block, for example on a dialog, for up to 15 minutes.
 - In chats, tools show the plugin's name like an MCP server's. A tool whose name an MCP tool, or a plugin earlier in load order, already uses is not offered; a warning is logged.

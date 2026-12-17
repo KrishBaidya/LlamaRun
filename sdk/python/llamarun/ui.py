@@ -1070,7 +1070,7 @@ class SearchResult:
 
 
 _search_providers: Dict[str, Callable[..., Any]] = {}
-#: Picks of recent queries: provider -> [(query id, {result id: on_select})], newest last.
+#: Picks of the lists the overlay may still show: provider -> [(query id, {result id: on_select})], newest last.
 _search_picks: Dict[str, List[Tuple[int, Dict[str, Optional[Callable[[], Any]]]]]] = {}
 _search_seq = itertools.count(1)
 _MAX_SEARCH_RESULTS = 20
@@ -1232,10 +1232,12 @@ def _search(params: dict) -> List[Dict[str, Any]]:
         picks[rid] = r.on_select
         items.append({"id": rid, "title": str(r.title), "subtitle": str(r.subtitle or ""), "icon": r.icon,
                       "image": r.image, "primary": bool(r.primary), "score": float(r.score or 0)})
+    # A list stays pickable until the overlay replaces it: it says which lists it shows (``keep``).
+    keep = {str(k) for k in (params.get("keep") or [])}
     with _registry_lock:
-        recent = _search_picks.setdefault(key, [])
+        recent = [(q, p) for q, p in _search_picks.get(key, []) if str(q) in keep]
         recent.append((query, picks))
-        del recent[:-5]  # the overlay may pick from a list a little older than the newest
+        _search_picks[key] = recent
     return items
 
 

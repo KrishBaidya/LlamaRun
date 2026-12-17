@@ -42,7 +42,8 @@ describe('chatTools', () => {
     await bridge.call('create_plugin', { name: 'x' })
     // Bound to the server it was offered from, for the whole reply.
     expect(callMcp).toHaveBeenCalledWith('search', { q: 1 }, { server: 'github', tool: 'search' })
-    expect(callPlugin).toHaveBeenCalledWith('create_plugin', { name: 'x' })
+    // As the chat's model: the call asks like an MCP tool and what it opens is the model's (see coreActions).
+    expect(callPlugin).toHaveBeenCalledWith('create_plugin', { name: 'x' }, expect.objectContaining({}))
     vi.restoreAllMocks()
   })
 

@@ -23,6 +23,7 @@ const DEFAULT_SETTINGS: Settings = {
   skillsTrusted: {},
   allowedCommands: [],
   commandRules: [],
+  allowedTools: [],
   reviewAfterTasks: true,
   notifyWhenDone: true,
   commandSandbox: false,
