@@ -739,6 +739,12 @@ class PluginHost extends EventEmitter<{
     return this.records.get(id)?.manifest?.name ?? id
   }
 
+  /** Whether the plugin has the "network" permission (what it posts in a chat may then load from the internet). */
+  mayReachNetwork(id: string): boolean {
+    const record = this.records.get(id)
+    return !!record && allows(this.grantsOf(record) ?? [], 'network')
+  }
+
   /** Theme CSS from every running plugin, in load order. */
   css(): string {
     return this.order
@@ -1339,8 +1345,10 @@ class PluginHost extends EventEmitter<{
     // The plugin reported the failure (app.failure) before it answered: keep the call, to try it again after a fix.
     const content = Array.isArray(result?.content) ? result.content : []
     if (result?.isError) attachArgs(record.id, record.manifest!.version, `tool ${name}`, args, Date.now(), call)
-    // A successful call is a sample the plugin's mined tests are made from (with what it reached).
-    else recordCall(record.id, name, args, content, Array.isArray((result as { _effects?: unknown })._effects) ? ((result as unknown as { _effects: [string, string][] })._effects) : [])
+    // A successful call is a sample the plugin's mined tests are made from (with what it reached), kept
+    // with its chat so deleting the chat deletes it. None from a chat that isn't saved: it stays off disk.
+    else if (!(model?.chatId && chatService.get(model.chatId)?.ephemeral))
+      recordCall(record.id, name, args, content, Array.isArray((result as { _effects?: unknown })._effects) ? ((result as unknown as { _effects: [string, string][] })._effects) : [], Date.now(), model?.chatId)
     return { content, isError: Boolean(result?.isError) }
   }
 
@@ -1739,7 +1747,8 @@ class PluginHost extends EventEmitter<{
         const text = String(p.text ?? '')
         const images = postedImages(p.images)
         if (!text.trim() && !images.length) throw new Error('Nothing to post')
-        const posted = chatService.post(p.chat_id ? String(p.chat_id) : null, text, manifest.name, images)
+        // Without "network" its message is shown without reaching the internet (no remote images, a preview page that can't connect).
+        const posted = chatService.post(p.chat_id ? String(p.chat_id) : null, text, manifest.name, images, !allows(grants, 'network'))
         if (p.open === true) openChatWindow(posted.chatId)
         return { chat_id: posted.chatId, message_id: posted.messageId }
       },

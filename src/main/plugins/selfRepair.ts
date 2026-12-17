@@ -568,8 +568,8 @@ export const DISTILL_LIST_SYSTEM = DISTILL_SYSTEM.replace('Reply with the reques
 async function modelForWords(chats: (string | undefined)[]): Promise<{ model: string; distill?: string } | null> {
   const model = settings.get('selectedModel')
   if (!model || !(await isCloud(model))) return { model }
-  const [{ chatStore }, { wentToCloud }, isCloudModel] = await Promise.all([import('../chats/store'), import('@shared/chatSync'), cloudCheck()])
-  const local = chats.map((id) => (id ? chatStore.get(id) : undefined)).filter((c) => !c || (c.synced !== true && !c.messages.some((m) => wentToCloud(m, isCloudModel))))
+  const [{ chatStore }, { chatWentToCloud }, isCloudModel] = await Promise.all([import('../chats/store'), import('@shared/chatSync'), cloudCheck()])
+  const local = chats.map((id) => (id ? chatStore.get(id) : undefined)).filter((c) => !c || !chatWentToCloud(c, isCloudModel))
   if (!local.length) return { model }
   const own = local
     .flatMap((c) => (c ? [...c.messages].reverse() : []))
@@ -694,22 +694,46 @@ export interface RegenerateRequest {
 }
 
 /**
- * The user's words a rebuild sends. A local model as the rebuilder reads them as typed. A cloud model
- * reads them as typed only when no local model is installed (then the plugin was made on the cloud
- * and they went there already); otherwise a local model writes the requests from them first, as for
- * any words from a chat kept on this computer. Null when that local model wrote nothing.
+ * The user's words a rebuild sends. A local model as the rebuilder reads them as typed. For a cloud
+ * model, a local model writes the requests from them first, as for any words from a chat kept on this
+ * computer. With no local model to do that (or one that wrote nothing), the rebuild still goes ahead with
+ * only what may reach the cloud as typed: the request Plugin Creator built it from, failures restated
+ * (no user words), and words from chats that already went to the cloud. Words from a chat only local
+ * models answered, a deleted chat or one not known stay here.
  */
-async function wordsForRebuild(ledger: ReturnType<typeof ledgerOf>, model: string): Promise<Pick<RegenerateRequest, 'prompt' | 'asks' | 'requirements'> | null> {
+async function wordsForRebuild(ledger: ReturnType<typeof ledgerOf>, model: string): Promise<Pick<RegenerateRequest, 'prompt' | 'asks' | 'requirements'>> {
   const typed = { prompt: ledger.prompt, asks: ledger.asks.map((a) => a.text), requirements: ledger.requirements.map((r) => r.text) }
   if (!model || !(await isCloud(model))) return typed
-  const local = await localModel(ledger.asks.map((a) => a.chatId))
-  if (!local) return typed
-  const prompt = typed.prompt ? (await writeRepair(typed.prompt, local, DISTILL_SYSTEM)).trim().slice(0, 1200) : undefined
+  const away = await chatsInCloud()
+  const mayGo = {
+    prompt: ledger.prompt,
+    asks: ledger.asks.filter((a) => away(a.chatId)).map((a) => a.text),
+    requirements: ledger.requirements.filter((r) => r.source === 'prompt' || r.source === 'failure' || r.chatIds?.some(away)).map((r) => r.text)
+  }
+  const local = await localModel([...ledger.asks.map((a) => a.chatId), ...ledger.requirements.flatMap((r) => r.chatIds ?? [])])
+  if (!local) return mayGo
   const changes = [...typed.asks, ...typed.requirements]
-  const listed = changes.length ? await writeRepair(changes.map((c) => `- ${c}`).join('\n'), local, DISTILL_LIST_SYSTEM) : ''
+  let prompt: string | undefined
+  let listed: string
+  try {
+    prompt = typed.prompt ? (await writeRepair(typed.prompt, local, DISTILL_SYSTEM)).trim().slice(0, 1200) : undefined
+    listed = changes.length ? await writeRepair(changes.map((c) => `- ${c}`).join('\n'), local, DISTILL_LIST_SYSTEM) : ''
+  } catch {
+    // The local model isn't running: rebuild with what may go rather than wait for it.
+    return mayGo
+  }
   const asks = listed.split(/\r?\n/).map((l) => l.replace(/^\s*[-*\d.)]+\s*/, '').trim()).filter(Boolean).slice(0, changes.length)
-  if ((typed.prompt && !prompt) || (changes.length && !asks.length)) return null
+  if ((typed.prompt && !prompt) || (changes.length && !asks.length)) return mayGo
   return { prompt, asks, requirements: [] }
+}
+
+/** Whether a chat's words already went to the cloud: it's saved, and synced or answered (or reached) by a cloud model. */
+async function chatsInCloud(): Promise<(chatId: string | undefined) => boolean> {
+  const [{ chatStore }, { chatWentToCloud }, isCloudModel] = await Promise.all([import('../chats/store'), import('@shared/chatSync'), cloudCheck()])
+  return (chatId) => {
+    const chat = chatId ? chatStore.get(chatId) : undefined
+    return !!chat && chatWentToCloud(chat, isCloudModel)
+  }
 }
 
 /** A local model to write requests with: the newest one that answered these chats, else the first one installed. */
@@ -754,7 +778,6 @@ async function regenerate(p: PluginInfo, reason: string): Promise<RepairOutcome>
     const model = await modelFor(id, ledger.asks.map((a) => a.chatId))
     if (model === null) return { status: 'skipped', detail: KEPT_LOCAL }
     const words = await wordsForRebuild(ledger, model)
-    if (!words) return { status: 'skipped', detail: "the local model didn't write the request" }
     const request: RegenerateRequest = {
       plugin: { id, name: p.name, version: p.version, module: p.module, permissions: p.permissions },
       reason,
@@ -889,7 +912,7 @@ async function evaluateOnce(id: string, now: number): Promise<RepairOutcome | nu
     const asked = await asksForChange(id, words, chats, now)
     if (asked === 'no') continue
     if (asked !== 'yes') return { status: 'skipped', detail: asked }
-    recordRequirement(id, r.text, 'words', now)
+    recordRequirement(id, r.text, 'words', now, chats)
     return improveFromWords(id, words, chats)
   }
   return null

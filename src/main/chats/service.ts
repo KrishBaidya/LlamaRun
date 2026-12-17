@@ -4,6 +4,7 @@ import { resolveThinking } from '@shared/thinking'
 import type { Chat, ChatAttachment, ChatEvent, ChatSetup, HookEvent, McpToolInfo, PermissionMode, QueuedMessage, ChatMessage, ChatSummary, ContextUsage, ModelContextInfo, ModelInfo, RequestUsage, SlashCommand, ThinkingChoice } from '@shared/types'
 import { analytics } from '../analytics'
 import { approvals } from '../assistant/approval'
+import { chatWentToCloud } from '@shared/chatSync'
 import { builtinInstructions, builtinTools, callBuiltinTool, commandEnv, installNote, isBuiltinTool, onAllowAllEdits } from '../assistant/builtins'
 import { RUN_CODE, RUN_CODE_TOOL, runCode } from '../assistant/codeMode'
 import { changedFiles, forgetChanges, laterChanges, undoChanges } from '../assistant/fileChanges'
@@ -27,6 +28,10 @@ import { pluginHost } from '../plugins/host'
 import { settings } from '../settings'
 import { memoryStore } from '../memory/store'
 import { skillStore, skillWorkspace } from '../skills/store'
+import { forgetChatWords } from '../plugins/ledger'
+import { readJson, writeJson } from '../jsonFile'
+import { userDataPath } from '../paths'
+import { forgetChatSamples } from '../plugins/minedTests'
 import { reviewTask } from './review'
 import { sideModel } from './sideModel'
 import { describeAccount, describeDays, describeRequests, describeUsage, usageStore, type AccountModelUsage } from '../usage'
@@ -39,8 +44,8 @@ import { appContext } from '../mcp/appContext'
 import { appTools } from '../mcp/appTools'
 import { BUNDLE_INSTALL, bundleInstallTool, runBundleInstall } from '../plugins/bundleTool'
 import { allowedTools, READ_ONLY_TOOLS, runsInPlan, waitsForPlan } from '../assistant/planMode'
-import { AGENT_TOOLS, agents, agentTools, type AgentNote, type TurnLimits } from './subagent'
-import { callSession, reportBack, sessionInstructions, SESSION_TOOLS, sessionTools, type SessionHost } from './sessions'
+import { AGENT_RUN, AGENT_TOOLS, agents, agentTools, type AgentNote, type TurnLimits } from './subagent'
+import { callSession, reportBack, sessionInstructions, SESSION_START, SESSION_TOOLS, sessionTools, type SessionHost } from './sessions'
 import * as notify from '../notify'
 import { stopChat as stopChatProcesses } from '../assistant/processes'
 import { COMPACT_SYSTEM, splitForCompaction, summariseInParts, SUMMARY_INTRO, visibleMessages } from './compact'
@@ -311,30 +316,28 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
               : options.chatId && appTools.has(options.chatId, name)
               ? appTools.call(options.chatId, name, args, signal)
               : SESSION_TOOLS.includes(name) && options.sessions && options.model && options.chatId
-              ? Promise.resolve(
-                  callSession(name, args, {
-                    chatId: options.chatId,
+              ? cloudGate(name, args, options.chatId, signal, () => callSession(name, args, {
+                    chatId: options.chatId!,
                     parentMessageId: options.messageId ?? '',
-                    model: options.model,
+                    model: options.model!,
                     models: knownModels,
                     plan: planNow(),
                     host: sessionHost,
                     limits: options.limits
-                  })
-                )
+                  }))
               : AGENT_TOOLS.includes(name) && options.model && options.chatId
-              ? agents.call(name, args, {
-                  chatId: options.chatId,
+              ? cloudGate(name, args, options.chatId, signal, () => agents.call(name, args, {
+                  chatId: options.chatId!,
                   parentMessageId: options.messageId ?? '',
                   bridge: { tools: current().filter((t) => !AGENT_TOOLS.includes(t.name)), call: hooked, sequential: (n) => isComputerTool(n) || n === RUN_CODE },
-                  model: options.model,
+                  model: options.model!,
                   signal: options.signal,
                   readOnly: planNow(),
                   generate,
                   optionsFor: (model) => agentOptions(model, model === options.model ? options.thinking : undefined),
                   models: knownModels,
                   limits: options.limits
-                })
+                }))
               : (load([name]), mcp.callTool(name, args, mcpBound.get(name)))
   }
   // Long results go to a file with a preview, where read_file can page through them (not for scripts: they get it all).
@@ -369,6 +372,51 @@ interface PromptSnapshot {
   computer: boolean
   /** The memories `base` shows (id and text), or null when memory was off and it shows none. */
   memories: string[] | null
+  /** The skills `base` lists (id), or null when Skills was off and it lists none. */
+  skills: string[] | null
+}
+
+/**
+ * A sub-agent or sub-session on a cloud model, started from a chat no cloud model has seen: the chat
+ * promises it stays on this computer, so the user is asked first (naming the model and what goes to it).
+ * With nobody to ask (a routine, or a chat answered over Telegram or Discord) it's refused. Once allowed,
+ * the cloud sub-agent or the new chat counts as the chat reaching the cloud.
+ */
+async function cloudGate(
+  name: string,
+  args: Record<string, unknown>,
+  chatId: string,
+  signal: AbortSignal | undefined,
+  run: () => McpToolResult | Promise<McpToolResult>
+): Promise<McpToolResult> {
+  const model = typeof args.model === 'string' ? args.model.trim() : ''
+  const chat = chatStore.get(chatId)
+  if ((name !== AGENT_RUN && name !== SESSION_START) || !model || !isCloudModel(model) || !chat || chatWentToCloud(chat, isCloudModel)) return run()
+  const refused = (text: string): McpToolResult => ({ content: [{ type: 'text', text }], isError: true })
+  const task = typeof args.task === 'string' ? args.task.trim() : ''
+  const whole = name === SESSION_START && args.context !== 'fresh'
+  const what = whole ? 'this whole conversation' : name === SESSION_START ? 'the task' : "the sub-agent's task"
+  const nobody = approvals.unattended.has(chatId) || (await import('../channels')).channelHub.serves(chatId)
+  if (nobody) return refused(`Only local models answered this chat, so ${what} can't go to the cloud model ${model} without the user's OK, and nobody is here to give it. Use a local model.`)
+  const answer = await approvals.ask(
+    chatId,
+    {
+      title: `Send ${what} to ${model}?`,
+      command: whole ? `Everything in this chat so far, then: ${task}` : task || '(no task given)',
+      detail: `Only local models answered this chat, so it's only on this computer. ${model} is a cloud model: ${whole ? 'the conversation' : 'the task'} goes to it through the Llama Run server, and this chat will sync to your account.`,
+      alwaysLabel: ''
+    },
+    signal
+  )
+  if (answer === 'deny') return refused(`The user didn't let ${what} go to the cloud model ${model}. Use a local model, or ask them.`)
+  return run()
+}
+
+/** Kept server turns whose chat is gone, until the server lets them go. */
+const TO_RELEASE = (): string => userDataPath('KeptTurnsToRelease.json')
+const toRelease = (): string[] => {
+  const list = readJson<unknown>(TO_RELEASE(), [])
+  return Array.isArray(list) ? list.filter((r): r is string => typeof r === 'string') : []
 }
 
 const promptSnapshots = new Map<string, PromptSnapshot>()
@@ -376,6 +424,11 @@ const promptSnapshots = new Map<string, PromptSnapshot>()
 /** The memories a prompt built now shows, as id and text; null while memory is off. */
 function memoriesNow(): string[] | null {
   return settings.get('memoryEnabled') !== false ? memoryStore.list().map((m) => `${m.id}\n${m.text}`) : null
+}
+
+/** The skills a prompt built now lists (see builtinInstructions), by id; null while Skills is off. */
+function skillsNow(): string[] | null {
+  return settings.get('skillsEnabled') !== false ? skillStore.active().filter((s) => s.modelInvocable).map((s) => s.id) : null
 }
 
 function baseFor(chatId: string | undefined, shell: boolean): string {
@@ -387,8 +440,9 @@ function snapshotFor(chatId: string | undefined, shell: boolean, computerOn: boo
   const cached = chatId ? promptSnapshots.get(chatId) : undefined
   if (cached) return cached
   const memories = memoriesNow()
+  const skills = skillsNow()
   // A chat's turns mostly agree on computer use (it's a setting); the snapshot follows the setting, not whoever asked first.
-  const snapshot = { base: baseFor(chatId, shell), memories, plugins: pluginHost.contextText(), computer: chatId ? Boolean(settings.get('computerUse')) || computerOn : computerOn }
+  const snapshot = { base: baseFor(chatId, shell), memories, skills, plugins: pluginHost.contextText(), computer: chatId ? Boolean(settings.get('computerUse')) || computerOn : computerOn }
   if (chatId) promptSnapshots.set(chatId, snapshot)
   return snapshot
 }
@@ -404,13 +458,23 @@ export function promptFor(turn?: string, shell = false, computerOn = false, inst
   // Memory turned off, or a memory the frozen prompt shows deleted or rewritten: it stops going to the
   // model from this turn on, not at the next chat. (One saved mid-chat changes nothing here: only a
   // prompt that shows something no longer kept starts over.)
-  if (snap.memories) {
+  // The same for skills: Skills turned off, or a skill the prompt lists turned off or removed. (One added
+  // mid-chat changes nothing here, so the cache keeps working.)
+  const memoriesGone = (): boolean => {
+    if (!snap.memories) return false
     const memories = memoriesNow()
     const kept = new Set(memories)
-    if (!memories || snap.memories.some((m) => !kept.has(m))) {
-      snap = { ...snap, base: baseFor(chatId, shell), memories }
-      if (chatId) promptSnapshots.set(chatId, snap)
-    }
+    return !memories || snap.memories.some((m) => !kept.has(m))
+  }
+  const skillsGone = (): boolean => {
+    if (!snap.skills?.length) return false
+    const skills = skillsNow()
+    const active = new Set(skills)
+    return !skills || snap.skills.some((s) => !active.has(s))
+  }
+  if (memoriesGone() || skillsGone()) {
+    snap = { ...snap, base: baseFor(chatId, shell), memories: memoriesNow(), skills: skillsNow() }
+    if (chatId) promptSnapshots.set(chatId, snap)
   }
   const plugins = pluginHost.contextText()
   // A plugin that clears (or changes) what it added means the old text to stop going to the model: when
@@ -687,6 +751,9 @@ class ChatService extends EventEmitter<{
     forgetChanges(id)
     stopChatProcesses(id)
     usageStore.forgetChat(id)
+    // What plugins kept from this chat: their tool samples, and the user's words about AI-built plugins.
+    forgetChatSamples(id)
+    forgetChatWords(id)
     catalogs.delete(id)
     this.requests.delete(id)
     try {
@@ -798,7 +865,10 @@ class ChatService extends EventEmitter<{
    * A turn still being finished is asked for again a little later.
    */
   async collectInterrupted(attempt = 0): Promise<void> {
-    if (attempt === 0) void this.releaseFailedTurns()
+    if (attempt === 0) {
+      void this.releaseFailedTurns()
+      void this.releaseKeptTurns()
+    }
     let waiting = false
     const pending: { chatId: string; messageId: string; round: string }[] = []
     for (const chat of chatStore.everyChat()) {
@@ -875,11 +945,34 @@ class ChatService extends EventEmitter<{
    * retried, continued, edited away or replaced by sync.
    */
   private dropOrphanedTurns(): void {
+    const orphaned: string[] = []
     for (const [round, chatId] of this.keptTurns) {
       if (chatStore.get(chatId)?.messages.some((m) => m.round?.id === round)) continue
       this.keptTurns.delete(round)
-      dropSavedTurn(round)
+      orphaned.push(round)
     }
+    if (!orphaned.length) return
+    // On disk until the server lets each one go: offline or signed out, the chat (and with it the id) is
+    // gone, so a later start, sign-in or reachable server tries again from this list.
+    writeJson(TO_RELEASE(), [...new Set([...toRelease(), ...orphaned])])
+    void this.releaseKeptTurns()
+  }
+
+  private releasing: Promise<void> | null = null
+
+  /** Lets the server's copies of turns nothing here can collect go (see dropOrphanedTurns); each id stays listed until its DELETE succeeds. */
+  releaseKeptTurns(): Promise<void> {
+    if (this.releasing) return this.releasing.then(() => this.releaseKeptTurns())
+    const run = (async () => {
+      for (const round of toRelease()) {
+        if (await releaseSavedTurn(round)) writeJson(TO_RELEASE(), toRelease().filter((r) => r !== round))
+      }
+    })()
+    const done: Promise<void> = run.finally(() => {
+      if (this.releasing === done) this.releasing = null
+    })
+    this.releasing = done
+    return done
   }
 
   /** Replies and sub-agents still working, across chats (quitting waits for them). */
@@ -1006,10 +1099,10 @@ class ChatService extends EventEmitter<{
    * Adds a message a plugin wrote (markdown, HTML or images) to a chat without
    * asking a model. Creates a chat when chatId is null.
    */
-  post(chatId: string | null, text: string, plugin: string, attachments?: ChatAttachment[]): { chatId: string; messageId: string } {
+  post(chatId: string | null, text: string, plugin: string, attachments?: ChatAttachment[], offline?: boolean): { chatId: string; messageId: string } {
     const chat = chatId ? chatStore.get(chatId) : this.create()
     if (!chat) throw new Error(`No chat with id ${chatId}`)
-    const message: ChatMessage = { id: randomUUID(), role: 'assistant', content: text, status: 'done', from: { plugin }, createdAt: Date.now() }
+    const message: ChatMessage = { id: randomUUID(), role: 'assistant', content: text, status: 'done', from: { plugin, ...(offline ? { offline: true as const } : {}) }, createdAt: Date.now() }
     if (attachments?.length) message.attachments = attachments
     if (!chat.messages.length) chat.title = titleFrom(text || plugin)
     chat.messages.push(message)
@@ -1061,11 +1154,11 @@ class ChatService extends EventEmitter<{
     analytics.track('plugin_command_used')
     try {
       const reply = await pluginHost.runCommand(command.plugin, command.name, args, chat.id)
-      if (reply) this.post(chat.id, reply, name)
+      if (reply) this.post(chat.id, reply, name, undefined, !pluginHost.mayReachNetwork(command.plugin))
       return { chatId: chat.id, reply }
     } catch (err) {
       const message = `/${command.name} failed: ${(err as Error).message}`
-      this.post(chat.id, `**${message}**`, name)
+      this.post(chat.id, `**${message}**`, name, undefined, !pluginHost.mayReachNetwork(command.plugin))
       return { chatId: chat.id, reply: message }
     }
   }
@@ -1082,9 +1175,9 @@ class ChatService extends EventEmitter<{
     void pluginHost
       .runCommand(command.plugin, command.name, args, chat.id)
       .then((reply) => {
-        if (reply) this.post(chat.id, reply, name)
+        if (reply) this.post(chat.id, reply, name, undefined, !pluginHost.mayReachNetwork(command.plugin))
       })
-      .catch((err) => this.post(chat.id, `**/${command.name} failed:** ${(err as Error).message}`, name))
+      .catch((err) => this.post(chat.id, `**/${command.name} failed:** ${(err as Error).message}`, name, undefined, !pluginHost.mayReachNetwork(command.plugin)))
     return chat.id
   }
 

@@ -31,6 +31,20 @@ export function hardenNavigation(win: BrowserWindow): void {
       if (/^https?:\/\//.test(url)) void shell.openExternal(url)
     }
   })
+  // A preview that must not reach the internet (html-preview-offline.html) loads only itself: it can't
+  // navigate its frame to an address with what it holds in the URL.
+  win.webContents.on('will-frame-navigate', (event) => {
+    if (event.isMainFrame || !event.frame) return
+    if (staysOffline(event.frame.url, event.url)) event.preventDefault()
+  })
+}
+
+const OFFLINE_PREVIEW = /\/html-preview-offline\.html(?:[?#].*)?$/
+const page = (url: string): string => url.split('#')[0]
+
+/** Whether a frame showing the offline preview is about to leave it (true: stop it). Reloading the same page is fine. */
+export function staysOffline(frameUrl: string, targetUrl: string): boolean {
+  return OFFLINE_PREVIEW.test(frameUrl) && page(targetUrl) !== page(frameUrl)
 }
 
 export const baseWebPreferences = (): Electron.WebPreferences => ({

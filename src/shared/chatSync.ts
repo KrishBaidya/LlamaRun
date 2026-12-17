@@ -1,4 +1,4 @@
-import type { ChatMessage } from './types'
+import type { Chat, ChatMessage } from './types'
 
 /**
  * Whether a message went to a cloud model: what makes a chat sync without being asked (the main
@@ -11,4 +11,12 @@ export function wentToCloud(message: Pick<ChatMessage, 'role' | 'model' | 'conte
   if (message.role !== 'assistant' || !message.model || !isCloud(message.model)) return false
   if (message.reachedCloud) return true
   return !!message.content || !!message.parts?.some((p) => p.type !== 'steer')
+}
+
+/**
+ * Whether a chat reached the cloud: synced, answered by a cloud model, or one of its sub-agents ran on a
+ * cloud model (the task it was given went there).
+ */
+export function chatWentToCloud(chat: Pick<Chat, 'synced' | 'messages' | 'agents'>, isCloud: (model: string) => boolean): boolean {
+  return chat.synced === true || chat.messages.some((m) => wentToCloud(m, isCloud)) || !!chat.agents?.some((a) => isCloud(a.model))
 }

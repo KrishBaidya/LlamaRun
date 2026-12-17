@@ -65,7 +65,7 @@ export interface Settings {
   computerAllowedApps: string[]
   /** Apps Llama Run must never control, matched by name. */
   computerBlockedApps: string[]
-  /** Send anonymous usage data (feature counts, never messages or files). */
+  /** Send usage data (feature counts, linked to the account when signed in; never messages or files). */
   telemetryEnabled: boolean
   /** Appearance: plum-tinted glass instead of the neutral grey (colours only). */
   tintedGlass: boolean
@@ -370,8 +370,12 @@ export interface ChatMessage {
   drafting?: string
   /** Images and documents sent with it (or posted by a plugin). */
   attachments?: ChatAttachment[]
-  /** Assistant messages a plugin posted itself, not written by a model. */
-  from?: { plugin: string }
+  /**
+   * Assistant messages a plugin posted itself, not written by a model. `offline`: the plugin hadn't the
+   * "network" permission when it posted, so the message is shown without reaching the internet (see
+   * shared/offlineMessage.ts).
+   */
+  from?: { plugin: string; offline?: true }
   /** "Llama Run fixed <plugin>: <what> · Undo": a line about a change Llama Run made to a plugin. */
   repair?: { pluginId: string; plugin: string; version: string; previous: string; what: string; verb: 'fixed' | 'changed' | 'put back'; undone?: boolean }
   /** User messages that ran a skill as a /command: the model gets its instructions instead of the typed text. */

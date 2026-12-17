@@ -393,8 +393,8 @@ export function HomePage() {
         </CardHeader>
         <CardContent>
           <SettingRow
-            title="Share anonymous usage data"
-            description="Feature counts only, never your messages or files."
+            title="Share usage data"
+            description="Counts which features you use, linked to your account when you're signed in. Never your messages or files. Off sends none of it."
           >
             <Switch checked={draft.telemetryEnabled} onCheckedChange={(v) => set('telemetryEnabled', v)} />
           </SettingRow>

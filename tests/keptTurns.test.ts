@@ -49,7 +49,7 @@ describe("a turn the server kept because the app was cut off from it", () => {
     await chatService.collectInterrupted(12)
     expect(cloud.dropped).not.toContain('kept-2')
     chatService.delete(chat.id)
-    expect(cloud.dropped).toContain('kept-2')
+    await vi.waitFor(() => expect(cloud.released).toContain('kept-2'))
   })
 
   it('is let go when the reply it belongs to is thrown away, and not before', async () => {
@@ -59,11 +59,11 @@ describe("a turn the server kept because the app was cut off from it", () => {
     // Another change to the chat keeps it.
     chat.title = 'Renamed'
     chatStore.save(chat)
-    expect(cloud.dropped).not.toContain('kept-3')
+    expect(cloud.released).not.toContain('kept-3')
     // Retried, continued or edited away: nothing here can collect it now.
     chat.messages = chat.messages.slice(0, 1)
     chatStore.save(chat)
-    expect(cloud.dropped).toContain('kept-3')
+    await vi.waitFor(() => expect(cloud.released).toContain('kept-3'))
   })
 
   it('is let go when the chat goes on before it came back, and never put into the old reply later', async () => {
@@ -130,10 +130,14 @@ describe('a reply that failed while the server may still be finishing its turn',
     const { chat } = failed('failed-2')
     cloud.online = false
     await chatService.collectInterrupted()
-    await vi.waitFor(() => expect(cloud.dropped).not.toContain('failed-2'))
+    await vi.waitFor(() => expect(cloud.released).not.toContain('failed-2'))
     chat.messages = chat.messages.slice(0, 1)
     chatStore.save(chat)
-    expect(cloud.dropped).toContain('failed-2')
+    // Offline the server can't be told yet: it is, once it can be reached.
+    await new Promise((r) => setTimeout(r, 10))
+    expect(cloud.released).not.toContain('failed-2')
     cloud.online = true
+    await chatService.releaseKeptTurns()
+    expect(cloud.released).toContain('failed-2')
   })
 })

@@ -3,6 +3,7 @@ import { Check, Code2, Copy, Eye, Maximize2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
+import { previewPage, previewSandbox } from '@shared/offlineMessage'
 
 const MIN_HEIGHT = 60
 /** Stops a page that keeps growing with its frame (min-height: 110vh) from growing forever. */
@@ -18,7 +19,7 @@ function viewportHeight(width: number): number {
  * cannot reach the app). It reports its content height so the frame grows to
  * fit the whole page, the way Claude shows its inline widgets.
  */
-export function PreviewFrame({ html, fill, className }: { html: string; fill?: boolean; className?: string }) {
+export function PreviewFrame({ html, fill, className, offline = false }: { html: string; fill?: boolean; className?: string; offline?: boolean }) {
   const [height, setHeight] = useState(MIN_HEIGHT * 2)
   const frame = useRef<HTMLIFrameElement>(null)
   const id = useId()
@@ -47,8 +48,8 @@ export function PreviewFrame({ html, fill, className }: { html: string; fill?: b
     <iframe
       ref={frame}
       title="HTML preview"
-      src="html-preview.html"
-      sandbox="allow-scripts allow-popups allow-forms allow-modals"
+      src={previewPage(offline)}
+      sandbox={previewSandbox(offline)}
       className={cn('block w-full border-0 bg-white', className)}
       style={fill ? undefined : { height }}
     />
@@ -137,10 +138,10 @@ export function RenderedBlock({
 }
 
 /** An ```html block shown as a live page that grows to fit its content. */
-export function HtmlPreview({ html, code }: { html: string; code: ReactNode }) {
+export function HtmlPreview({ html, code, offline = false }: { html: string; code: ReactNode; offline?: boolean }) {
   return (
-    <RenderedBlock label="HTML" source={html} code={code} framed large={<PreviewFrame html={html} fill className="h-full rounded-lg" />}>
-      <PreviewFrame html={html} />
+    <RenderedBlock label="HTML" source={html} code={code} framed large={<PreviewFrame html={html} fill offline={offline} className="h-full rounded-lg" />}>
+      <PreviewFrame html={html} offline={offline} />
     </RenderedBlock>
   )
 }
