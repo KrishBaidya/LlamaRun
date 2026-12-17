@@ -48,3 +48,13 @@ export function resolveThinking(
 ): ThinkingChoice | undefined {
   return fitThinking(model, chat) ?? fitThinking(model, modelDefault) ?? (computerOn && model?.cloud ? fitThinking(model, 'low') : undefined)
 }
+
+/**
+ * What a plugin's `llm.generate(think=...)` asks for: `false` the least thinking the model offers (Off for a
+ * local model, the lowest level for a cloud one), `true` On for a local model; anything else leaves it to
+ * the model's default from Model settings, then the model's own.
+ */
+export function requestedThinking(model: ModelInfo | undefined, think: unknown, modelDefault?: ThinkingChoice): ThinkingChoice | undefined {
+  const asked: ThinkingChoice | undefined = think === false ? (model?.cloud ? 'minimal' : 'off') : think === true && !model?.cloud ? 'on' : undefined
+  return resolveThinking(model, { chat: asked, modelDefault })
+}

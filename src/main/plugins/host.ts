@@ -24,7 +24,9 @@ import type {
   SlashCommand,
   UiNode
 } from '@shared/types'
-import { BUILTIN_COMMANDS, chatService } from '../chats/service'
+import { requestedThinking } from '@shared/thinking'
+import { contextWindowFor } from '../chats/context'
+import { BUILTIN_COMMANDS, chatService, modelInfo } from '../chats/service'
 import { memoryStore } from '../memory/store'
 import { installSkills } from '../skills/install'
 import { skillStore } from '../skills/store'
@@ -1689,10 +1691,23 @@ class PluginHost extends EventEmitter<{
       'llm.get_selected_model': () => (need('llm'), settings.get('selectedModel')),
       'llm.get_available_models': () => (need('llm'), availableModelIds()),
       // Headless and event-free: calling this from a hook never re-enters plugin hooks.
-      'llm.generate': (p) => {
+      'llm.generate': async (p) => {
         need('llm')
-        // Counted against the account as this plugin's, in /usage.
-        return generate(String(p.prompt ?? ''), { model: String(p.model || settings.get('selectedModel')), source: `plugin:${record.id}`.slice(0, 80) })
+        const model = String(p.model || settings.get('selectedModel'))
+        const info = await modelInfo(model)
+        const stream = String(p.stream ?? '')
+        let seq = 0
+        return generate(String(p.prompt ?? ''), {
+          model,
+          // Counted against the account as this plugin's, in /usage.
+          source: `plugin:${record.id}`.slice(0, 80),
+          system: p.system ? String(p.system) : undefined,
+          // The model's own window, as chats get: never Ollama's small default (which drops the start of a long
+          // prompt), and the same num_ctx as chats, so Ollama doesn't reload the model between them.
+          contextTokens: contextWindowFor(model, info, settings.all).tokens,
+          thinking: requestedThinking(info, p.think, settings.get('modelContext')?.[model]?.thinking),
+          onToken: stream ? (text) => record.process?.notify('chats.stream', { stream, seq: seq++, type: 'token', text }) : undefined
+        })
       },
       // A chat turn, exactly as if the user typed it: history, MCP tools (with the "mcp"
       // permission), plugin hooks and the tool-call limit. It appears in the chat window.

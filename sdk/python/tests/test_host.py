@@ -351,6 +351,26 @@ def test_chat_send_streams_in_order(fake):
     assert chats._streams == {}
 
 
+def test_generate_takes_system_think_and_streams(fake):
+    from llamarun import chats, llm
+
+    def host(params):
+        if params.get("stream"):
+            for msg in [{"seq": 1, "type": "token", "text": "lo"}, {"seq": 0, "type": "token", "text": "Hel"}]:
+                chats._deliver({"stream": params["stream"], **msg})
+        return "Hello"
+
+    fake.results["llm.generate"] = host
+    tokens = []
+    assert llm.generate("hi", system="Be brief", think=False, on_token=tokens.append) == "Hello"
+    assert tokens == ["Hel", "lo"] and chats._streams == {}
+    assert llm.generate("plain") == "Hello"
+    first, second = [c for m, c in fake.calls if m == "llm.generate"]
+    assert first["system"] == "Be brief" and first["think"] is False and first["stream"]
+    # Nothing asked for, nothing sent: older hosts get exactly what they got before.
+    assert second == {"prompt": "plain"}
+
+
 def test_chat_reply_returns_after_every_streamed_token():
     # The real pipe: the app sends a reply's pieces and then its result; the result used to win the race
     # against the pieces still waiting on the thread pool, and the last tokens were dropped.

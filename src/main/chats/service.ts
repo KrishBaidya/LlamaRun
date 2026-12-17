@@ -525,7 +525,7 @@ export function wantsShell(chat: Pick<Chat, 'installer'>, text: string): boolean
 /** Model ids from the last catalog read, for agent_run's model list. */
 let knownModels: string[] = []
 
-async function modelInfo(model: string): Promise<ModelInfo | undefined> {
+export async function modelInfo(model: string): Promise<ModelInfo | undefined> {
   const catalog = await modelCatalog().catch(() => null)
   const all = catalog?.groups.flatMap((g) => g.models)
   if (all?.length) knownModels = all.map((m) => m.id)

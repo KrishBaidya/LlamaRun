@@ -2,7 +2,7 @@
 
 LlamaRun plugins are Python packages that hook into chats, talk to your models in chats, and use MCP tools, storage and notifications. They can also build UI that the app draws with its own components: a settings page, status cards, dialogs, toasts and windows. Plugins run on the **bundled CPython 3.13**, so users don't need Python installed. Each plugin runs **in its own process with only the permissions the user allowed**.
 
-- SDK version: **1.10** (`llamarun.__version__`). 1.10 adds [npm libraries in TSX panels](#tsx-panels) and the web platform (WebAssembly, workers), and [results in the overlay](#the-overlay-sdk-110): search providers that show results under the overlay's input box as the user types. 1.9 added [apps](#apps-sdk-19): a plugin window installed in the Start menu and on the desktop. 1.8 added [declared settings (`tunables`)](#declared-settings-sdk-18) and `app.report_failure`. 1.7 added [`contributes`, updates and plugins that improve themselves](#updates-versions-and-improvements-sdk-17). 1.6 added [the chat window and Settings](#the-chat-window-and-settings-sdk-16): code blocks a plugin draws, buttons, tool cards, status items, Settings pages and attach-menu entries. 1.5 added tool-call, session start and stop hooks, `llamarun.usage` and plugin skills. 1.3 added [tools for your models](#tools-for-your-models-needs-tools) and [installing MCP servers and plugins](#installing-mcp-servers-and-plugins-needs-install). 1.2 added [`llamarun.chats`](#llamarunchats-needs-chats) and [global shortcuts](#llamarunapp).
+- SDK version: **1.10** (`llamarun.__version__`). 1.10 adds [npm libraries in TSX panels](#tsx-panels), the web platform (WebAssembly, workers) [results in the overlay](#the-overlay-sdk-110), and `system`, `think` and `on_token` to [`llm.generate`](#llamarunllm-needs-llm). 1.9 added [apps](#apps-sdk-19): a plugin window installed in the Start menu and on the desktop. 1.8 added [declared settings (`tunables`)](#declared-settings-sdk-18) and `app.report_failure`. 1.7 added [`contributes`, updates and plugins that improve themselves](#updates-versions-and-improvements-sdk-17). 1.6 added [the chat window and Settings](#the-chat-window-and-settings-sdk-16): code blocks a plugin draws, buttons, tool cards, status items, Settings pages and attach-menu entries. 1.5 added tool-call, session start and stop hooks, `llamarun.usage` and plugin skills. 1.3 added [tools for your models](#tools-for-your-models-needs-tools) and [installing MCP servers and plugins](#installing-mcp-servers-and-plugins-needs-install). 1.2 added [`llamarun.chats`](#llamarunchats-needs-chats) and [global shortcuts](#llamarunapp).
 - Examples:
   - [`examples/plugins/prompt_logger`](../examples/plugins/prompt_logger) uses the chat hooks and a settings page.
   - [`examples/plugins/ui_showcase`](../examples/plugins/ui_showcase) uses every kind of UI and exposes a service to other plugins.
@@ -668,7 +668,7 @@ app.remove_shortcut(id: str) -> None
 **Opening and running things is Llama Run's (SDK 1.11).** The calls above that open or start something are done by Llama Run, and who started the work your code is doing decides what happens, never your plugin:
 
 - **The user** picked your overlay result or typed your /command: it runs. Restart, shut down and sign out still confirm.
-- **The model** called your tool: folders, documents and media (images, audio, video, PDF, plain text, Office files that can't hold macros, HTML), http(s) and mailto links, and Start menu apps without arguments open. Programs, scripts, macro-enabled Office files, shortcuts outside the Start menu, unknown file types, other links and network paths ask the user every time, with no "always". Terminal commands are approved like the model's own `run_command`. Lock runs; the other power actions ask.
+- **The model** called your tool: folders, documents and media (images, audio, video, PDF, plain text, Office files that can't hold macros, HTML), http(s) and mailto links, and Start menu apps without arguments open. Without `network`, links are refused and documents whose apps could reach the internet show in LlamaRun's viewer, as for your own calls. Programs, scripts, macro-enabled Office files, shortcuts outside the Start menu, unknown file types, other links and network paths ask the user every time, with no "always". Terminal commands are approved like the model's own `run_command`. Lock runs; the other power actions ask.
 - **Your plugin on its own** (a timer, a thread you started): your permissions decide, as before. Starting apps, terminals, power actions and Settings pages then needs `subprocess`.
 
 The Windows calls plugins used to make with `ctypes` (`native`) go the same way: the user's pick runs; the model may list windows, and is asked every time before it reads or changes the clipboard, pastes, switches windows or empties the Recycle Bin; your plugin on its own needs `clipboard`, `windows`, or `filesystem` for the Recycle Bin. `shell_icon` only draws a picture and never asks (an icon of a file outside your data folder needs `filesystem`).
@@ -684,10 +684,18 @@ Log lines go to `debug.log` in your plugin's data folder (rotated at 1 MB) and t
 ```python
 llm.get_selected_model() -> str
 llm.get_available_models() -> list[str]                # cloud models + local Ollama models
-llm.generate(prompt: str, *, model: str | None = None) -> str
+llm.generate(prompt: str, *, model: str | None = None, system: str | None = None,
+             think: bool | None = None, on_token: Callable[[str], None] | None = None) -> str
 ```
 
-`generate` runs **headlessly**: nothing appears in a chat, and plugin hooks are *not* fired, so it's safe to call from inside a hook.
+`generate` runs **headlessly**: nothing appears in a chat, and plugin hooks are *not* fired, so it's safe to call from inside a hook. It sends only what you give it, with the model's full context window (as chats get), so it is the cheap way to ask a model for something. `chats.send` runs a whole chat turn instead, with the user's memories, skills and what other plugins add.
+
+SDK 1.10 adds three options:
+- `system`: instructions for this request, sent as its system message.
+- `think`: `False` turns a thinking model's reasoning off (a cloud model thinks at its lowest level), `True` turns it on. Left out, the model's default from Model settings applies. Turning it off makes structured answers, such as JSON, many times faster on local thinking models.
+- `on_token`: gets the reply as it streams, on a worker thread.
+
+On an older Llama Run these options don't exist, so a plugin that should still run there checks first: `"think" in inspect.signature(llm.generate).parameters`.
 
 ### `llamarun.chats` (needs `chats`)
 

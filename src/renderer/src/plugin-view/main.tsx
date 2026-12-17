@@ -8,6 +8,7 @@ import '@/styles.css'
 import * as UiKit from '@/plugin-kit/exports'
 import { setIconSet } from '@/plugin-kit/icons'
 import { applySystemTheme } from '@/lib/utils'
+import { panelReact } from '@shared/panelReact'
 import { PluginViewApp } from './PluginViewApp'
 import * as Runtime from './runtime'
 
@@ -33,7 +34,7 @@ if (internals) {
 // Modules a compiled panel bundle imports (PANEL_MODULES in src/main/plugins/ui/compile.ts): every library shares this React.
 Object.assign(window, {
   __llamarun: {
-    react: React,
+    react: panelReact(React),
     'react/jsx-runtime': JsxRuntime,
     // Libraries built against the development runtime get the same elements (React's production build leaves jsxDEV out).
     'react/jsx-dev-runtime': { Fragment: JsxRuntime.Fragment, jsxDEV: (type: React.ElementType, props: object, key?: React.Key) => JsxRuntime.jsx(type, props, key) },
