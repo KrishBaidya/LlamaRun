@@ -155,6 +155,8 @@ function start(args: Record<string, unknown>, ctx: SessionContext): McpToolResul
   child.title = titleFrom(given || task)
   child.parent = { chatId: parent.id, messageId: ctx.parentMessageId, title: parent.title }
   if (parent.project) child.project = parent.project
+  // Same folder, same mode: one started from Accept edits doesn't stop on every write there.
+  if (parent.permissionMode) child.permissionMode = parent.permissionMode
   if (parent.plan || ctx.plan) child.plan = true
   if (parent.thinking && model === parent.model) child.thinking = parent.thinking
   if (args.context !== 'fresh') fork(parent, child, ctx.parentMessageId)

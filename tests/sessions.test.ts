@@ -89,6 +89,18 @@ describe('session_start', () => {
     expect(child.plan).toBe(true)
   })
 
+  it('keeps the parent\'s mode: Accept edits stays Accept edits, Manual stays Manual', () => {
+    const accepting = parentChat('Edits')
+    accepting.project = 'C:\\work'
+    accepting.permissionMode = 'accept-edits'
+    callSession('session_start', { task: 'Fix the tests', context: 'fresh' }, ctxFor(accepting))
+    expect(sessionsOf(accepting.id)[0].permissionMode).toBe('accept-edits')
+
+    const manual = parentChat('Asks')
+    callSession('session_start', { task: 'Fix the tests', context: 'fresh' }, ctxFor(manual))
+    expect(sessionsOf(manual.id)[0].permissionMode).toBeUndefined()
+  })
+
   it('starts as many as asked, from sub-sessions too, and refuses only a model there is none of', () => {
     const parent = parentChat()
     expect(callSession('session_start', { task: 't', model: 'nope' }, ctxFor(parent)).isError).toBe(true)
