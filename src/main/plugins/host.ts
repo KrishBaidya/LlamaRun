@@ -62,6 +62,13 @@ import { attachmentFiles, renderedHtml, SurfaceRegistry } from './surfaces'
 import { usageStore } from '../usage'
 import { forgetStorePlugin } from './storeOrigin'
 
+/** Whether memory is on in Settings (it is unless turned off). */
+const memoryOn = (): boolean => settings.get('memoryEnabled') !== false
+
+function memoryOnOrThrow(): void {
+  if (!memoryOn()) throw new Error("Memory is turned off in Llama Run's settings")
+}
+
 export interface BeforeGenerationResult {
   input_text: string
   model: string
@@ -1517,9 +1524,11 @@ class PluginHost extends EventEmitter<{
         return null
       },
       'usage.list': (p) => (need('usage'), usageStore.days(Math.max(1, Math.min(90, Number(p.since_days) || 30)))),
-      'memory.list': () => (need('memory'), memoryStore.list()),
-      'memory.add': (p) => (need('memory'), memoryStore.add(String(p.text ?? ''), manifest.name)),
-      'memory.update': (p) => (need('memory'), memoryStore.update(String(p.id ?? ''), String(p.text ?? ''), manifest.name)),
+      // Memory turned off in Settings holds for plugins too: nothing saved is handed out and nothing new is
+      // kept (deleting still works).
+      'memory.list': () => (need('memory'), memoryOn() ? memoryStore.list() : []),
+      'memory.add': (p) => (need('memory'), memoryOnOrThrow(), memoryStore.add(String(p.text ?? ''), manifest.name)),
+      'memory.update': (p) => (need('memory'), memoryOnOrThrow(), memoryStore.update(String(p.id ?? ''), String(p.text ?? ''), manifest.name)),
       'memory.delete': (p) => (need('memory'), memoryStore.remove(String(p.id ?? ''))),
       'skills.list': () => (need('skills'), skillStore.list().map(withoutFolder)),
       'skills.install': async (p) => {
