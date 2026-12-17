@@ -7,8 +7,8 @@ import { cn } from '@/lib/utils'
 export type ChatMode = PermissionMode | 'plan'
 
 const MODES: { id: ChatMode; label: string; icon: typeof Hand; detail: string }[] = [
-  { id: 'manual', label: 'Manual', icon: Hand, detail: 'Asks before changing your files and before commands no rule allows' },
-  { id: 'accept-edits', label: 'Accept edits', icon: FilePen, detail: 'Changes files without asking, except in Windows, programs and Llama Run’s settings. Commands still ask.' },
+  { id: 'manual', label: 'Manual', icon: Hand, detail: 'Asks before changing files, the chat’s folder included, and before commands no rule allows' },
+  { id: 'accept-edits', label: 'Accept edits', icon: FilePen, detail: 'Changes files in the chat’s folder without asking. Files elsewhere and commands still ask.' },
   { id: 'plan', label: 'Plan', icon: ListTodo, detail: 'Reads and plans; changes nothing until you approve the plan' }
 ]
 

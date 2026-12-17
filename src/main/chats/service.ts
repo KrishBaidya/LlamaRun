@@ -4,7 +4,7 @@ import { resolveThinking } from '@shared/thinking'
 import type { Chat, ChatAttachment, ChatEvent, ChatSetup, HookEvent, McpToolInfo, PermissionMode, QueuedMessage, ChatMessage, ChatSummary, ContextUsage, ModelContextInfo, ModelInfo, RequestUsage, SlashCommand, ThinkingChoice } from '@shared/types'
 import { analytics } from '../analytics'
 import { approvals } from '../assistant/approval'
-import { builtinInstructions, builtinTools, callBuiltinTool, commandEnv, installNote, isBuiltinTool } from '../assistant/builtins'
+import { builtinInstructions, builtinTools, callBuiltinTool, commandEnv, installNote, isBuiltinTool, onAllowAllEdits } from '../assistant/builtins'
 import { RUN_CODE, RUN_CODE_TOOL, runCode } from '../assistant/codeMode'
 import { changedFiles, forgetChanges, laterChanges, undoChanges } from '../assistant/fileChanges'
 import { documentBlock } from '../attachments/read'
@@ -596,6 +596,8 @@ class ChatService extends EventEmitter<{
       this.emit('changed', this.list())
     })
     indicator.on('stop', (chatId) => void this.stopComputerUse(chatId))
+    // "Allow all edits in this chat" on a write card: saved, and the chat box's mode chip follows.
+    onAllowAllEdits((chatId) => this.setPermissionMode(chatId, 'accept-edits'))
   }
 
   list(): ChatSummary[] {
