@@ -10,9 +10,12 @@
  */
 export function panelCsp(dev: boolean): string {
   const bundles = dev ? ' llamarun-plugin:' : ''
+  // In development Vite puts React Refresh's preamble inline in the page, and the page doesn't
+  // start without it. That gives a panel nothing: its bundle already runs as script in the page.
+  const inline = dev ? " 'unsafe-inline'" : ''
   return [
     "default-src 'self'",
-    `script-src 'self' 'wasm-unsafe-eval'${bundles}`,
+    `script-src 'self' 'wasm-unsafe-eval'${inline}${bundles}`,
     "worker-src 'self' blob:",
     `style-src 'self' 'unsafe-inline'${bundles}`,
     "img-src 'self' data: blob:",

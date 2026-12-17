@@ -155,8 +155,10 @@ function pluginSession(pluginId: string): Electron.Session {
     proxyRules: 'http://127.0.0.1:9',
     proxyBypassRules: devOrigin !== null ? '' : '<-loopback>'
   })
-  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
-  ses.setPermissionCheckHandler(() => false)
+  // Only pointer lock (games and 3D views capture the mouse; it needs a click and Esc always
+  // releases it). Nothing that reaches devices, files, notifications or the clipboard.
+  ses.setPermissionRequestHandler((_wc, permission, callback) => callback(permission === 'pointerLock'))
+  ses.setPermissionCheckHandler((_wc, permission) => permission === 'pointerLock')
   return ses
 }
 

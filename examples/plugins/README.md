@@ -8,6 +8,7 @@
 | `usage_charts` | npm libraries in a TSX panel (SDK 1.10): your token usage drawn with **recharts**. Needs the `usage` permission. |
 | `studio_3d` | A 3D scene with **three.js, react-three-fiber and drei**, which your model can lay out from a description. |
 | `sql_playground` | **SQLite compiled to WebAssembly** (sql.js) with a **CodeMirror** editor, and SQL written by your model from a question. |
+| `fps_arena` | **Stillglass Relay**, a 3D first-person arena game with Rapier physics, model-designed missions and an enemy commander that adapts between waves. |
 
 ## Trying the npm examples
 The last three bundle packages from npm, so install them first:
