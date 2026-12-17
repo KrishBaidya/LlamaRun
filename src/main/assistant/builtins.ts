@@ -17,12 +17,13 @@ import { webSearch } from './webSearch'
 import { generateImage } from './imageGen'
 import type { McpToolResult } from '../mcp/manager'
 import { kindOf, MEMORY_BUDGET, memoryStore } from '../memory/store'
-import { isInside as inside, pythonExecutable, userDataPath } from '../paths'
+import { isInside as inside, oddPath, pythonExecutable, realPath, userDataPath, within } from '../paths'
 import { settings } from '../settings'
 import { cut, skillsDir, skillStore, skillWorkspace } from '../skills/store'
 import { approvals, askApproval } from './approval'
 import { recordChange } from './fileChanges'
 import { decide } from './commandRules'
+import { ruleWarning } from '@shared/commandRuleWarnings'
 import { parseShell } from './shellParse'
 import { chatStore } from '../chats/store'
 import { performAction, type CoreAction } from '../coreActions'
@@ -465,11 +466,15 @@ function allowFolders(chatId: string, folders: string[]): void {
 }
 
 /**
- * Where Accept edits still asks before writing: Llama Run's own data (settings, rules, plugins, chats) and
- * program, Windows and installed programs, the Start menu's Startup folder and PowerShell profiles (they run
- * code on their own), and .git and .ssh folders (hooks, keys).
+ * Protected places: Llama Run's own data (settings, rules, plugins, chats) and program, Windows and installed
+ * programs, the Start menu's Startup folder and PowerShell profiles (they run code on their own), and .git and
+ * .ssh folders (hooks, keys). Checked where the path really leads (8.3 names expanded, junctions followed); a path
+ * that can't be resolved or that Windows may read another way (trailing dots, streams, devices, network paths)
+ * counts as protected.
  */
 export function guardedPath(path: string): boolean {
+  const real = realPath(path)
+  if (!real) return true
   const env = process.env
   const documents = app.getPath('documents')
   const roots = [
@@ -483,44 +488,81 @@ export function guardedPath(path: string): boolean {
     join(documents, 'WindowsPowerShell'),
     join(documents, 'PowerShell')
   ]
-  return roots.some((root) => root && inside(path, root)) || path.split(/[\\/]/).some((part) => /^\.(git|ssh|gnupg)$/i.test(part))
+  return roots.some((root) => root && within(real, realPath(root) ?? resolve(root))) || real.split(/[\\/]/).some((part) => /^\.(git|ssh|gnupg)$/i.test(part))
 }
 
-/** The chat is in Accept edits: it writes files anywhere except guarded places without asking. */
+/** The chat is in Accept edits. */
 const acceptsEdits = (chatId: string | undefined): boolean => !!chatId && chatStore.get(chatId)?.permissionMode === 'accept-edits'
 
 /**
- * Whether a file is the model's own or the user let it in for this chat: the skill workspace (where scripts and
- * their output go), the chat's folder, for reading the chat's attachments, and folders allowed for the chat.
+ * Puts a chat in Accept edits ("Allow all edits in this chat" on a write card). The chat service replaces this
+ * with its own setPermissionMode, so the mode chip updates; it can't be imported here (it imports this file).
+ */
+let allowAllEdits = (chatId: string): void => {
+  const chat = chatStore.get(chatId)
+  if (!chat) return
+  chat.permissionMode = 'accept-edits'
+  delete chat.plan
+  chatStore.save(chat, false)
+}
+
+/** How "Allow all edits in this chat" switches a chat to Accept edits: the chat service passes its setPermissionMode. */
+export function onAllowAllEdits(switcher: (chatId: string) => void): void {
+  allowAllEdits = switcher
+}
+
+/** A write the chat's mode decides: in the chat's folder and not protected. Manual asks for it; Accept edits doesn't. */
+const editInChatFolder = (path: string, project: string | undefined): boolean => !!project && inside(path, project) && !guardedPath(path)
+
+/**
+ * Whether a file is the model's own or the user let it in for this chat. Reading: the skill workspace (where
+ * scripts and their output go), the chat's attachments, the chat's folder and folders allowed for the chat.
+ * Writing: the workspace (the model's scratchpad, like Claude Code's) and allowed folders in every mode, and the
+ * chat's folder only in Accept edits, as Claude Code asks before edits in its default mode.
  */
 function freeFile(path: string, write: boolean, chatId: string | undefined, project?: string): boolean {
-  const own = [...(write ? [skillWorkspace()] : [skillWorkspace(), userDataPath('Attachments')]), ...(project ? [project] : [])]
+  const own = write ? [skillWorkspace()] : [skillWorkspace(), userDataPath('Attachments'), ...(project ? [project] : [])]
   // Saved tool results are in the workspace too, but only this chat's are its own: other chats' may hold
   // their mail or documents, so reaching them is asked like any of the user's files.
   const spilled = join(skillWorkspace(), SPILLED)
   const othersResults = inside(path, spilled) && !(chatId && inside(path, join(spilled, chatId.replace(/[^\w-]/g, '_'))))
   if (!othersResults && own.some((folder) => inside(path, folder))) return true
+  if (write && acceptsEdits(chatId) && editInChatFolder(path, project)) return true
   const allowed = chatId ? allowedFolders.get(chatId) : undefined
   return !!allowed && [...allowed].some((folder) => inside(path, folder))
 }
 
-/** Whether the model may write this file without asking: a free file, or in Accept edits anywhere not guarded. */
-const writeIsFree = (path: string, chatId: string | undefined, project?: string): boolean => freeFile(path, true, chatId, project) || (acceptsEdits(chatId) && !guardedPath(path))
-
 /**
- * Files that aren't free (freeFile) are the user's: they approve them once per folder for the chat. In
- * Accept edits, writes outside guarded places don't ask.
+ * Whether the model may write this file without asking (freeFile): the workspace and folders the user allowed in
+ * every mode, and the chat's folder in Accept edits, checked where the path really leads (a junction out of the
+ * chat's folder asks). Anywhere else asks in every mode, and so do protected and odd paths.
  */
+const writeIsFree = (path: string, chatId: string | undefined, project?: string): boolean => !!realPath(path) && freeFile(path, true, chatId, project)
+
+/** Files that aren't free (freeFile) are the user's: they approve them once per folder for the chat. */
 async function approveFile(path: string, write: boolean, chatId: string | undefined, folder = false, project?: string, signal?: AbortSignal): Promise<void> {
   if (write ? writeIsFree(path, chatId, project) : freeFile(path, false, chatId, project)) return
-  const guarded = write && acceptsEdits(chatId)
+  const odd = oddPath(path) ?? (realPath(path) ? null : 'it can’t be resolved')
+  // In Manual, an edit in the chat's folder offers what Claude Code does: allow all edits for the rest of the chat.
+  const edit = write && !odd && !!chatId && editInChatFolder(path, project)
+  const note = odd
+    ? ` Windows may take this path somewhere other than it reads (${odd}), so it always asks.`
+    : edit
+      ? ' It is in the chat’s folder: “Allow all edits in this chat” switches the chat to Accept edits.'
+      : write && guardedPath(path)
+        ? ' This place holds Windows, programs, keys or Llama Run’s own settings, so it asks in every mode.'
+        : write && acceptsEdits(chatId)
+          ? ' Accept edits writes without asking only in the chat’s folder, the workspace and folders you allowed.'
+          : ''
   const answer = await askApproval(chatId, {
     title: write ? 'Let the model write this file?' : folder ? 'Let the model look through this folder?' : 'Let the model read this file?',
     command: path,
-    detail: `${write ? (existsSync(path) ? 'It replaces the file that is there.' : 'A new file.') : folder ? 'File names and matching lines go to the model.' : 'What it contains goes to the model.'}${guarded ? ' Accept edits still asks here: this place holds Windows, programs, keys or Llama Run’s own settings.' : ''}`,
-    alwaysLabel: 'Allow this folder'
+    detail: `${write ? (existsSync(path) ? 'It replaces the file that is there.' : 'A new file.') : folder ? 'File names and matching lines go to the model.' : 'What it contains goes to the model.'}${note}`,
+    alwaysLabel: odd || edit ? '' : 'Allow this folder',
+    ...(edit ? { chatLabel: 'Allow all edits in this chat' } : {})
   }, signal)
   if (answer === 'deny') throw new Error(`The user didn't allow ${write ? 'writing' : 'reading'} ${path}. Ask them how to continue.`)
+  if (answer === 'chat' && edit && chatId) allowAllEdits(chatId)
   if (answer === 'always' && chatId) allowFolders(chatId, [folder ? path : dirname(path)])
 }
 
@@ -763,13 +805,16 @@ export async function approveCommand(command: string, cwd: string, chatId: strin
   // Running it would only print the same error.
   if (decision.effect === 'invalid') throw new Error(`Not run: PowerShell can't parse this command: ${decision.error}. Fix it and run it again.`)
   // What "always" and "this chat" would allow from now on: each command (and subcommand) not yet allowed, like "python *".
-  const { hardline, opaque, rules: proposed, writes } = decision
-  const known = writes.filter(Boolean)
+  const { hardline, opaque, reasons, rules: proposed, writes } = decision
+  // Network paths are never allowed for the chat: looking one up can send the user's Windows sign-in there.
+  const known = writes.filter((w) => w && !oddPath(w))
+  const warnings = proposed.map(ruleWarning).filter(Boolean)
   const why = hardline
     ? `It ${hardline}, so it always asks.`
     : [
         writes.length ? `It writes ${writes.map((w) => w || 'a file named only as it runs').join(', ')}.` : '',
-        opaque ? 'Part of it is a command named only as it runs, so no rule can cover it.' : '',
+        opaque ? `It always asks: ${(reasons?.length ? reasons : ['part of it is a command named only as it runs']).join('; ')}.` : '',
+        warnings.length ? `Careful with Always allow: ${warnings.join(' ')}` : '',
         background ? 'It keeps running until it ends, the model stops it, or the chat is deleted.' : '',
         writable ? sandboxNote(writable) : ''
       ]

@@ -22,9 +22,14 @@ describe('project folders', () => {
     expect(validProject(join(project, 'AGENTS.md'))).toBeUndefined()
   })
 
-  it('resolves relative paths in the project and uses it without asking', async () => {
+  // Reading the chat's folder is free; writing there asks in Manual (Accept edits doesn't), as in Claude Code.
+  it('resolves relative paths in the project, reads it without asking and asks once before writing', async () => {
     const asked = vi.fn()
-    approvals.on('changed', (_c, r) => r && asked(r))
+    approvals.on('changed', (_c, r) => {
+      if (!r) return
+      asked(r)
+      queueMicrotask(() => approvals.answer(r.id, 'once'))
+    })
     mkdirSync(join(project, 'src'), { recursive: true })
     const wrote = await callBuiltinTool('write_file', { path: 'src/notes.txt', content: 'hello' }, { chatId: 'c1', project })
     expect(wrote.isError).toBeFalsy()
@@ -33,9 +38,12 @@ describe('project folders', () => {
     expect(JSON.stringify(read.content)).toContain('hello')
     const grep = await callBuiltinTool('file_grep', { pattern: 'hel+o' }, { chatId: 'c1', project })
     expect(JSON.stringify(grep.content)).toContain('src/notes.txt:1: hello')
-    expect(asked).not.toHaveBeenCalled()
+    expect(asked).toHaveBeenCalledTimes(1)
+    expect(asked.mock.calls[0][0]).toMatchObject({ title: 'Let the model write this file?', chatLabel: 'Allow all edits in this chat' })
     // Without the project, the same relative path is in the skills workspace.
     await callBuiltinTool('write_file', { path: 'scratch.txt', content: 'x' }, { chatId: 'c1' })
     expect(existsSync(join(project, 'scratch.txt'))).toBe(false)
+    expect(asked).toHaveBeenCalledTimes(1)
+    approvals.removeAllListeners('changed')
   })
 })

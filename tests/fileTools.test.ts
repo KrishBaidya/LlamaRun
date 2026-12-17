@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApprovalAnswer, ApprovalRequest } from '../src/shared/types'
@@ -59,7 +59,10 @@ const { allowedRequest } = await import('../src/main/assistant/render')
 const { changedFiles, undoChanges } = await import('../src/main/assistant/fileChanges')
 const { approvals } = await import('../src/main/assistant/approval')
 const { chatStore } = await import('../src/main/chats/store')
+const { settings } = await import('../src/main/settings')
 const { stopParser } = await import('../src/main/assistant/shellParse')
+const { guardedPath } = await import('../src/main/assistant/builtins')
+const { isInside, realPath } = await import('../src/main/paths')
 
 const { toolResultToText } = await import('../src/main/llm/toolPayload')
 const text = (r: Parameters<typeof toolResultToText>[0]): string => toolResultToText(r)
@@ -259,41 +262,141 @@ describe('file tools', () => {
     expect(Date.now() - started).toBeLessThan(20_000)
   }, 30_000)
 
-  // Asked for in chat: Accept edits, as in Claude Code. Files change without a card; commands still follow the rules.
-  it('in Accept edits, write files outside the chat folder without asking, except in guarded places', async () => {
+  // Asked for in chat: Accept edits, as in Claude Code. Files change without a card inside the folders the chat may
+  // use; anywhere else asks, as do guarded places and commands.
+  it('in Accept edits, write files without asking only inside the chat folder, the workspace and allowed folders', async () => {
+    const project = mkdtempSync(join(tmpdir(), 'llamarun-accept-'))
     const chat = chatStore.create('m')
     chat.permissionMode = 'accept-edits'
     chatStore.save(chat)
-    const asked = answerWith('deny')
-    const target = join(elsewhere, 'accepted.txt')
-    expect((await callBuiltinTool('write_file', { path: target, content: 'hi' }, { chatId: chat.id })).isError).toBe(false)
-    expect(readFileSync(target, 'utf8')).toBe('hi')
-    expect((await callBuiltinTool('edit_file', { path: target, old_string: 'hi', new_string: 'hello' }, { chatId: chat.id })).isError).toBe(false)
+    let asked = answerWith('deny')
+    const inProject = join(project, 'accepted.txt')
+    expect((await callBuiltinTool('write_file', { path: inProject, content: 'hi' }, { chatId: chat.id, project })).isError).toBe(false)
+    expect((await callBuiltinTool('edit_file', { path: inProject, old_string: 'hi', new_string: 'hello' }, { chatId: chat.id, project })).isError).toBe(false)
+    expect(readFileSync(inProject, 'utf8')).toBe('hello')
     expect(asked).toEqual([])
+    // Outside those folders it asks, even in Accept edits.
+    const outside = join(elsewhere, 'accepted.txt')
+    expect((await callBuiltinTool('write_file', { path: outside, content: 'hi' }, { chatId: chat.id, project })).isError).toBe(true)
+    expect(existsSync(outside)).toBe(false)
     // Llama Run's own settings and a .git folder still ask, and so does reading the user's files.
-    expect((await callBuiltinTool('write_file', { path: join(userData, 'settings.json'), content: '{}' }, { chatId: chat.id })).isError).toBe(true)
-    expect((await callBuiltinTool('write_file', { path: join(elsewhere, 'repo', '.git', 'hooks', 'pre-commit'), content: 'x' }, { chatId: chat.id })).isError).toBe(true)
+    expect((await callBuiltinTool('write_file', { path: join(userData, 'settings.json'), content: '{}' }, { chatId: chat.id, project })).isError).toBe(true)
+    expect((await callBuiltinTool('write_file', { path: join(elsewhere, 'repo', '.git', 'hooks', 'pre-commit'), content: 'x' }, { chatId: chat.id, project })).isError).toBe(true)
     writeFileSync(join(elsewhere, 'private.txt'), 'secret')
-    expect((await callBuiltinTool('read_file', { path: join(elsewhere, 'private.txt') }, { chatId: chat.id })).isError).toBe(true)
-    expect(asked.map((r) => r.title)).toEqual(['Let the model write this file?', 'Let the model write this file?', 'Let the model read this file?'])
+    expect((await callBuiltinTool('read_file', { path: join(elsewhere, 'private.txt') }, { chatId: chat.id, project })).isError).toBe(true)
+    expect(asked.map((r) => r.title)).toEqual(['Let the model write this file?', 'Let the model write this file?', 'Let the model write this file?', 'Let the model read this file?'])
     // Commands still ask.
-    expect((await callBuiltinTool('run_command', { command: 'Get-Random' }, { chatId: chat.id })).isError).toBe(true)
-    expect(asked).toHaveLength(4)
-    // Manual asks again.
-    chat.permissionMode = undefined
-    chatStore.save(chat)
-    expect((await callBuiltinTool('write_file', { path: target, content: 'again' }, { chatId: chat.id })).isError).toBe(true)
+    expect((await callBuiltinTool('run_command', { command: 'Get-Random' }, { chatId: chat.id, project })).isError).toBe(true)
+    expect(asked).toHaveLength(5)
+    // A folder the user allowed is free from then on.
+    asked = answerWith('always')
+    expect((await callBuiltinTool('write_file', { path: outside, content: 'v1' }, { chatId: chat.id, project })).isError).toBe(false)
+    expect((await callBuiltinTool('write_file', { path: join(elsewhere, 'second.txt'), content: 'v2' }, { chatId: chat.id, project })).isError).toBe(false)
+    expect(asked).toHaveLength(1)
+    rmSync(project, { recursive: true, force: true })
   }, 30_000)
+
+  // Krish: Manual asks before writing in the chat's folder, as Claude Code asks before edits in default mode.
+  describe("in the chat's folder", () => {
+    const manualChat = (): { id: string; project: string } => {
+      const chat = chatStore.create('m')
+      chatStore.save(chat)
+      return { id: chat.id, project: mkdtempSync(join(tmpdir(), 'llamarun-manual-')) }
+    }
+    const setMode = (id: string, mode: 'accept-edits' | undefined): void => {
+      const chat = chatStore.get(id)!
+      chat.permissionMode = mode
+      chatStore.save(chat)
+    }
+
+    it('Manual asks before write_file, with "Allow all edits in this chat"; Accept edits does not ask', async () => {
+      const { id, project } = manualChat()
+      let asked = answerWith('deny')
+      const file = join(project, 'notes.txt')
+      expect((await callBuiltinTool('write_file', { path: file, content: 'x' }, { chatId: id, project })).isError).toBe(true)
+      expect(existsSync(file)).toBe(false)
+      expect(asked).toHaveLength(1)
+      expect(asked[0]).toMatchObject({ title: 'Let the model write this file?', command: file, chatLabel: 'Allow all edits in this chat', alwaysLabel: '' })
+      // Reading there stays free.
+      writeFileSync(join(project, 'readme.txt'), 'hello')
+      expect(text(await callBuiltinTool('read_file', { path: join(project, 'readme.txt') }, { chatId: id, project }))).toContain('hello')
+      expect(asked).toHaveLength(1)
+      setMode(id, 'accept-edits')
+      asked = answerWith('deny')
+      expect((await callBuiltinTool('write_file', { path: file, content: 'x' }, { chatId: id, project })).isError).toBe(false)
+      expect(asked).toEqual([])
+      rmSync(project, { recursive: true, force: true })
+    })
+
+    it('"Allow all edits in this chat" switches the chat to Accept edits, and the next write does not ask', async () => {
+      const { id, project } = manualChat()
+      let asked = answerWith('chat')
+      expect((await callBuiltinTool('write_file', { path: join(project, 'a.txt'), content: 'a' }, { chatId: id, project })).isError).toBe(false)
+      expect(asked).toHaveLength(1)
+      expect(chatStore.get(id)?.permissionMode).toBe('accept-edits')
+      asked = answerWith('deny')
+      expect((await callBuiltinTool('write_file', { path: join(project, 'b.txt'), content: 'b' }, { chatId: id, project })).isError).toBe(false)
+      expect(asked).toEqual([])
+      rmSync(project, { recursive: true, force: true })
+    })
+
+    // A junction in the chat's folder that leads elsewhere is a write elsewhere: the plain card, no "Allow all edits".
+    it('a junction in it that leads elsewhere gets the plain write card', async () => {
+      const { id, project } = manualChat()
+      const target = mkdtempSync(join(tmpdir(), 'llamarun-target-'))
+      symlinkSync(target, join(project, 'linked'), 'junction')
+      const asked = answerWith('deny')
+      expect((await callBuiltinTool('write_file', { path: join(project, 'linked', 'x.txt'), content: 'x' }, { chatId: id, project })).isError).toBe(true)
+      expect(asked).toHaveLength(1)
+      expect(asked[0].chatLabel).toBeUndefined()
+      expect(asked[0].alwaysLabel).toBe('Allow this folder')
+      expect(asked[0].detail).not.toContain('chat’s folder')
+      rmSync(project, { recursive: true, force: true })
+      rmSync(target, { recursive: true, force: true })
+    })
+
+    it('Manual still writes in the workspace and in folders the user allowed without asking', async () => {
+      const { id, project } = manualChat()
+      let asked = answerWith('deny')
+      expect((await callBuiltinTool('write_file', { path: 'scratch/manual.txt', content: 'x' }, { chatId: id })).isError).toBe(false)
+      expect(asked).toEqual([])
+      const allowed = mkdtempSync(join(tmpdir(), 'llamarun-allowed-'))
+      asked = answerWith('always')
+      expect((await callBuiltinTool('write_file', { path: join(allowed, 'one.txt'), content: '1' }, { chatId: id, project })).isError).toBe(false)
+      asked = answerWith('deny')
+      expect((await callBuiltinTool('write_file', { path: join(allowed, 'two.txt'), content: '2' }, { chatId: id, project })).isError).toBe(false)
+      expect(asked).toEqual([])
+      rmSync(allowed, { recursive: true, force: true })
+      rmSync(project, { recursive: true, force: true })
+    })
+
+    it('a redirect into it asks in Manual and runs in Accept edits', async () => {
+      const { id, project } = manualChat()
+      // A rule covers the command, so only the write is left to ask about.
+      settings.set({ commandRules: [...settings.get('commandRules'), { pattern: 'Write-Output *', effect: 'allow' }] })
+      let asked = answerWith('deny')
+      expect((await callBuiltinTool('run_command', { command: 'Write-Output hi > out.txt' }, { chatId: id, project })).isError).toBe(true)
+      expect(asked).toHaveLength(1)
+      expect(asked[0].detail).toContain(`It writes ${join(project, 'out.txt')}.`)
+      expect(existsSync(join(project, 'out.txt'))).toBe(false)
+      setMode(id, 'accept-edits')
+      asked = answerWith('deny')
+      expect((await callBuiltinTool('run_command', { command: 'Write-Output hi > out.txt' }, { chatId: id, project })).isError).toBe(false)
+      expect(asked).toEqual([])
+      expect(readFileSync(join(project, 'out.txt'), 'utf16le')).toContain('hi')
+      rmSync(project, { recursive: true, force: true })
+    }, 30_000)
+  })
 
   it('ask before a command redirects into a file outside where writes are free, naming the file', async () => {
     const project = mkdtempSync(join(tmpdir(), 'llamarun-proj-'))
     let asked = answerWith('chat')
-    // Into the chat's folder: only the command itself is asked about.
+    // Into the chat's folder: in Manual the card names the file too.
     await callBuiltinTool('run_command', { command: 'Write-Host -NoNewline; Write-Output inside > inside.txt' }, { chatId: 'w1', project })
     // Windows PowerShell's > writes UTF-16.
     expect(readFileSync(join(project, 'inside.txt'), 'utf16le')).toContain('inside')
     expect(asked).toHaveLength(1)
-    expect(asked[0].detail).not.toContain('It writes')
+    expect(asked[0].detail).toContain(`It writes ${join(project, 'inside.txt')}.`)
     // Elsewhere: the card says where, and "Allow for this chat" lets it write there from then on.
     const outside = join(elsewhere, 'redirected.txt')
     await callBuiltinTool('run_command', { command: `Write-Output out > "${outside}"` }, { chatId: 'w1', project })
@@ -338,5 +441,68 @@ describe('file tools', () => {
     const r = await callBuiltinTool('read_file', { path: 'nope.txt' }, { chatId: 'c1' })
     expect(r.isError).toBe(true)
     expect(text(r)).toContain('does not exist')
+  })
+})
+
+// Bug 8: guardedPath compared text, so other spellings of the same place got past it.
+describe.runIf(process.platform === 'win32')('paths, checked where they really lead', () => {
+  const programFiles = process.env.ProgramFiles ?? 'C:\\Program Files'
+
+  it('expands 8.3 short names before checking', () => {
+    const short = join(dirname(programFiles), 'PROGRA~1')
+    // Only where the volume keeps short names and PROGRA~1 is Program Files.
+    if (!existsSync(short) || realpathSync.native(short).toLowerCase() !== programFiles.toLowerCase()) return
+    expect(guardedPath(join(short, 'x', 'evil.dll'))).toBe(true)
+    expect(realPath(join(short, 'x.txt'))?.toLowerCase()).toBe(join(programFiles, 'x.txt').toLowerCase())
+  })
+
+  it('counts trailing dots or spaces, \\\\?\\ and \\\\.\\ paths, streams, device names and network paths as guarded', () => {
+    const windows = process.env.SystemRoot ?? 'C:\\Windows'
+    for (const path of [
+      `${windows}.\\System32\\evil.dll`,
+      `${windows} \\System32\\evil.dll`,
+      join(elsewhere, 'notes.txt.'),
+      join(elsewhere, 'notes.txt '),
+      `\\\\?\\${join(elsewhere, 'x.txt')}`,
+      `\\\\.\\${join(elsewhere, 'x.txt')}`,
+      `${join(elsewhere, 'x.txt')}:hidden`,
+      join(elsewhere, 'CON'),
+      join(elsewhere, 'nul.txt'),
+      join(elsewhere, 'COM1'),
+      '\\\\server\\share\\x.txt',
+      '//server/share/x.txt'
+    ]) {
+      expect(guardedPath(path), path).toBe(true)
+      expect(realPath(path), path).toBeNull()
+    }
+    expect(guardedPath(join(elsewhere, 'plain.txt'))).toBe(false)
+  })
+
+  it('follows junctions: a link out of a free folder lands where it points', async () => {
+    const project = mkdtempSync(join(tmpdir(), 'llamarun-junction-'))
+    const link = join(project, 'linked')
+    symlinkSync(userData, link, 'junction')
+    expect(guardedPath(join(link, 'settings.json'))).toBe(true)
+    expect(isInside(join(link, 'settings.json'), userData)).toBe(true)
+    expect(isInside(join(link, 'settings.json'), project)).toBe(false)
+    // Writing through it asks, though it is inside the chat's folder as written.
+    const asked = answerWith('deny')
+    const decoy = join(elsewhere, 'outside-target')
+    mkdirSync(decoy, { recursive: true })
+    symlinkSync(decoy, join(project, 'out'), 'junction')
+    expect((await callBuiltinTool('write_file', { path: join(project, 'out', 'x.txt'), content: 'x' }, { chatId: 'j1', project })).isError).toBe(true)
+    expect(asked).toHaveLength(1)
+    expect(existsSync(join(decoy, 'x.txt'))).toBe(false)
+    rmSync(project, { recursive: true, force: true })
+  })
+
+  it('asks before writing a file named another way, even in the chat folder', async () => {
+    const project = mkdtempSync(join(tmpdir(), 'llamarun-odd-'))
+    const asked = answerWith('deny')
+    for (const path of [join(project, 'x.txt.'), `${join(project, 'x.txt')}:stream`, join(project, 'CON')]) {
+      expect((await callBuiltinTool('write_file', { path, content: 'x' }, { chatId: 'o1', project })).isError, path).toBe(true)
+    }
+    expect(asked).toHaveLength(3)
+    rmSync(project, { recursive: true, force: true })
   })
 })
