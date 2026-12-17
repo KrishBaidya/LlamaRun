@@ -1,7 +1,8 @@
 import type { Message, Ollama, Tool } from 'ollama'
 import type { ModelCapability, ModelInfo } from '@shared/types'
 import { OLLAMA_HOST } from '@shared/constants'
-import { CLEAR_RESULTS_AT, KEEP_RESULTS, resultStub } from './conversation'
+import { CLEAR_RESULTS_AT, KEEP_RESULTS, resultStub, type Turn } from './conversation'
+import { historyTurns, offeredTools } from './history'
 import { keptWhole, SupersededResults, toolResultImages, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
 import { GenerationError, toHistory, toolResultToText, type GenerateInput, type GenerateOptions } from './types'
@@ -110,14 +111,12 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
   const onAbort = (): void => client.abort()
   opts.signal?.addEventListener('abort', onAbort)
 
-  const messages: Message[] = [
-    ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
-    ...toHistory(input, opts.historyChars).map((m) => ({
-      role: m.role,
-      content: m.content,
-      ...(m.images?.length ? { images: m.images.map((i) => i.data) } : {})
-    }))
-  ]
+  const history = toHistory(input, opts.historyChars)
+  // Earlier replies' tool calls go back as real calls (see historyTurns); as text, small models copied it.
+  const historyMessages = (offered: Set<string>): Message[] => historyTurns(history, offered).map(ollamaMessage)
+  const system: Message[] = opts.system ? [{ role: 'system', content: opts.system }] : []
+  const messages: Message[] = [...system, ...historyMessages(offeredTools(opts.tools))]
+  const historyEnd = messages.length
   // Read each round: the tools can change mid-reply (leaving plan mode).
   let toolsSupported = true
   const toolsNow = (): Tool[] | undefined =>
@@ -178,6 +177,8 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
         // Models without tool support reject the request; retry as plain chat.
         if (roundTools && /does not support tools/i.test(String((err as Error)?.message))) {
           toolsSupported = false
+          // Without tools, earlier calls go back as text.
+          if (round === 0) messages.splice(system.length, historyEnd - system.length, ...historyMessages(new Set()))
           stream = await client.chat({ model: opts.model, messages, stream: true, options, ...think })
         } else throw err
       }
@@ -216,4 +217,17 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
   } finally {
     opts.signal?.removeEventListener('abort', onAbort)
   }
+}
+
+/** A conversation turn in Ollama's shape: calls as tool_calls, results as role "tool" messages. */
+function ollamaMessage(turn: Turn): Message {
+  if (turn.role === 'tool') return { role: 'tool', content: turn.content, tool_name: turn.toolName }
+  if (turn.role === 'assistant') {
+    return {
+      role: 'assistant',
+      content: turn.content,
+      ...(turn.toolCalls?.length ? { tool_calls: turn.toolCalls.map((c) => ({ function: { name: c.name, arguments: c.args } })) } : {})
+    }
+  }
+  return { role: 'user', content: turn.content, ...(turn.images?.length ? { images: turn.images.map((i) => i.data) } : {}) }
 }
