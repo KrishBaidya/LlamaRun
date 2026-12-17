@@ -40,6 +40,29 @@ describe('cloud stream events', () => {
   })
 })
 
+describe('a turn the server keeps if the app is cut off', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("is only a chat reply's, whose id is saved before the request goes", async () => {
+    const sent: { body: Record<string, unknown>; savedBefore: string[] }[] = []
+    const saved: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent.push({ body: JSON.parse(String(init.body)), savedBefore: [...saved] })
+        return streamResponse([{ text: { type: 'text-delta', text: 'ok' } }, { done: 'True' }])
+      })
+    )
+    // A sub-agent, a summary, a plugin's llm.generate: nothing would ever collect it, so none is kept.
+    await generateCloud('Hello', { model: 'gemini-3.8-flash', token: 't' })
+    expect(sent[0].body.requestId).toBeUndefined()
+    await generateCloud('Hello', { model: 'gemini-3.8-flash', token: 't', onRound: (id) => saved.push(id) })
+    expect(sent[1].body.requestId).toBe(saved[0])
+    // Saved by the time the server has the request.
+    expect(sent[1].savedBefore).toEqual([saved[0]])
+  })
+})
+
 describe('generateCloud tool calls', () => {
   afterEach(() => vi.unstubAllGlobals())
 

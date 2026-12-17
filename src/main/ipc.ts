@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, shell, systemPreferences } from 'electron'
 import type { EventChannel, EventChannels, InvokeChannel, InvokeChannels } from '@shared/ipc'
 import type { ChatSetup, McpServerConfig, PluginAppPermission, Settings, ThinkingChoice } from '@shared/types'
@@ -32,7 +32,7 @@ import { exportChat } from './chats/exportFile'
 import { cancelBundle, inspectBundle, installBundle, listBundles, removeBundle, setBundleEnabled } from './plugins/claudeBundle'
 import { channelHub } from './channels'
 import { claudeCodeHooks, loadHooks, saveHooks } from './assistant/hooks'
-import { pluginDataDir, pluginsDir } from './paths'
+import { pluginDataPath, pluginsDir } from './paths'
 import { pluginHost } from './plugins/host'
 import { discardReview, inspectPlugin, installPlugin } from './plugins/install'
 import { isPermission, PERMISSIONS } from './plugins/permissions'
@@ -224,7 +224,7 @@ export function registerIpc(): void {
   handle('hooks:claudeCode', () => claudeCodeHooks())
   handle('chats:compact', (_e, id, instructions) => chatService.compact(id, instructions))
   handle('chats:answerApproval', (_e, id, answer) => approvals.answer(id, answer))
-  handle('chats:undoFiles', (_e, chatId, messageId) => chatService.undoFiles(String(chatId), String(messageId)))
+  handle('chats:undoFiles', (_e, chatId, messageId, confirmed) => chatService.undoFiles(String(chatId), String(messageId), confirmed === true))
   handle('chats:stopAgent', (_e, chatId, agentId) => agents.stop(String(chatId), String(agentId)))
   handle('chats:revealFile', (_e, chatId, path) => {
     // Only shows the file in Explorer (never opens it), resolved where the chat's tools resolve it: its folder, else the skill workspace.
@@ -453,9 +453,8 @@ export function registerIpc(): void {
   handle('plugins:saveSettings', (_e, id, values) => pluginHost.saveSettings(id, values ?? {}))
   handle('plugins:openFolder', () => void shell.openPath(pluginsDir()))
   handle('plugins:openDataFolder', (_e, id) => {
-    const manifest = pluginHost.manifestOf(id)
-    if (!manifest) throw new Error(`Unknown plugin: ${id}`)
-    const dir = join(pluginDataDir(), manifest.module)
+    if (!pluginHost.manifestOf(id)) throw new Error(`Unknown plugin: ${id}`)
+    const dir = pluginDataPath(String(id))
     mkdirSync(dir, { recursive: true })
     void shell.openPath(dir)
   })

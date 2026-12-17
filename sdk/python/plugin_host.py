@@ -2,7 +2,7 @@
 
 Launched by the Electron app with the bundled interpreter::
 
-    python -I -X utf8 -B -u plugin_host.py --plugin <folder> --data <PluginData/module>
+    python -I -X utf8 -B -u plugin_host.py --plugin <folder> --data <PluginData/plugin id>
         [--grants network,llm,...] [--debug]
 
 Speaks newline-delimited JSON-RPC 2.0 over stdin/stdout. Requests go both
@@ -35,7 +35,7 @@ import threading  # noqa: E402
 import traceback  # noqa: E402
 from dataclasses import asdict  # noqa: E402
 from pathlib import Path  # noqa: E402
-from typing import Any, Callable, Dict, List, Optional  # noqa: E402
+from typing import Any, Callable, Dict, FrozenSet, List, Optional  # noqa: E402
 
 import llamarun  # noqa: E402
 from llamarun import _rpc, _sandbox, app, chats, events, plugins, settings, tools, ui  # noqa: E402
@@ -59,13 +59,18 @@ class JsonRpcPeer:
 
     The reader loop runs on the calling thread; incoming requests are handled
     on a thread pool so that a handler can itself make (blocking) outgoing
-    requests without deadlocking the reader.
+    requests without deadlocking the reader. Notifications named in ``inline``
+    are handled on the reader thread, in the order they came.
     """
 
-    def __init__(self, reader, writer, handlers: Dict[str, Callable[[dict], Any]]):
+    def __init__(self, reader, writer, handlers: Dict[str, Callable[[dict], Any]], inline: FrozenSet[str] = frozenset()):
         self._reader = reader
         self._writer = writer
         self._handlers = handlers
+        # Notifications handled on the reader thread as they arrive, so they keep their place before the
+        # answers that follow them: quick hand-offs only (a chat reply's streamed pieces, which the
+        # thread that asked delivers before the reply returns).
+        self._inline = inline
         self._write_lock = threading.Lock()
         self._pending: Dict[int, concurrent.futures.Future] = {}
         self._pending_lock = threading.Lock()
@@ -79,7 +84,8 @@ class JsonRpcPeer:
             self._writer.write(data + "\n")
             self._writer.flush()
 
-    def request(self, method: str, params: dict, timeout: Optional[float] = None) -> Any:
+    def start(self, method: str, params: dict) -> concurrent.futures.Future:
+        """Sends a request; its result arrives on the returned future."""
         if self.closed.is_set():
             raise RpcError("host connection closed")
         with self._pending_lock:
@@ -87,12 +93,26 @@ class JsonRpcPeer:
             msg_id = self._next_id
             future: concurrent.futures.Future = concurrent.futures.Future()
             self._pending[msg_id] = future
-        self._send({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
+        future.add_done_callback(lambda _done, i=msg_id: self._forget(i))
+        try:
+            self._send({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
+        except BaseException:
+            future.cancel()
+            raise
+        return future
+
+    def _forget(self, msg_id: int) -> None:
+        with self._pending_lock:
+            self._pending.pop(msg_id, None)
+
+    def request(self, method: str, params: dict, timeout: Optional[float] = None) -> Any:
+        future = self.start(method, params)
         try:
             return future.result(timeout=timeout)
         finally:
-            with self._pending_lock:
-                self._pending.pop(msg_id, None)
+            # Gave up waiting: a late answer is dropped.
+            if not future.done():
+                future.cancel()
 
     def notify(self, method: str, params: dict) -> None:
         if not self.closed.is_set():
@@ -109,7 +129,10 @@ class JsonRpcPeer:
                 except ValueError:
                     continue
                 if "method" in message:
-                    self._pool.submit(self._handle_request, message)
+                    if message.get("id") is None and message["method"] in self._inline:
+                        self._handle_request(message)
+                    else:
+                        self._pool.submit(self._handle_request, message)
                 else:
                     self._handle_response(message)
         finally:
@@ -660,7 +683,7 @@ def claim_stdio():
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--plugin", required=True, help="plugin folder")
-    parser.add_argument("--data", required=True, help="this plugin's data folder (PluginData/<module>)")
+    parser.add_argument("--data", required=True, help="this plugin's data folder (PluginData/<plugin id>)")
     parser.add_argument("--grants", default="unrestricted", help="comma-separated granted permissions")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--watch", default="", help="JSON file: where the plugin has reached before, and whether this version is armed")
@@ -732,8 +755,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         # A /command the plugin added was typed; the return value is posted as the reply.
         "commands.run": lambda p: chats._run_command(p),
     }
-    peer = JsonRpcPeer(protocol_in, protocol_out, handlers)
-    _rpc.set_transport(lambda method, params: peer.request(method, params), peer.notify)
+    peer = JsonRpcPeer(protocol_in, protocol_out, handlers, inline=frozenset({"chats.stream"}))
+    _rpc.set_transport(lambda method, params: peer.request(method, params), peer.notify, peer.start)
 
     # ctypes loads kernel32 while it is imported. Import it now, so plugins (and the
     # many libraries that import ctypes "just in case") can still import it; the

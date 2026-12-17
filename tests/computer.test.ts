@@ -1321,6 +1321,38 @@ describe('staying on track and keeping requests small', () => {
     release()
     await running
   })
+
+  it('stops a running batch on Ctrl+Alt+Esc and lets go of the computer at once', async () => {
+    saved.computerAllowedApps = ['notepad']
+    let release!: () => void
+    const original = fake.call.bind(fake)
+    fake.call = async (tool, args) => {
+      if (tool === 'run_steps') await new Promise<void>((done) => (release = done))
+      return original(tool, args)
+    }
+    await computer.call('computer_look', { window: 77 }, ctx())
+    const running = computer.call('computer_click', { window: 77, name: 'Save' }, ctx())
+    await new Promise((done) => setTimeout(done, 10))
+    await computer.stop(ctx().chatId)
+    expect(fake.restarts).toBe(1)
+    expect(ui.done).toContain(ctx().chatId)
+    // Free now, not when the stopped call comes back.
+    const other = await computer.call('computer_windows', {}, { chatId: 'someone-else' })
+    expect(other.isError).toBeFalsy()
+    release()
+    await running
+    computer.endTurn('someone-else')
+  })
+
+  it("stops the driver on Ctrl+Alt+Esc when no call of the chat's is counted, as after its reply ended", async () => {
+    // A background sub-agent works under its chat's id; its calls can outlive the reply that started it.
+    await computer.call('computer_windows', {}, ctx())
+    await computer.stop(ctx().chatId)
+    expect(fake.restarts).toBe(1)
+    const other = await computer.call('computer_windows', {}, { chatId: 'someone-else' })
+    expect(other.isError).toBeFalsy()
+    computer.endTurn('someone-else')
+  })
 })
 
 describe('SupersededResults', () => {

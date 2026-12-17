@@ -196,7 +196,7 @@ LlamaRun draws plugin UI with its own components, so it matches the app in light
 
 ### Settings page
 
-Declare your settings form in `on_load`. It appears on your plugin's page in **Settings → Plugins**. LlamaRun saves the values in `PluginData/<module>/settings.json`, so they survive updates and reinstalls.
+Declare your settings form in `on_load`. It appears on your plugin's page in **Settings → Plugins**. LlamaRun saves the values in `settings.json` in your plugin's data folder, so they survive updates and reinstalls.
 
 ```python
 from llamarun import settings, ui
@@ -526,7 +526,7 @@ Plugins that ship inside Llama Run are refreshed when an app update brings a new
 
 ### Earlier versions
 
-Whenever one version replaces another (an update, a refresh, an improvement), the old one is kept in `PluginVersions/<id>/<version>` (the last three). A plugin's page in Settings lists them under **Earlier versions**; going back is one click. A version that fails to load right after an update or an improvement is rolled back on its own. Data in `PluginData/<module>` isn't touched, so keep its format readable by the previous version.
+Whenever one version replaces another (an update, a refresh, an improvement), the old one is kept in `PluginVersions/<id>/<version>` (the last three). A plugin's page in Settings lists them under **Earlier versions**; going back is one click. A version that fails to load right after an update or an improvement is rolled back on its own. Your plugin's data folder isn't touched, so keep its format readable by the previous version.
 
 ### The health log
 
@@ -612,19 +612,20 @@ stats.watch("prompts", lambda value, key: ...)           # called when anyone ch
 
 ```python
 app.get_version() -> str
-app.get_data_dir() -> Path                         # PluginData/<module>, survives updates
+app.get_data_dir() -> Path                         # PluginData/<plugin id>, survives updates
 app.notify(title: str, message: str) -> None       # OS notification
 app.log(level: "debug"|"info"|"warning"|"error", message: str) -> None
 app.report_failure(kind: str, detail: str = "") -> None   # SDK 1.8: a failure without an exception
 app.open_url(url: str) -> None                     # http(s) or mailto, with "network"
-app.open_path(path) -> None                        # with the default app; data folder only without "filesystem" (after links); anything but folders, documents, images and media needs "subprocess"
+app.open_path(path) -> None                        # with the default app; data folder only without "filesystem" (after links); anything but folders, documents, images and media needs "subprocess"; without "network", anything but folders, images, audio, video and plain text opens in the viewer
+app.show_file(path) -> None                        # in LlamaRun's offline viewer (text, images, media, SVG, HTML with scripts off); no permission needed
 app.add_shortcut(accelerator: str, callback, *, id: str = "") -> None   # SDK 1.2
 app.remove_shortcut(id: str) -> None
 ```
 
 `add_shortcut` registers a global shortcut, such as `"CommandOrControl+Alt+Space"` (Electron's [accelerator syntax](https://www.electronjs.org/docs/latest/api/accelerator)). `callback()` runs on a worker thread whenever it's pressed, even when LlamaRun isn't focused. Adding the same `id` again replaces the shortcut, which suits one the user picks in settings. It raises `PluginError` if the shortcut is invalid or already taken, including by LlamaRun's own overlay shortcut. Shortcuts are removed when the plugin stops. Global shortcuts take the key combination away from every other app, so let users change or turn off yours.
 
-Log lines go to `PluginData/<module>/debug.log` (rotated at 1 MB) and to the app's `logs/plugins.log`. `debug` lines are only written in development builds.
+Log lines go to `debug.log` in your plugin's data folder (rotated at 1 MB) and to the app's `logs/plugins.log`. `debug` lines are only written in development builds.
 
 ### `llamarun.llm` (needs `llm`)
 
@@ -735,7 +736,7 @@ app.set_theme(":root, .dark { --primary: oklch(0.72 0.19 150); --radius: 0.4rem 
 
 ### `llamarun.storage`
 
-Private JSON key/value store at `PluginData/<module>/storage.json`. It's outside the plugin folder, so it survives updates.
+Private JSON key/value store at `storage.json` in your plugin's data folder. It's outside the plugin folder, so it survives updates.
 
 ```python
 storage.get(key, default=None)
@@ -843,7 +844,7 @@ Plugins that aren't migrated keep working as "Full access" plugins, each in its 
 
 ## How it works
 
-For each enabled plugin, the app starts `python -I -X utf8 -B -u plugin_host.py --plugin <folder> --data <PluginData/module> --grants …` with the bundled interpreter. The processes talk to the app with newline-delimited JSON-RPC 2.0 over stdin/stdout:
+For each enabled plugin, the app starts `python -I -X utf8 -B -u plugin_host.py --plugin <folder> --data <PluginData/plugin id> --grants …` with the bundled interpreter. The processes talk to the app with newline-delimited JSON-RPC 2.0 over stdin/stdout:
 
 - The app calls `plugin.load`, `events.before_text_generation`, `ui.event`, `services.call`, `settings.changed`, and so on.
 - Plugin code calls the app for `llm.*`, `mcp.*`, `app.*`, `ui.dialog`, `settings.*`, `services.*` and `shared.*`.

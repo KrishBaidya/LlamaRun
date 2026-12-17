@@ -124,8 +124,10 @@ export function applySavedTurn(
   turn: { text: string; thinking: string; toolCalls: { id: string; name: string; args: Record<string, unknown> }[] }
 ): void {
   const parts = (message.parts ??= [])
-  const ran = new Map(parts.flatMap((p) => (p.type === 'tool' ? [[p.id, p] as const] : [])))
   const at = message.round
+  // The calls of this turn the live reply showed, in order. Their ids are the app's own (see runToolCalls),
+  // never the model's, so a call is matched by its place among them, its name and its arguments.
+  const live = at && at.parts <= parts.length ? parts.slice(at.parts).filter((p): p is ToolPart => p.type === 'tool') : []
   if (at && at.parts <= parts.length) {
     parts.length = at.parts
     const last = parts[parts.length - 1]
@@ -133,8 +135,9 @@ export function applySavedTurn(
   }
   if (turn.thinking) appendThinking(parts, turn.thinking)
   if (turn.text) appendText(parts, turn.text)
-  for (const call of turn.toolCalls) {
-    const before = ran.get(call.id)
+  for (const [i, call] of turn.toolCalls.entries()) {
+    const shown = live[i]
+    const before = shown && shown.name === call.name && JSON.stringify(shown.args) === JSON.stringify(trimArgs(call.args)) ? shown : undefined
     if (before && before.status !== 'running') {
       parts.push(before)
       continue

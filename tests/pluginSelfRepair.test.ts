@@ -324,6 +324,22 @@ describe('repairing a plugin by itself', () => {
     expect(await repair.repairPlugin('screen_vision_e2e', failure(folder))).toMatchObject({ status: 'skipped', detail: 'already tried' })
   }, 60_000)
 
+  it('starts one repair when two failures arrive at once', async () => {
+    const folder = installScreenVision('screen_vision_twice')
+    let written = 0
+    repair.setRepairModel(async () => {
+      written++
+      await new Promise((r) => setTimeout(r, 50))
+      return '{"what": "", "edits": []}'
+    })
+    const first = repair.repairPlugin('screen_vision_twice', failure(folder))
+    // Another failure (a different one, so it isn't "already tried") while the first is still starting.
+    const other = { ...failure(folder), signature: { type: 'KeyError', message: 'other', frames: [] } }
+    expect(await repair.repairPlugin('screen_vision_twice', other)).toEqual({ status: 'skipped', detail: 'a repair is already running' })
+    expect(await first).toMatchObject({ status: 'failed', detail: 'no fix written' })
+    expect(written).toBe(1)
+  })
+
   const picturesFix = () =>
     model(
       'target_path = data_dir / "latest_screenshot.png"',
@@ -418,9 +434,9 @@ describe('declared settings (SDK 1.8 tunables)', () => {
   it('show in the settings form and stay within bounds when saved', async () => {
     const { pluginSettings } = await import('../src/main/plugins/ui/settingsForms')
     const t = lsp.tunables as never
-    expect(pluginSettings.view('form_plugin', 'form_module', t).schema).toEqual([expect.objectContaining({ type: 'Slider', props: expect.objectContaining({ name: 'wait_seconds', min: 2, max: 30 }) })])
-    expect(pluginSettings.save('form_plugin', 'form_module', { wait_seconds: 500, other: 1 }, t)).toEqual({ wait_seconds: 30 })
-    expect(pluginSettings.effective('form_module', t)).toEqual({ wait_seconds: 30 })
+    expect(pluginSettings.view('form_plugin', t).schema).toEqual([expect.objectContaining({ type: 'Slider', props: expect.objectContaining({ name: 'wait_seconds', min: 2, max: 30 }) })])
+    expect(pluginSettings.save('form_plugin', { wait_seconds: 500, other: 1 }, t)).toEqual({ wait_seconds: 30 })
+    expect(pluginSettings.effective('form_plugin', t)).toEqual({ wait_seconds: 30 })
   })
 
   it('an autonomous one moves up a step when its failures repeat, in a bundled plugin too, with Undo', async () => {
@@ -447,7 +463,7 @@ describe('declared settings (SDK 1.8 tunables)', () => {
   })
 
   it('carry over an update: a value now built in, a changed default that wins, and one the user asked for in their words', async () => {
-    const { pluginDataDir } = await import('../src/main/paths')
+    const { pluginDataPath } = await import('../src/main/paths')
     const { recordAsk } = await import('../src/main/plugins/ledger')
     const { writeFileSync: write, mkdirSync: mkdir } = await import('node:fs')
     host.plugins = [{ id: 'insights', name: 'Usage Insights', author: 'Llama Run', folder: 'x', version: '1.1.0', linked: false, permissions: [], granted: [], state: 'running', sdkVersion: '1.8' }]
@@ -455,8 +471,8 @@ describe('declared settings (SDK 1.8 tunables)', () => {
     const w = (d: number) => ({ type: 'number', default: d, min: 2, max: 30, step: 4, label: 'Seconds to wait', autonomous: true, raiseOn: ['LspTimeout'] })
     const before = { version: '1.0.0', module: 'insights_mod', tunables: { days: t(30), wait: w(8), keep: w(8) } } as never
     const after = { version: '1.1.0', module: 'insights_mod', tunables: { days: t(7), wait: w(10), keep: w(10) } } as never
-    mkdir(join(pluginDataDir(), 'insights_mod'), { recursive: true })
-    write(join(pluginDataDir(), 'insights_mod', 'settings.json'), JSON.stringify({ days: 7, wait: 12, keep: 20 }))
+    mkdir(pluginDataPath('insights'), { recursive: true })
+    write(join(pluginDataPath('insights'), 'settings.json'), JSON.stringify({ days: 7, wait: 12, keep: 20 }))
     recordAsk('insights', 'please keep the language server wait at 20 seconds, keep it like that')
     await repair.carryOver('insights', before, after)
     const notes = repair.repairState(host.plugins[0] as PluginInfo).changes.map((c) => c.what)

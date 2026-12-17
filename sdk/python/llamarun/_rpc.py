@@ -9,6 +9,7 @@ transport with :func:`set_transport`; every public SDK call goes through
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextvars
 import os
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from typing import Any, Callable, FrozenSet, Optional
 from .errors import PluginError
 
 Transport = Callable[[str, dict], Any]
+Starter = Callable[[str, dict], "concurrent.futures.Future[Any]"]
 
 
 @dataclass(frozen=True)
@@ -34,16 +36,22 @@ class PluginContext:
 
 _transport: Optional[Transport] = None
 _notifier: Optional[Callable[[str, dict], None]] = None
+_starter: Optional[Starter] = None
 _default: Optional[PluginContext] = None
 _current: contextvars.ContextVar[Optional[PluginContext]] = contextvars.ContextVar(
     "llamarun_current_plugin", default=None
 )
 
 
-def set_transport(transport: Optional[Transport], notifier: Optional[Callable[[str, dict], None]] = None) -> None:
-    global _transport, _notifier
+def set_transport(
+    transport: Optional[Transport],
+    notifier: Optional[Callable[[str, dict], None]] = None,
+    starter: Optional[Starter] = None,
+) -> None:
+    global _transport, _notifier, _starter
     _transport = transport
     _notifier = notifier
+    _starter = starter
 
 
 def in_app() -> bool:
@@ -60,6 +68,29 @@ def call(method: str, params: Optional[dict] = None) -> Any:
     except PluginError:
         raise
     except Exception as exc:  # transport failures surface as SDK errors
+        raise PluginError(f"{method}: {exc}") from exc
+
+
+def start(method: str, params: Optional[dict] = None) -> "Optional[concurrent.futures.Future[Any]]":
+    """Sends a host call without waiting for it: its result arrives on the returned future, read
+    with :func:`result`. None when the transport can only wait (tests): use :func:`call`."""
+    if _starter is None:
+        return None
+    try:
+        return _starter(method, params or {})
+    except PluginError:
+        raise
+    except Exception as exc:
+        raise PluginError(f"{method}: {exc}") from exc
+
+
+def result(method: str, future: "concurrent.futures.Future[Any]") -> Any:
+    """The result of a call from :func:`start`, raising PluginError on failure."""
+    try:
+        return future.result()
+    except PluginError:
+        raise
+    except Exception as exc:
         raise PluginError(f"{method}: {exc}") from exc
 
 

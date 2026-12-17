@@ -276,7 +276,7 @@ export async function carryOver(id: string, before: PluginManifest, after: Plugi
     const asked = asksAbout(id, [c.what])
     if (asked.length && p && isEligible(p)) regrow.push({ words: asked[0].text, chat: asked[0].chatId })
   }
-  const saved = (await import('./ui/settingsForms')).pluginSettings.values(after.module)
+  const saved = (await import('./ui/settingsForms')).pluginSettings.values(id)
   const unset: string[] = []
   for (const [key, t] of Object.entries(after.tunables)) {
     if (!(key in saved)) continue
@@ -461,15 +461,16 @@ export async function improveFromWords(id: string, words: string, chats: (string
   if (!p) return { status: 'skipped', detail: 'not installed' }
   if (!isEligible(p) || load(id).enabled === false) return { status: 'skipped', detail: 'not one Llama Run changes' }
   if (running.has(id)) return { status: 'skipped', detail: 'a repair is already running' }
-  const kept = load(id).local ? await modelFor(id, chats) : undefined
-  if (kept === null) return { status: 'skipped', detail: KEPT_LOCAL }
-  const route = kept !== undefined ? { model: kept } : await modelForWords(chats)
-  if (route === null) return { status: 'skipped', detail: 'the words are from a chat kept on this computer, and no local model answered it' }
-  const { model, distill } = route
-  if (!model && !generateFn) return { status: 'skipped', detail: 'no model' }
-  if (!spend(id)) return { status: 'skipped', detail: 'daily limit' }
+  // Claimed before anything is awaited, so a second ask meanwhile can't start a second change.
   running.add(id)
   try {
+    const kept = load(id).local ? await modelFor(id, chats) : undefined
+    if (kept === null) return { status: 'skipped', detail: KEPT_LOCAL }
+    const route = kept !== undefined ? { model: kept } : await modelForWords(chats)
+    if (route === null) return { status: 'skipped', detail: 'the words are from a chat kept on this computer, and no local model answered it' }
+    const { model, distill } = route
+    if (!model && !generateFn) return { status: 'skipped', detail: 'no model' }
+    if (!spend(id)) return { status: 'skipped', detail: 'daily limit' }
     // Words from a chat kept on this computer reach a cloud model only as the request its local model wrote from them.
     const asked = distill ? (await writeRepair(words, distill, DISTILL_SYSTEM)).trim().slice(0, 600) : words
     if (!asked) return { status: 'failed', detail: 'the local model wrote no request' }
@@ -547,6 +548,7 @@ function spend(id: string): boolean {
   return true
 }
 
+/** Plugins being repaired or changed: one at a time each, claimed before the first await and let go when it ends. */
 const running = new Set<string>()
 
 export interface RepairOutcome {
@@ -564,32 +566,31 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
   const store = load(id)
   if (store.tried[key]) return { status: 'skipped', detail: 'already tried' }
   if (running.has(id)) return { status: 'skipped', detail: 'a repair is already running' }
-  // It failed inside a package the plugin installed: a newer release of that package, done by the host.
-  if (sig.package) {
+  // Claimed before anything is awaited, and held through a rebuild: a second failure arriving
+  // meanwhile doesn't start a second repair of the same plugin.
+  running.add(id)
+  try {
+    // It failed inside a package the plugin installed: a newer release of that package, done by the host.
+    if (sig.package) {
+      store.tried[key] = Date.now()
+      save(id, store)
+      const upgraded = await upgradeLibrary(id, sig.package, failure)
+      if (upgraded.status === 'applied' || upgraded.status === 'waiting') return upgraded
+      delete store.tried[key]
+      save(id, store)
+    }
+    const model = await modelFor(id)
+    if (model === null) return { status: 'skipped', detail: KEPT_LOCAL }
+    if (!model && !generateFn) return { status: 'skipped', detail: 'no model' }
+    if (!spend(id)) return { status: 'skipped', detail: 'daily limit' }
     store.tried[key] = Date.now()
     save(id, store)
-    const upgraded = await upgradeLibrary(id, sig.package, failure)
-    if (upgraded.status === 'applied' || upgraded.status === 'waiting') return upgraded
-    delete store.tried[key]
-    save(id, store)
-  }
-  const model = await modelFor(id)
-  if (model === null) return { status: 'skipped', detail: KEPT_LOCAL }
-  if (!model && !generateFn) return { status: 'skipped', detail: 'no model' }
-  if (!spend(id)) return { status: 'skipped', detail: 'daily limit' }
-  running.add(id)
-  store.tried[key] = Date.now()
-  save(id, store)
-  try {
     // Patched too often (or a patch failed the checks twice): rebuild from the requirements instead.
     const why = shouldRegenerate(ledgerOf(id))
     if (why && pluginHost.offersService(CREATOR, 'regenerate')) {
-      running.delete(id)
-      const rebuilt = await regeneratePlugin(id, why)
+      const rebuilt = await regenerate(p, why)
       // Plugin Creator declined (no llm permission, no model it may use): patch it as usual, on the same attempt.
       if (rebuilt.status !== 'skipped') return rebuilt
-      if (running.has(id)) return rebuilt
-      running.add(id)
     }
     const context = await buildRepairContext(p, { part: failure.part, signature: sig })
     const reply = parseRepairReply(await writeRepair(context.prompt, model))
@@ -685,6 +686,16 @@ export async function regeneratePlugin(id: string, reason: string): Promise<Repa
   if (running.has(id)) return { status: 'skipped', detail: 'a repair is already running' }
   running.add(id)
   try {
+    return await regenerate(p, reason)
+  } finally {
+    running.delete(id)
+  }
+}
+
+/** The rebuild itself, under the plugin's repair claim (held by the caller until it's applied or not). */
+async function regenerate(p: PluginInfo, reason: string): Promise<RepairOutcome> {
+  const id = p.id
+  try {
     const { minedTests, describeTests } = await import('./minedTests')
     const ledger = ledgerOf(id)
     const model = await modelFor(id, ledger.asks.map((a) => a.chatId))
@@ -721,13 +732,10 @@ export async function regeneratePlugin(id: string, reason: string): Promise<Repa
     visit(p.folder)
     const remove = old.filter((rel) => !(rel in files) && rel !== 'plugin.json')
     const { evolvePlugin } = await import('./evolve')
-    running.delete(id)
     const result = await evolvePlugin({ plugin: id, goal: `rebuilt from its requirements (${reason})`, files, remove, mode: 'auto', cleanContext: true, regenerate: true, verb: 'changed' })
     return { status: result.startsWith('Applied') ? 'applied' : result.startsWith('Waiting') ? 'waiting' : 'failed', detail: result }
   } catch (err) {
     return { status: 'failed', detail: (err as Error).message }
-  } finally {
-    running.delete(id)
   }
 }
 

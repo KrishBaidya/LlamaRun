@@ -318,6 +318,28 @@ describe("agent_run", () => {
     expect(agents.hasNotes(chat.id)).toBe(false);
   });
 
+  it("keeps answers waiting for a chat on disk, so quitting doesn't lose them", async () => {
+    const { Agents } = await import("../src/main/chats/subagent");
+    const chat = newChat();
+    const note = {
+      agent: { id: "a1", name: "Research" },
+      text: '[sub-agent a1 ("Research") finished]\nThree hotels.',
+      limits: { typed: true },
+    };
+    // Held for the user's next message (they stopped the reply), then the app quits.
+    agents.note(chat.id, note);
+    const restarted = new Agents();
+    expect(restarted.hasNotes(chat.id)).toBe(true);
+    expect(restarted.takeNotes(chat.id)).toEqual([note]);
+    // Taken once: the next start doesn't hand it over again.
+    expect(new Agents().hasNotes(chat.id)).toBe(false);
+    agents.takeNotes(chat.id);
+    // An answer for a chat deleted while the app was closed is dropped.
+    agents.note("deleted-chat", note);
+    expect(new Agents().hasNotes("deleted-chat")).toBe(false);
+    agents.takeNotes("deleted-chat");
+  });
+
   it("stops with the reply that waits for it", async () => {
     const chat = newChat();
     const stop = new AbortController();
@@ -467,6 +489,22 @@ describe("a background sub-agent, after the reply that started it", () => {
         ),
     );
 
+  it("all stop on the computer-use stop, background ones too, and answers already back stay", async () => {
+    const chat = newChat();
+    const quick = vi.fn(async () => "found it");
+    await agents.call("agent_run", { task: "quick", background: true }, ctx(chat, quick));
+    await vi.waitFor(() => expect(agents.hasNotes(chat.id)).toBe(true));
+    const slow = waitsForStop();
+    await agents.call("agent_run", { task: "slow", background: true }, ctx(chat, slow));
+    await vi.waitFor(() => expect(slow).toHaveBeenCalled());
+    expect(agents.stopWorking(chat.id)).toBe(1);
+    await vi.waitFor(() => expect(chat.agents![1].status).toBe("stopped"));
+    const notes = agents.takeNotes(chat.id).map((n) => n.text);
+    expect(notes[0]).toContain("found it");
+    expect(notes[1]).toContain("was stopped");
+    expect(agents.stopWorking(chat.id)).toBe(0);
+  });
+
   it("does not start again on a message sent while it worked, once stopped", async () => {
     const chat = newChat();
     const generate = waitsForStop();
@@ -518,7 +556,7 @@ describe("a background sub-agent, after the reply that started it", () => {
     expect(agents.takeNotes(chat.id)[0].limits).toEqual(limits);
   });
 
-  it("saves into the copy sync put in place meanwhile, and shows its file changes on the finished reply", async () => {
+  it("saves into the copy sync put in place meanwhile, with its edits in its own change list", async () => {
     const chat = newChat();
     chat.messages.push({
       id: "m1",
@@ -529,12 +567,23 @@ describe("a background sub-agent, after the reply that started it", () => {
     });
     chatStore.save(chat);
     let release!: () => void;
-    const generate = vi.fn(async () => {
-      await new Promise<void>((r) => (release = r));
-      // An edit it makes is recorded under the reply that asked.
-      recordChange(chat.id, "m1", join(userData, "notes.txt"));
-      return "edited";
+    // The chat's tools record an edit in the change list they're given, or the reply's (m1).
+    let scope: { changes?: string } | undefined;
+    vi.mocked(bridge.call).mockImplementationOnce(async (name, _args, s) => {
+      scope = s;
+      recordChange(chat.id, s?.changes ?? "m1", join(userData, "notes.txt"));
+      return { content: [{ type: "text", text: `${name} ok` }] };
     });
+    const generate = vi.fn(
+      async (_input: GenerateInput, opts: GenerateOptions) => {
+        await new Promise<void>((r) => (release = r));
+        await opts.tools!.call("write_file", {
+          path: "notes.txt",
+          content: "x",
+        });
+        return "edited";
+      },
+    );
     await agents.call(
       "agent_run",
       { task: "edit notes", background: true },
@@ -557,9 +606,31 @@ describe("a background sub-agent, after the reply that started it", () => {
     );
     const saved = chatStore.get(chat.id)!;
     expect(saved.messages.map((m) => m.id)).toContain("u2");
-    expect(saved.messages.find((m) => m.id === "m1")!.changedFiles).toEqual([
-      join(userData, "notes.txt"),
-    ]);
+    // Its own Undo: the reply that started it, long finished, isn't changed under the user.
+    const turn = saved.agents![0].messages.at(-1)!;
+    expect(scope?.changes).toBe(turn.id);
+    expect(turn.changedFiles).toEqual([join(userData, "notes.txt")]);
+    expect(
+      saved.messages.find((m) => m.id === "m1")!.changedFiles,
+    ).toBeUndefined();
     agents.takeNotes(chat.id);
+  });
+
+  it("puts the edits of one the reply waits for in the reply's change list", async () => {
+    const chat = newChat();
+    let scope: { changes?: string } | undefined;
+    vi.mocked(bridge.call).mockImplementationOnce(async (name, _args, s) => {
+      scope = s;
+      return { content: [{ type: "text", text: `${name} ok` }] };
+    });
+    const generate = vi.fn(
+      async (_input: GenerateInput, opts: GenerateOptions) => {
+        await opts.tools!.call("write_file", { path: "a.txt", content: "x" });
+        return "edited";
+      },
+    );
+    await agents.call("agent_run", { task: "edit a" }, ctx(chat, generate));
+    expect(scope).toBeDefined();
+    expect(scope!.changes).toBeUndefined();
   });
 });

@@ -50,7 +50,7 @@ Before anything is installed, Plugin Creator:
 - rejects syntax errors, paths outside the plugin, odd requirement strings and names already used by plugins it didn't make;
 - rejects code Llama Run couldn't follow or repair later: a bare `except:`, `except Exception:` that carries on without raising, `eval`/`exec`/`compile`/`__import__`, `importlib`/`pickle`/`marshal`, `shell=True`, and fixed network timeouts (they must be tunables). A web address it can't read in the code gets a note;
 - checks the test cases (one per tool, one expectation each, hosts that appear in the code) and the tunables (types, bounds, read with `settings.get`);
-- writes the plugin to `PluginData/plugin_creator/drafts/<name>/` and asks LlamaRun to install it.
+- writes the plugin to `PluginData/plugin-creator/drafts/<name>/` and asks LlamaRun to install it.
 
 Llama Run runs the test cases right after installing, in a sandbox that stops anything outside the plugin's own folders, and the model gets the results. If the plugin fails to start or a case fails, the model can fix the code (or a case that expects the wrong thing) by calling `create_plugin` again. Each update takes the next patch version after both its last draft and the installed copy, which Llama Run may have repaired since.
 

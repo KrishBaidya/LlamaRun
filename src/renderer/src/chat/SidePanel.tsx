@@ -27,7 +27,7 @@ import type {
 } from "@shared/types";
 import { Markdown } from "@/components/LazyMarkdown";
 import { Button } from "@/components/ui/button";
-import { MessageList, formatDuration } from "@/components/chat/MessageList";
+import { MessageList, formatDuration, undoFileChanges } from "@/components/chat/MessageList";
 import { modelName, useModelCatalog } from "@/components/chat/ModelPicker";
 import { folderName } from "@/components/chat/ProjectPicker";
 import { ToolImages } from "@/components/chat/ToolImages";
@@ -324,6 +324,7 @@ function AgentView({
         )}
       </div>
       <MessageList
+        undoChatId={chatId}
         messages={agent.messages}
         busy={agent.status === "running"}
         compact
@@ -372,26 +373,35 @@ function FileRow({
 function ChangesTab({
   chatId,
   messages,
+  agents,
 }: {
   chatId: string;
   messages: ChatMessage[];
+  agents: SubAgent[];
 }) {
   const [error, setError] = useState<string | null>(null);
-  const replies = messages.filter((m) => m.changedFiles?.length).reverse();
+  // The replies' change lists, and those of background sub-agents' turns, newest first.
+  const replies = [
+    ...messages.map((m) => ({ m, by: "" })),
+    ...agents.flatMap((a) => a.messages.map((m) => ({ m, by: a.name }))),
+  ]
+    .filter(({ m }) => m.changedFiles?.length)
+    .sort((x, y) => y.m.createdAt - x.m.createdAt);
   if (!replies.length) return <Empty>No file changes yet.</Empty>;
   return (
     <div className="flex flex-col gap-3">
       {error && <p className="text-xs text-destructive">{error}</p>}
-      {replies.map((m) => (
+      {replies.map(({ m, by }) => (
         <div key={m.id} className="flex flex-col gap-0.5">
           <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
-            <span>
+            <span className="min-w-0 truncate">
               {new Date(m.createdAt).toLocaleString(undefined, {
                 month: "short",
                 day: "numeric",
                 hour: "numeric",
                 minute: "2-digit",
               })}
+              {by && ` · ${by}`}
             </span>
             {m.undoneFiles ? (
               <span>Undone</span>
@@ -400,11 +410,9 @@ function ChangesTab({
                 type="button"
                 className="inline-flex items-center gap-1 hover:text-foreground"
                 onClick={() =>
-                  api.chats
-                    .undoFiles(chatId, m.id)
-                    .catch((e: unknown) =>
-                      setError(e instanceof Error ? e.message : String(e)),
-                    )
+                  undoFileChanges(chatId, m.id).catch((e: unknown) =>
+                    setError(e instanceof Error ? e.message : String(e)),
+                  )
                 }
               >
                 <RotateCcw className="size-3" /> Undo
@@ -610,7 +618,7 @@ export const SidePanel = memo(function SidePanel({
           {tab === "tasks" && <TasksTab messages={messages} />}
           {tab === "changes" &&
             (chat ? (
-              <ChangesTab chatId={chat.id} messages={messages} />
+              <ChangesTab chatId={chat.id} messages={messages} agents={agents} />
             ) : (
               <Empty>No file changes yet.</Empty>
             ))}

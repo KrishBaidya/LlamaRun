@@ -337,7 +337,7 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
       const tests = await minedTests(p.id, p.folder)
       const { pluginSettings } = await import('./ui/settingsForms')
       const run = tests.length
-        ? await runMinedTests(staging, tests, p.granted, { ...pluginSettings.values(before.module), ...pluginSettings.effective(before.module, after.tunables) }, join(p.folder, '.deps'))
+        ? await runMinedTests(staging, tests, p.granted, { ...pluginSettings.values(p.id), ...pluginSettings.effective(p.id, after.tunables) }, join(p.folder, '.deps'))
         : { passed: 0, failed: [] }
       if (run.failed.length) {
         const { recordGateFailure } = await import('./ledger')

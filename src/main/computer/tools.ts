@@ -749,6 +749,20 @@ class Computer {
       .catch(() => undefined)
   }
 
+  /**
+   * Ctrl+Alt+Esc or a click on the "using" card: whatever the driver is doing for this chat stops now,
+   * however many of its calls are in flight (a background sub-agent's too, which run under the chat's
+   * id and outlive its reply), and the chat lets go of the computer and its card.
+   */
+  async stop(chatId: string): Promise<void> {
+    if (this.owner === chatId) {
+      await driver()
+        .restart?.()
+        .catch(() => undefined)
+    }
+    this.endTurn(chatId)
+  }
+
   async call(name: string, args: Record<string, unknown>, context: ComputerContext = {}): Promise<McpToolResult> {
     const chatId = context.chatId ?? ''
     if (this.owner !== null && this.owner !== chatId) {
@@ -774,7 +788,8 @@ class Computer {
       const outcome = result((err as Error).message, true)
       return ACTIONS.has(name) ? this.track(state, name, args, outcome) : outcome
     } finally {
-      this.busy = Math.max(0, this.busy - 1)
+      // Not when the chat already let go (stopped, or its reply ended): the count belongs to whoever holds the computer now.
+      if (this.owner === chatId) this.busy = Math.max(0, this.busy - 1)
     }
   }
 

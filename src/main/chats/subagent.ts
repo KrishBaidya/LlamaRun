@@ -31,6 +31,8 @@ import {
 import { changedFiles } from "../assistant/fileChanges";
 import { chatStore } from "./store";
 import { keepToolImages } from "./toolImages";
+import { readJson, writeJson } from "../jsonFile";
+import { userDataPath } from "../paths";
 
 /**
  * Sub-agents, like Claude Code's: the model starts one with agent_run to do a
@@ -231,7 +233,10 @@ const stepHint = (
   return value ? value.replace(/\s+/g, " ").trim().slice(0, 60) : undefined;
 };
 
-class Agents extends EventEmitter<{
+/** Background answers not yet back in their chat: kept on disk, so one waiting for the user's next message outlives a quit. */
+const inboxFile = (): string => userDataPath("agent-answers.json");
+
+export class Agents extends EventEmitter<{
   event: [ChatEvent];
   finished: [chatId: string];
 }> {
@@ -239,8 +244,28 @@ class Agents extends EventEmitter<{
   private controllers = new Map<string, AbortController>();
   /** Messages for working agents, read before their next step. */
   private steers = new Map<string, string[]>();
-  /** Background answers not yet back in the main conversation, by chat. */
-  private inbox = new Map<string, AgentNote[]>();
+  /** Background answers not yet back in the main conversation, by chat (read from disk on first use). */
+  private held?: Map<string, AgentNote[]>;
+
+  private get inbox(): Map<string, AgentNote[]> {
+    // Answers for chats deleted since are dropped.
+    this.held ??= new Map(
+      Object.entries(
+        readJson<Record<string, AgentNote[]>>(inboxFile(), {}),
+      ).filter(
+        ([chatId, notes]) =>
+          Array.isArray(notes) && notes.length > 0 && !!chatStore.get(chatId),
+      ),
+    );
+    return this.held;
+  }
+
+  /** A chat's waiting answers, saved to disk as they change. */
+  private setNotes(chatId: string, notes: AgentNote[]): void {
+    if (notes.length) this.inbox.set(chatId, notes);
+    else if (!this.inbox.delete(chatId)) return;
+    writeJson(inboxFile(), Object.fromEntries(this.inbox));
+  }
 
   call(
     name: string,
@@ -275,31 +300,44 @@ class Agents extends EventEmitter<{
     return true;
   }
 
+  /**
+   * Stops every working agent of a chat, background ones too (the computer-use stop, which a
+   * reply's own Stop doesn't do); answers already back stay to go into the chat. How many stopped.
+   */
+  stopWorking(chatId: string): number {
+    let stopped = 0;
+    for (const [key, controller] of this.controllers)
+      if (key.startsWith(`${chatId}/`) && !controller.signal.aborted) {
+        controller.abort();
+        stopped++;
+      }
+    return stopped;
+  }
+
   /** Stops every agent of a chat (it's being deleted). */
   stopAll(chatId: string): void {
-    for (const [key, controller] of this.controllers)
-      if (key.startsWith(`${chatId}/`)) controller.abort();
-    this.inbox.delete(chatId);
+    this.stopWorking(chatId);
+    this.setNotes(chatId, []);
   }
 
   /** Background answers for the main conversation, taken (each goes back once). */
   takeNotes(chatId: string, max = Infinity): AgentNote[] {
     const notes = this.inbox.get(chatId) ?? [];
+    if (!notes.length) return [];
     const taken = notes.slice(0, max);
-    if (taken.length === notes.length) this.inbox.delete(chatId);
-    else this.inbox.set(chatId, notes.slice(taken.length));
+    this.setNotes(chatId, notes.slice(taken.length));
     return taken;
   }
 
   /** A message for a chat from another (a sub-session's answer, a parent's request): it goes in like a background answer. */
   note(chatId: string, note: AgentNote): void {
-    this.inbox.set(chatId, [...(this.inbox.get(chatId) ?? []), note]);
+    this.setNotes(chatId, [...(this.inbox.get(chatId) ?? []), note]);
     this.emit("finished", chatId);
   }
 
   /** Puts an answer back at the front (it couldn't be sent just now). */
   putBack(chatId: string, note: AgentNote): void {
-    this.inbox.set(chatId, [note, ...(this.inbox.get(chatId) ?? [])]);
+    this.setNotes(chatId, [note, ...(this.inbox.get(chatId) ?? [])]);
   }
 
   /** Sub-agents working now, across chats. */
@@ -433,7 +471,7 @@ class Agents extends EventEmitter<{
           ? "failed"
           : "finished";
     const text = `[${label(agent)} ${verb}]\n${outcome.text}`;
-    this.inbox.set(chat.id, [
+    this.setNotes(chat.id, [
       ...(this.inbox.get(chat.id) ?? []),
       { agent: { id: agent.id, name: agent.name }, text, limits },
     ]);
@@ -512,7 +550,12 @@ class Agents extends EventEmitter<{
               call: (tool, a) =>
                 allowed.has(tool)
                   ? // Its own stop signal: stopping it cancels its tool call and any approval it waits for.
-                    ctx.bridge!.call(tool, a, { signal: controller.signal })
+                    // In the background its edits go in its own change list, with their own Undo; one the
+                    // reply waits for is part of that reply, and its Undo covers both.
+                    ctx.bridge!.call(tool, a, {
+                      signal: controller.signal,
+                      ...(background ? { changes: reply.id } : {}),
+                    })
                   : Promise.resolve(
                       plain(
                         `${tool} is not available to this sub-agent.`,
@@ -610,6 +653,10 @@ class Agents extends EventEmitter<{
       this.controllers.delete(key);
       const late = this.steers.get(key);
       this.steers.delete(key);
+      if (background) {
+        const files = changedFiles(chat.id, reply.id);
+        if (files.length) reply.changedFiles = files;
+      }
       agent.updatedAt = Date.now();
       this.changed(chat, agent, [reply]);
       const current = this.persist(chat, agent, ctx.parentMessageId);
@@ -651,6 +698,11 @@ class Agents extends EventEmitter<{
     }
     chatStore.save(current, false);
     return current;
+  }
+
+  /** Shows changed messages of a sub-agent's transcript (its Undo, say) in the panel. */
+  shown(chat: Chat, agent: SubAgent, messages: ChatMessage[]): void {
+    this.changed(chat, agent, messages);
   }
 
   private changed(chat: Chat, agent: SubAgent, messages: ChatMessage[]): void {
