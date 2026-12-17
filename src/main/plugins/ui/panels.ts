@@ -1,8 +1,7 @@
-import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { join, normalize, relative, sep } from 'node:path'
+import { existsSync, realpathSync } from 'node:fs'
+import { basename, join, normalize, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, screen, session, systemPreferences, type WebContents } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, screen, session, shell, systemPreferences, type WebContents } from 'electron'
 import type { PluginViewAppState, PluginViewInit, UiNode } from '@shared/types'
 import { iconPath, userDataPath } from '../../paths'
 import { appearance, chromeOptions, materialOptions, trackThemeForTitlebar } from '../../windows/load'
@@ -10,6 +9,8 @@ import { aumidFor, commandLine, driftOf, fitBounds, pluginApps, withoutDrift, ty
 import { compilePanel, PanelCompileError, type CompiledPanel } from './compile'
 import { badgeBitmap, badgeText } from '../monogram'
 import { panelCsp } from './csp'
+import { addViewed, viewerResponse } from './viewer'
+import { opensAsDocument } from '../permissions'
 
 export const PANEL_SCHEME = 'llamarun-plugin'
 const ORIGIN = `${PANEL_SCHEME}://view`
@@ -79,15 +80,13 @@ let sendEvent: EventSender = async () => null
 
 const key = (pluginId: string, viewId: string): string => `${pluginId}\u0000${viewId}`
 /**
- * Each plugin's own browser storage. Plain lowercase ids keep their original partition (so
- * existing storage stays); any other id is named by a hash of the exact id, so two ids never
- * share one: not `notes.pro` and `notes_pro`, and not `Notes` and `notes` (Electron lowercases
- * the folder a partition is stored in). The `~` can't appear in a plain name.
+ * Each plugin's own browser storage, under the name every release has used, so what its panels
+ * saved stays theirs. Two ids that would share one (`notes.pro` and `notes_pro`; `Notes` and
+ * `notes`, as Electron lowercases the folder a partition is stored in) also share a data folder,
+ * so they can't be installed together (checkPluginId), and of two installed before that, only
+ * the first runs.
  */
-export const partitionFor = (pluginId: string): string =>
-  /^[a-z0-9_-]+$/.test(pluginId)
-    ? `persist:llamarun-plugin-${pluginId}`
-    : `persist:llamarun-plugin~${createHash('sha256').update(pluginId).digest('hex').slice(0, 32)}`
+export const partitionFor = (pluginId: string): string => `persist:llamarun-plugin-${pluginId.replace(/[^A-Za-z0-9_-]/g, '_')}`
 
 function devServer(): string | undefined {
   return !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
@@ -109,6 +108,9 @@ function pluginSession(pluginId: string): Electron.Session {
   ses.protocol.handle(PANEL_SCHEME, async (request) => {
     const url = new URL(request.url)
     if (url.host !== 'view') return new Response('not found', { status: 404 })
+    // A file open in the viewer (showFile).
+    const shown = /^\/~file\/([0-9a-f-]{36})(\/|$)/.exec(url.pathname)
+    if (shown) return viewerResponse(pluginId, shown[1])
     const bundle = /^\/~panel\/([A-Za-z_][A-Za-z0-9_]*)\.(js|css)$/.exec(url.pathname)
     if (bundle) {
       const code = compiled.get(pluginId)?.get(bundle[1])
@@ -160,6 +162,55 @@ function pluginSession(pluginId: string): Electron.Session {
   ses.setPermissionRequestHandler((_wc, permission, callback) => callback(permission === 'pointerLock'))
   ses.setPermissionCheckHandler((_wc, permission) => permission === 'pointerLock')
   return ses
+}
+
+/**
+ * LlamaRun's viewer: a file a plugin shows (app.show_file), or opens without the "network"
+ * permission, in a window on the plugin's own session, which can't reach the internet. No
+ * JavaScript and no preload. The menu, which the file can't touch, opens it in its own app
+ * (a document, not a program) or shows it in its folder, for the user to choose.
+ */
+export function showFile(plugin: { id: string; name: string }, file: string): void {
+  const { token, release } = addViewed(plugin.id, file)
+  const win = new BrowserWindow({
+    width: 900,
+    height: 700,
+    show: false,
+    title: `${basename(file)} (${plugin.name})`,
+    icon: iconPath(),
+    autoHideMenuBar: false,
+    webPreferences: {
+      session: pluginSession(plugin.id),
+      javascript: false,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      plugins: false,
+      spellcheck: false,
+      navigateOnDragDrop: false,
+      safeDialogs: true
+    }
+  })
+  // Only while it's still the file that was shown (not something swapped in behind a link since).
+  const same = (): boolean => {
+    try {
+      return realpathSync.native(file) === file
+    } catch {
+      return false
+    }
+  }
+  win.setMenu(
+    Menu.buildFromTemplate([
+      ...(opensAsDocument(file) ? [{ label: 'Open in default app', click: () => void (same() && shell.openPath(file)) }] : []),
+      { label: 'Show in folder', click: () => same() && shell.showItemInFolder(file) }
+    ])
+  )
+  win.webContents.on('will-navigate', (e) => e.preventDefault())
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.once('ready-to-show', () => win.show())
+  win.on('closed', release)
+  void win.loadURL(`${ORIGIN}/~file/${token}/${encodeURIComponent(basename(file))}`)
 }
 
 async function compileFor(entry: PanelEntry): Promise<void> {

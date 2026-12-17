@@ -21,7 +21,7 @@ def get_version() -> str:
 
 
 def get_data_dir() -> Path:
-    """Return this plugin's data folder (``PluginData/<module>``), creating it if needed.
+    """Return this plugin's data folder (``PluginData/<plugin id>``), creating it if needed.
 
     Use it for caches, downloaded models and config files. It is kept outside
     the plugin folder, so it survives plugin updates and reinstalls.
@@ -46,12 +46,30 @@ def open_path(path) -> None:
     """Open a file or folder with its default app (e.g. show your data folder).
 
     Without the ``filesystem`` permission, only the plugin's data folder and what's
-    in it can be opened (checked after links and junctions). Folders, documents,
-    images and media (.txt, .md, .csv, .json, .pdf, .png, .mp4…) open in a viewer;
-    any other file could run as a program (.exe, .py, .ps1, shortcuts, .html…),
-    so it also needs ``subprocess``.
+    in it can be opened (checked after links and junctions).
+
+    With ``network``: folders, documents, images and media (.txt, .md, .csv, .json,
+    .pdf, .png, .mp4…) open in their apps; any other file could run as a program
+    (.exe, .py, .ps1, shortcuts, .html…), so it also needs ``subprocess``.
+
+    Without ``network``: folders, images, audio, video and plain text open in their
+    apps. Anything else (.xml, .pdf, .md, .csv, .html…) opens in LlamaRun's viewer
+    (see :func:`show_file`), since its app could reach the internet. The user can
+    open it in its own app from there.
     """
     _rpc.call("app.open_path", {"path": str(Path(path).resolve())})
+
+
+def show_file(path) -> None:
+    """Show a file in LlamaRun's viewer, a window that can't reach the internet.
+
+    Text (including Markdown, CSV, JSON, XML and code) shows as plain text; images,
+    audio, video, SVG and HTML (with scripts off) show as themselves; anything else
+    shows its name, with a menu for the user to open it in its own app or show it in
+    its folder. Needs no permission; without ``filesystem``, only files in the
+    plugin's data folder.
+    """
+    _rpc.call("app.show_file", {"path": str(Path(path).resolve())})
 
 
 def report_failure(kind: str, detail: str = "") -> None:
@@ -84,7 +102,7 @@ def log(level: LogLevel, message: str) -> None:
     """Write a line to this plugin's ``debug.log`` and the app log.
 
     ``debug`` lines are dropped unless LlamaRun runs in development mode.
-    The log lives in ``PluginData/<module>/debug.log`` so it survives plugin updates.
+    The log lives in ``PluginData/<plugin id>/debug.log`` so it survives plugin updates.
     """
     if level not in _LEVELS:
         raise ValueError(f"level must be one of {_LEVELS}")

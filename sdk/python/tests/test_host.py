@@ -351,6 +351,63 @@ def test_chat_send_streams_in_order(fake):
     assert chats._streams == {}
 
 
+def test_chat_reply_returns_after_every_streamed_token():
+    # The real pipe: the app sends a reply's pieces and then its result; the result used to win the race
+    # against the pieces still waiting on the thread pool, and the last tokens were dropped.
+    import queue
+    import threading
+
+    from llamarun import chats
+    from plugin_host import JsonRpcPeer
+
+    inbox: "queue.Queue[Optional[str]]" = queue.Queue()
+
+    def lines():
+        while True:
+            line = inbox.get()
+            if line is None:
+                return
+            yield line
+
+    class App:
+        def write(self, data):
+            for line in data.splitlines():
+                msg = json.loads(line)
+                if msg.get("method") == "chats.send":
+                    stream = msg["params"]["stream"]
+                    for i in range(1000):
+                        note = {"stream": stream, "seq": i, "type": "token", "text": f"{i},"}
+                        inbox.put(json.dumps({"jsonrpc": "2.0", "method": "chats.stream", "params": note}))
+                    inbox.put(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"text": "done"}}))
+                elif "id" in msg:
+                    inbox.put(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": "pong"}))
+
+        def flush(self):
+            pass
+
+    peer = JsonRpcPeer(lines(), App(), {"chats.stream": lambda p: chats._deliver(p)}, inline=frozenset({"chats.stream"}))
+    threading.Thread(target=peer.serve_forever, daemon=True).start()
+    _rpc.set_transport(lambda m, p: peer.request(m, p), peer.notify, peer.start)
+    try:
+        for _ in range(200):
+            tokens, answers = [], []
+
+            def on_token(text):
+                tokens.append(text)
+                # A callback may call the app itself while the reply streams.
+                if text == "0,":
+                    answers.append(_rpc.call("app.ping", {}))
+
+            reply = chats.send("hi", on_token=on_token)
+            assert reply.text == "done"
+            assert tokens == [f"{i}," for i in range(1000)]
+            assert answers == ["pong"]
+        assert chats._streams == {}
+    finally:
+        _rpc.set_transport(None)
+        inbox.put(None)
+
+
 def test_shortcuts_call_back(fake):
     from llamarun import app
 

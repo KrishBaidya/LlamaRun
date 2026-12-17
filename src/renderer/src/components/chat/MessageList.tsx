@@ -538,6 +538,7 @@ function WorkingNote({ parts, text, drafting }: { parts?: MessagePart[]; text?: 
 
 const AssistantMessage = memo(function AssistantMessage({
   chatId,
+  undoChatId,
   message,
   isLast,
   busy,
@@ -545,6 +546,7 @@ const AssistantMessage = memo(function AssistantMessage({
   planInPanel
 }: {
   chatId?: string
+  undoChatId?: string
   message: ChatMessage
   isLast: boolean
   busy?: boolean
@@ -621,7 +623,7 @@ const AssistantMessage = memo(function AssistantMessage({
         </div>
       ) : null}
 
-      {chatId && message.changedFiles?.length && !streaming ? <ChangedFiles chatId={chatId} message={message} /> : null}
+      {(chatId ?? undoChatId) && message.changedFiles?.length && !streaming ? <ChangedFiles chatId={(chatId ?? undoChatId)!} message={message} /> : null}
       {message.undoneFiles ? (
         <p className="text-xs text-muted-foreground italic">
           Undid the changes to {message.undoneFiles} file{message.undoneFiles === 1 ? '' : 's'}.
@@ -667,7 +669,19 @@ const AssistantMessage = memo(function AssistantMessage({
   )
 })
 
-/** The model wants to run something on this PC: allow it once, always, or not at all (like Claude Code). */
+/**
+ * Undoes the file edits of a reply or a background sub-agent's turn. When later edits to the same files
+ * (another reply's, a sub-agent's) would be lost too, it says so and asks first.
+ */
+export async function undoFileChanges(chatId: string, messageId: string): Promise<void> {
+  const asked = await api.chats.undoFiles(chatId, messageId)
+  if (!asked?.later.length) return
+  const name = (p: string): string => p.split(/[\\/]/).pop() ?? p
+  const lines = [...new Set(asked.later.map((l) => `${l.by} changed ${name(l.path)} after this.`))]
+  const ask = `${lines.join('\n')}\n\nUndo puts back each file as it was before, so those later changes are lost too. Undo anyway?`
+  if (window.confirm(ask)) await api.chats.undoFiles(chatId, messageId, true)
+}
+
 /** The user's files a reply changed with its file tools, and the way back. */
 function ChangedFiles({ chatId, message }: { chatId: string; message: ChatMessage }) {
   const [error, setError] = useState<string | null>(null)
@@ -684,7 +698,7 @@ function ChangedFiles({ chatId, message }: { chatId: string; message: ChatMessag
           variant="ghost"
           className="h-6 px-2 text-xs"
           title="Undo this reply's file edits."
-          onClick={() => api.chats.undoFiles(chatId, message.id).catch((e: unknown) => setError(String(e instanceof Error ? e.message : e)))}
+          onClick={() => undoFileChanges(chatId, message.id).catch((e: unknown) => setError(String(e instanceof Error ? e.message : e)))}
         >
           <RotateCcw className="size-3" /> Undo file changes
         </Button>
@@ -932,6 +946,7 @@ function CompactionDivider({ compaction }: { compaction: ChatCompaction }) {
  */
 export function MessageList({
   chatId,
+  undoChatId,
   messages,
   busy,
   onRetry,
@@ -944,6 +959,11 @@ export function MessageList({
   planInPanel
 }: {
   chatId?: string
+  /**
+   * Without chatId (a sub-agent's transcript): the chat whose Undo file changes buttons these
+   * messages get, and nothing else of the chat's (no editing, no Continue).
+   */
+  undoChatId?: string
   messages: ChatMessage[]
   busy: boolean
   onRetry?: () => void
@@ -1010,7 +1030,7 @@ export function MessageList({
             ) : m.role === 'user' ? (
               <UserMessage message={m} chatId={chatId} busy={busy} changesAfter={changesAfter[i]} planStart={planStarts[i]} />
             ) : (
-              m.repair ? <RepairLine message={m} /> : <AssistantMessage chatId={chatId} message={m} isLast={i === messages.length - 1} busy={busy} onRetry={onRetry} planInPanel={planInPanel} />
+              m.repair ? <RepairLine message={m} /> : <AssistantMessage chatId={chatId} undoChatId={undoChatId} message={m} isLast={i === messages.length - 1} busy={busy} onRetry={onRetry} planInPanel={planInPanel} />
             )}
             {compaction?.throughMessageId === m.id && <CompactionDivider compaction={compaction} />}
           </Fragment>

@@ -1,7 +1,7 @@
 """Per-plugin persistent key/value storage.
 
 Values must be JSON-serialisable. Data is kept in
-``PluginData/<module>/storage.json``, outside the plugin folder, so it
+``PluginData/<plugin id>/storage.json``, outside the plugin folder, so it
 survives plugin updates.
 """
 

@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 import type { PluginSettingsView, UiNode } from '@shared/types'
 import { readJson, writeJson } from '../../jsonFile'
-import { pluginDataDir } from '../../paths'
+import { pluginDataPath } from '../../paths'
 import { clampTunable, type Tunable } from '../manifest'
 
 type Values = Record<string, unknown>
@@ -39,37 +39,37 @@ export function fieldDefaults(schema: UiNode[]): Values {
 
 /**
  * Settings forms that plugins declare with ui.settings(). The app owns the
- * values (PluginData/<module>/settings.json) so they survive updates and can
- * be edited while the plugin is busy.
+ * values (settings.json in the plugin's data folder) so they survive updates
+ * and can be edited while the plugin is busy.
  */
 class PluginSettingsForms extends EventEmitter<{ changed: [string] }> {
   private schemas = new Map<string, UiNode[]>()
 
-  private path(module: string): string {
-    return join(pluginDataDir(), module, 'settings.json')
+  private path(pluginId: string): string {
+    return join(pluginDataPath(pluginId), 'settings.json')
   }
 
-  values(module: string): Values {
-    return readJson<Values>(this.path(module), {})
+  values(pluginId: string): Values {
+    return readJson<Values>(this.path(pluginId), {})
   }
 
-  register(pluginId: string, module: string, schema: UiNode[]): Values {
+  register(pluginId: string, schema: UiNode[]): Values {
     this.schemas.set(pluginId, schema)
     this.emit('changed', pluginId)
-    return this.values(module)
+    return this.values(pluginId)
   }
 
   /** Values set by the plugin itself (llamarun.settings.set). */
-  setFromPlugin(pluginId: string, module: string, patch: Values): void {
-    writeJson(this.path(module), { ...this.values(module), ...patch })
+  setFromPlugin(pluginId: string, patch: Values): void {
+    writeJson(this.path(pluginId), { ...this.values(pluginId), ...patch })
     this.emit('changed', pluginId)
   }
 
   /** Values saved by the user (or a tunable Llama Run moved). Returns the keys that actually changed. */
-  save(pluginId: string, module: string, patch: Values, tunables: Record<string, Tunable> = {}): Values {
+  save(pluginId: string, patch: Values, tunables: Record<string, Tunable> = {}): Values {
     const schema = this.schemas.get(pluginId)
     const known = { ...(schema ? fieldDefaults(schema) : {}), ...tunableDefaults(tunables) }
-    const current = { ...known, ...this.values(module) }
+    const current = { ...known, ...this.values(pluginId) }
     const changed: Values = {}
     for (const [key, raw] of Object.entries(patch)) {
       if ((schema || Object.keys(tunables).length) && !(key in known)) continue
@@ -79,17 +79,17 @@ class PluginSettingsForms extends EventEmitter<{ changed: [string] }> {
       if (JSON.stringify(current[key]) !== JSON.stringify(value)) changed[key] = value
     }
     if (Object.keys(changed).length) {
-      writeJson(this.path(module), { ...this.values(module), ...changed })
+      writeJson(this.path(pluginId), { ...this.values(pluginId), ...changed })
       this.emit('changed', pluginId)
     }
     return changed
   }
 
   /** Forgets saved values, so those settings follow their defaults again. */
-  unset(pluginId: string, module: string, keys: string[]): void {
-    const values = this.values(module)
+  unset(pluginId: string, keys: string[]): void {
+    const values = this.values(pluginId)
     for (const k of keys) delete values[k]
-    writeJson(this.path(module), values)
+    writeJson(this.path(pluginId), values)
     this.emit('changed', pluginId)
   }
 
@@ -102,18 +102,18 @@ class PluginSettingsForms extends EventEmitter<{ changed: [string] }> {
   }
 
   /** Tunable values as the plugin sees them: the declared defaults, then what's saved (kept in bounds). */
-  effective(module: string, tunables: Record<string, Tunable>): Values {
-    const saved = this.values(module)
+  effective(pluginId: string, tunables: Record<string, Tunable>): Values {
+    const saved = this.values(pluginId)
     const out: Values = {}
     for (const [key, t] of Object.entries(tunables)) out[key] = key in saved ? (clampTunable(t, saved[key]) ?? t.default) : t.default
     return out
   }
 
-  view(pluginId: string, module: string, tunables: Record<string, Tunable> = {}): PluginSettingsView {
+  view(pluginId: string, tunables: Record<string, Tunable> = {}): PluginSettingsView {
     const own = this.schemas.get(pluginId) ?? null
     const declared = tunableSchema(tunables)
     const schema = own || declared.length ? [...(own ?? []), ...declared] : null
-    return { pluginId, schema, values: { ...(own ? fieldDefaults(own) : {}), ...this.values(module), ...this.effective(module, tunables) } }
+    return { pluginId, schema, values: { ...(own ? fieldDefaults(own) : {}), ...this.values(pluginId), ...this.effective(pluginId, tunables) } }
   }
 }
 

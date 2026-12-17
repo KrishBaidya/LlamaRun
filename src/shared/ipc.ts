@@ -118,8 +118,11 @@ export interface InvokeChannels {
   'chats:answerApproval': (id: string, answer: ApprovalAnswer) => void
   /** The open run request for a chat, if any. */
   'chats:pendingApproval': (chatId: string) => ApprovalRequest | null
-  /** Puts back the files a reply changed with its file tools. */
-  'chats:undoFiles': (chatId: string, messageId: string) => void
+  /**
+   * Puts back the files a reply (or a background sub-agent's turn) changed with its file tools. When that would
+   * also lose later edits to the same files, nothing changes and they're returned; `confirmed` undoes anyway.
+   */
+  'chats:undoFiles': (chatId: string, messageId: string, confirmed?: boolean) => { later: { path: string; by: string }[] } | undefined
   /** Answers the model's question card with the option picked or the text typed. */
   'chats:answerQuestion': (id: string, text: string) => void
   /** Keeps a suggestion from the review after a task (the skill, or memory number n), or dismisses them all. */

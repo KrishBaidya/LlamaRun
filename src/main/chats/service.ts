@@ -6,7 +6,7 @@ import { analytics } from '../analytics'
 import { approvals } from '../assistant/approval'
 import { builtinInstructions, builtinTools, callBuiltinTool, commandEnv, installNote, isBuiltinTool } from '../assistant/builtins'
 import { RUN_CODE, RUN_CODE_TOOL, runCode } from '../assistant/codeMode'
-import { changedFiles, forgetChanges, undoChanges } from '../assistant/fileChanges'
+import { changedFiles, forgetChanges, laterChanges, undoChanges } from '../assistant/fileChanges'
 import { documentBlock } from '../attachments/read'
 import { indicator } from '../computer/indicator'
 import { computer, computerInstructions, isComputerTool } from '../computer/tools'
@@ -46,7 +46,7 @@ import { stopChat as stopChatProcesses } from '../assistant/processes'
 import { COMPACT_SYSTEM, splitForCompaction, summariseInParts, SUMMARY_INTRO, visibleMessages } from './compact'
 import { compactThreshold, contextWindowFor, estimateParts, estimateTokens, usageOf } from './context'
 import { appendText, appendThinking, applySavedTurn, finishTool, recallLimits, replaceText, replyForModel, textOf, toolPart } from './parts'
-import { collectSavedTurn, dropSavedTurn, readSavedTurn } from '../llm/cloud'
+import { collectSavedTurn, dropSavedTurn, readSavedTurn, releaseSavedTurn } from '../llm/cloud'
 import { keepToolImages } from './toolImages'
 import { chatStore, titleFrom } from './store'
 import { draftLabel } from '@shared/toolDraft'
@@ -283,6 +283,9 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
   }
   const call: ToolBridge['call'] = (name, args, scope) => {
     const signal = scope?.signal ?? options.signal
+    // A background sub-agent's edits go in its own change list (its own Undo); the rest in the reply's.
+    const messageId = scope?.changes ?? options.messageId
+    const inScope: ToolBridge['call'] = (n, a, s) => hooked(n, a, scope?.changes ? { ...s, changes: scope.changes } : s)
     return name === TOOL_SEARCH && search
       ? runSearch(args)
       : !reachable().some((t) => t.name === name)
@@ -292,13 +295,13 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
       : name === EXIT_PLAN && options.chatId
       ? runExitPlan(args, options.chatId, () => chatService.setPlan(options.chatId!, false), signal)
       : isBuiltinTool(name)
-      ? callBuiltinTool(name, args, { chatId: options.chatId, messageId: options.messageId, project: options.project, signal })
+      ? callBuiltinTool(name, args, { chatId: options.chatId, messageId, project: options.project, signal })
       : options.computer && isComputerTool(name)
         ? computer.call(name, args, { chatId: options.chatId, screenshots: options.computer.screenshots })
         : fromPlugins.has(name)
           ? pluginHost.callModelTool(name, args)
           : name === RUN_CODE
-            ? runCode(args, { tools: reachable().filter((t) => t.name !== RUN_CODE), call: hooked }, { chatId: options.chatId, project: options.project, signal })
+            ? runCode(args, { tools: reachable().filter((t) => t.name !== RUN_CODE), call: inScope }, { chatId: options.chatId, project: options.project, signal })
             : name === BUNDLE_INSTALL
               ? runBundleInstall(args, options.chatId, { addMcpServer: (s) => mcp.saveServer(s), removeMcpServer: (n) => mcp.remove(n) }, signal)
               : options.chatId && appTools.has(options.chatId, name)
@@ -583,13 +586,16 @@ class ChatService extends EventEmitter<{
   /** Cut-off turns the server keeps for this app until it collects them (turn id → chat id). Nothing on the server expires. */
   private readonly keptTurns = new Map<string, string>()
 
+  /** Chats whose computer use the user stopped (Ctrl+Alt+Esc or the card): background answers wait for their next message. */
+  private readonly computerStopped = new Set<string>()
+
   constructor() {
     super()
     chatStore.on('changed', () => {
       this.dropOrphanedTurns()
       this.emit('changed', this.list())
     })
-    indicator.on('stop', (chatId) => this.cancel(chatId))
+    indicator.on('stop', (chatId) => void this.stopComputerUse(chatId))
   }
 
   list(): ChatSummary[] {
@@ -655,6 +661,7 @@ class ChatService extends EventEmitter<{
   delete(id: string): void {
     this.cancel(id)
     agents.stopAll(id)
+    this.computerStopped.delete(id)
     chatStore.delete(id)
     refreshPrompt(id)
     forgetChanges(id)
@@ -676,6 +683,20 @@ class ChatService extends EventEmitter<{
     void computer.cancel(id)
   }
 
+  /**
+   * Ctrl+Alt+Esc or a click on the "using your computer" card: everything of this chat that can drive
+   * the computer stops, the reply and every sub-agent (background ones too, which the reply's Stop
+   * leaves running), and the computer is free again.
+   */
+  async stopComputerUse(chatId: string): Promise<void> {
+    // The stopped agents' answers wait for the user's next message: one starting a turn could take the computer again.
+    this.computerStopped.add(chatId)
+    agents.stopWorking(chatId)
+    this.running.get(chatId)?.abort()
+    approvals.cancelChat(chatId)
+    await computer.stop(chatId)
+  }
+
   /** The review after a long task; its suggestions appear under the reply. A failed review just shows nothing. */
   private async review(chat: Chat, assistant: ChatMessage, model: string): Promise<void> {
     try {
@@ -689,16 +710,36 @@ class ChatService extends EventEmitter<{
     }
   }
 
-  /** Puts back the files a reply changed and removes the ones it created. */
-  undoFiles(chatId: string, messageId: string): void {
+  /**
+   * Puts back the files a reply changed and removes the ones it created: a reply in the chat (with the
+   * sub-agents it waited for), or a background sub-agent's turn. When that would also throw away later
+   * edits to the same files (another reply's, a sub-agent's), nothing changes unless `confirmed`: they're
+   * returned for the user to confirm.
+   */
+  undoFiles(chatId: string, messageId: string, confirmed = false): { later: { path: string; by: string }[] } | undefined {
     const chat = chatStore.get(chatId)
-    const message = chat?.messages.find((m) => m.id === messageId)
-    if (!chat || !message?.changedFiles?.length) return
-    if (this.running.has(chatId)) throw new Error('Wait for the current response to finish first.')
+    if (!chat) return
+    const inChat = chat.messages.find((m) => m.id === messageId)
+    const agent = inChat ? undefined : chat.agents?.find((a) => a.messages.some((m) => m.id === messageId))
+    const message = inChat ?? agent?.messages.find((m) => m.id === messageId)
+    if (!message?.changedFiles?.length) return
+    // Never while its change list may still be written to.
+    if (inChat && this.running.has(chatId)) throw new Error('Wait for the current response to finish first.')
+    if (agent && message.status === 'streaming') throw new Error(`Wait for ${agent.name} to finish first.`)
+    if (!confirmed) {
+      const who = (id: string): string => {
+        const by = chat.agents?.find((a) => a.messages.some((m) => m.id === id))
+        return by ? `The sub-agent "${by.name}"` : 'Another reply'
+      }
+      const later = laterChanges(chatId, messageId).map((l) => ({ path: l.path, by: who(l.by) }))
+      if (later.length) return { later }
+    }
     message.undoneFiles = undoChanges(chatId, messageId).length
     delete message.changedFiles
     chatStore.save(chat, false)
-    this.emit('event', { type: 'update', chatId, message: { ...message } })
+    if (agent) agents.shown(chat, agent, [message])
+    else this.emit('event', { type: 'update', chatId, message: { ...message } })
+    return undefined
   }
 
   /** Keeps the review's skill or one of its memories (the user accepted it), or dismisses them all. */
@@ -737,6 +778,7 @@ class ChatService extends EventEmitter<{
    * A turn still being finished is asked for again a little later.
    */
   async collectInterrupted(attempt = 0): Promise<void> {
+    if (attempt === 0) void this.releaseFailedTurns()
     let waiting = false
     const pending: { chatId: string; messageId: string; round: string }[] = []
     for (const chat of chatStore.everyChat()) {
@@ -760,7 +802,17 @@ class ChatService extends EventEmitter<{
         if (chat && this.running.has(chat.id)) waiting = true
         continue
       }
-      if (saved.status === 'done') applySavedTurn(message, readSavedTurn(saved.wire))
+      if (saved.status === 'done') {
+        const turn = readSavedTurn(saved.wire)
+        applySavedTurn(message, turn)
+        // As the live reply would have ended: failed, or short of its end where the server stopped keeping it.
+        const failed = turn.error ?? (saved.cut ? 'Only the start of this reply was kept: it was too long for the server to keep in full.' : undefined)
+        if (failed) {
+          message.status = 'error'
+          message.error = failed
+          delete message.interrupted
+        }
+      }
       delete message.round
       this.keptTurns.delete(round)
       chatStore.save(chat, false)
@@ -770,6 +822,31 @@ class ChatService extends EventEmitter<{
     }
     // The server finishes a turn within its 5 minutes.
     if (waiting && attempt < 12) setTimeout(() => void this.collectInterrupted(attempt + 1), 30_000).unref?.()
+  }
+
+  /**
+   * A reply that failed keeps its turn's id when the server may still be finishing that turn (the
+   * connection dropped, not the model): the server's copy is let go, now or, offline, on a later start.
+   */
+  private async releaseFailedTurns(only?: { chatId: string; messageId: string }): Promise<void> {
+    for (const chat of only ? [chatStore.get(only.chatId)].filter((c) => !!c) : chatStore.everyChat()) {
+      for (const message of chat.messages) {
+        if (message.status !== 'error' || !message.round || (only && message.id !== only.messageId)) continue
+        const round = message.round.id
+        if (!(await releaseSavedTurn(round))) {
+          // Offline: let go when the reply is retried or deleted (dropOrphanedTurns), or on a later start.
+          this.keptTurns.set(round, chat.id)
+          continue
+        }
+        this.keptTurns.delete(round)
+        // The copy in memory now (sync may have replaced the chat meanwhile).
+        const current = chatStore.get(chat.id)
+        const same = current?.messages.find((m) => m.id === message.id)
+        if (!current || same?.round?.id !== round) continue
+        delete same.round
+        chatStore.save(current, false)
+      }
+    }
   }
 
   /**
@@ -1128,6 +1205,14 @@ class ChatService extends EventEmitter<{
     if (options.agent) user.agent = options.agent
     // A sub-session keeps the title its parent gave it.
     if (!chat.messages.length && !chat.parent) chat.title = titleFrom(content || attachments[0].name)
+    // A reply cut off when the app closed whose kept turn hasn't come back yet: the chat goes on
+    // without it (Continue redoes the work), so it's never put into that old reply, and the server's copy goes.
+    for (const m of chat.messages) {
+      if (!m.interrupted || !m.round) continue
+      this.keptTurns.delete(m.round.id)
+      dropSavedTurn(m.round.id)
+      delete m.round
+    }
     chat.messages.push(user)
     chatStore.save(chat)
     this.emit('event', { type: 'chat', chat })
@@ -1238,10 +1323,10 @@ class ChatService extends EventEmitter<{
   /**
    * A background sub-agent finished: a running reply takes its answer before
    * its next step (see steer); an idle chat gets it as a new turn, one answer
-   * at a time. After the user stopped a reply, answers wait for their next message.
+   * at a time. After the user stopped a reply, or stopped computer use, answers wait for their next message.
    */
   agentFinished(chatId: string): void {
-    if (this.running.has(chatId) || !agents.hasNotes(chatId)) return
+    if (this.running.has(chatId) || !agents.hasNotes(chatId) || this.computerStopped.has(chatId)) return
     const chat = chatStore.get(chatId)
     const last = chat?.messages[chat.messages.length - 1]
     if (!chat || (last?.role === 'assistant' && last.status === 'cancelled')) return
@@ -1268,7 +1353,8 @@ class ChatService extends EventEmitter<{
     if (!text.trim()) throw new Error('The message is empty')
     const { messages, dropped } = editMessage(chat.messages, messageId, text.trim())
     if (dropped.length) void import('../plugins/selfRepair').then((r) => r.noteReplySignal(chat, 'edit', dropped))
-    if (undoFiles) for (const m of dropped) if (m.changedFiles?.length && !m.undoneFiles) this.undoFiles(chatId, m.id)
+    // Newest first: each puts back what was there before it, so the oldest ends with the files as they were.
+    if (undoFiles) for (const m of [...dropped].reverse()) if (m.changedFiles?.length && !m.undoneFiles) this.undoFiles(chatId, m.id, true)
     this.forgetCompactionPast(chat, messages)
     chat.messages = messages
     const user = messages[messages.length - 1]
@@ -1304,6 +1390,8 @@ class ChatService extends EventEmitter<{
   ): Promise<ChatMessage> {
     const controller = new AbortController()
     this.running.set(chat.id, controller)
+    // New work the user (or a plugin, or a routine) started, not an answer coming back: answers go into turns again.
+    if (!user.agent) this.computerStopped.delete(chat.id)
     this.emit('changed', this.list())
     // What this turn may do: the sub-agents and sub-sessions it starts, and their answers, keep to it.
     const limits: TurnLimits = { typed, ...(turn?.routine ? { routine: true } : {}), ...(turn?.remote || user.via?.remote ? { remote: true } : {}) }
@@ -1558,7 +1646,9 @@ class ChatService extends EventEmitter<{
       setDrafting(null)
       computer.endTurn(chat.id)
       this.running.delete(chat.id)
-      delete assistant.round
+      // After a failure the server may still be finishing the turn and keeping it: its id stays until that's let go.
+      if (assistant.status === 'error' && assistant.round) setImmediate(() => void this.releaseFailedTurns({ chatId: chat.id, messageId: assistant.id }))
+      else delete assistant.round
       const changed = changedFiles(chat.id, assistant.id)
       if (changed.length) assistant.changedFiles = changed
       if (assistant.status === 'done') assistant.durationMs = Date.now() - startedAt

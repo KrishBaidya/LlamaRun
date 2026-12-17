@@ -22,7 +22,7 @@ const apps = await import('../src/main/plugins/apps')
 // chats/service and plugins/host import each other; loading the service first settles the order.
 await import('../src/main/chats/service')
 const { shell } = await import('electron')
-const { pluginDataDir, pluginsDir, userDataPath } = await import('../src/main/paths')
+const { pluginDataPath, pluginsDir, userDataPath } = await import('../src/main/paths')
 const { settings } = await import('../src/main/settings')
 const { pluginHost } = await import('../src/main/plugins/host')
 const { pluginApps } = apps
@@ -888,7 +888,7 @@ describe('through the plugin host', () => {
     await pluginHost.installApp('focus_app')
     const opened = () => {
       try {
-        return readFileSync(join(pluginDataDir(), 'focus_app', 'opened'), 'utf8').length
+        return readFileSync(join(pluginDataPath('focus_app'), 'opened'), 'utf8').length
       } catch {
         return 0
       }
@@ -924,7 +924,7 @@ describe('through the plugin host', () => {
     await pluginHost.installApp('task_app')
     const ran = () => {
       try {
-        return readFileSync(join(pluginDataDir(), 'task_app', 'ran'), 'utf8')
+        return readFileSync(join(pluginDataPath('task_app'), 'ran'), 'utf8')
       } catch {
         return ''
       }
@@ -962,7 +962,7 @@ describe('through the plugin host', () => {
     pluginApps.setPanel('chosen_app', { title: 'Gone', action: 'Other' })
     windows.focusedBy.length = 0
     await pluginHost.openApp('chosen_app')
-    expect(readFileSync(join(pluginDataDir(), 'chosen_app', 'ran'), 'utf8')).toBe('s')
+    expect(readFileSync(join(pluginDataPath('chosen_app'), 'ran'), 'utf8')).toBe('s')
     // And only a window "Show" opened is brought forward as the app.
     expect(windows.focusedBy).toEqual(['Show'])
     expect(pluginHost.list.find((p) => p.id === 'chosen_app')?.app?.opensWith).toBe('Show')
@@ -984,7 +984,7 @@ describe('through the plugin host', () => {
     await pluginHost.installApp('twice_app')
     const opened = () => {
       try {
-        return readFileSync(join(pluginDataDir(), 'twice_app', 'opened'), 'utf8').length
+        return readFileSync(join(pluginDataPath('twice_app'), 'opened'), 'utf8').length
       } catch {
         return 0
       }

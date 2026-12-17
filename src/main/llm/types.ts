@@ -14,8 +14,12 @@ export class GenerationError extends Error {
 
 export interface ToolBridge {
   tools: McpToolInfo[]
-  /** `scope.signal` stops this call (a sub-agent's own stop); otherwise the turn's signal does. */
-  call(name: string, args: Record<string, unknown>, scope?: { signal?: AbortSignal }): Promise<McpToolResult>
+  /**
+   * `scope.signal` stops this call (a sub-agent's own stop); otherwise the turn's signal does. `scope.changes`
+   * is the message whose change list (Undo) the call's file edits go in: a background sub-agent's turn has its
+   * own; otherwise they go in the reply's.
+   */
+  call(name: string, args: Record<string, unknown>, scope?: { signal?: AbortSignal; changes?: string }): Promise<McpToolResult>
   /** Tools that must not run at the same time as others (they act on the user's desktop). */
   sequential?(name: string): boolean
 }

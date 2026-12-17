@@ -2,7 +2,7 @@
 
 Declare the form with :func:`llamarun.ui.settings` in ``on_load``; the app
 shows it on the plugin's page in Settings → Plugins and saves the values in
-``PluginData/<module>/settings.json``. Read them here::
+``PluginData/<plugin id>/settings.json``. Read them here::
 
     from llamarun import settings, ui
 

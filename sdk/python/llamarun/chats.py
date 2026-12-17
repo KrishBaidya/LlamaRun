@@ -25,6 +25,7 @@ Plugins can also shape the chat itself (SDK 1.4):
 
 from __future__ import annotations
 
+import concurrent.futures
 import itertools
 import threading
 from dataclasses import dataclass, field
@@ -94,21 +95,41 @@ _streams_lock = threading.Lock()
 
 
 class _Stream:
-    """Delivers a turn's tokens and tool calls in order. The host numbers them,
-    because incoming messages are handled on a thread pool."""
+    """A turn's tokens and tool calls, delivered in order on the thread that asked while it waits
+    for the reply; the reply returns only once everything streamed before it has been delivered.
+    The host numbers the messages, so they're delivered in its order whatever order they arrive in."""
 
     def __init__(self, on_token: Optional[TokenHandler], on_tool: Optional[ToolHandler], on_start):
         self.on_token, self.on_tool, self.on_start = on_token, on_tool, on_start
         self._next = 0
         self._held: Dict[int, dict] = {}
-        self._lock = threading.Lock()
+        self._ready = threading.Condition()
 
     def push(self, message: dict) -> None:
-        with self._lock:
+        """A message from the host: kept for the asking thread, never waiting on a callback."""
+        with self._ready:
             self._held[int(message.get("seq", 0))] = message
-            while self._next in self._held:
-                self._emit(self._held.pop(self._next))
+            self._ready.notify_all()
+
+    def serve(self, reply: "Optional[concurrent.futures.Future]") -> None:
+        """Delivers messages as they come until the reply is in and nothing before it is left
+        (with no reply to wait for, just what is here)."""
+        if reply is not None:
+            reply.add_done_callback(lambda _done: self._wake())
+        while True:
+            with self._ready:
+                while self._next not in self._held and reply is not None and not reply.done():
+                    self._ready.wait()
+                message = self._held.pop(self._next, None)
+                if message is None:
+                    return
                 self._next += 1
+            # Outside the lock: a callback may take its time or call the app.
+            self._emit(message)
+
+    def _wake(self) -> None:
+        with self._ready:
+            self._ready.notify_all()
 
     def _emit(self, message: dict) -> None:
         kind = message.get("type")
@@ -126,7 +147,8 @@ class _Stream:
 
 
 def _deliver(params: dict) -> None:
-    """Called by the host for each ``chats.stream`` notification."""
+    """Called by the host for each ``chats.stream`` notification, on its reader thread: it only
+    hands the message to the waiting caller, which runs the callbacks."""
     with _streams_lock:
         stream = _streams.get(str(params.get("stream", "")))
     if stream is not None:
@@ -135,13 +157,23 @@ def _deliver(params: dict) -> None:
 
 def _run(method: str, params: dict, on_token, on_tool, on_start) -> ChatReply:
     stream_id = ""
+    stream: Optional[_Stream] = None
     if on_token or on_tool or on_start:
         stream_id = f"s{next(_ids)}"
+        stream = _Stream(on_token, on_tool, on_start)
         with _streams_lock:
-            _streams[stream_id] = _Stream(on_token, on_tool, on_start)
+            _streams[stream_id] = stream
         params["stream"] = stream_id
     try:
-        result = _rpc.call(method, params) or {}
+        reply = _rpc.start(method, params) if stream is not None else None
+        if stream is not None and reply is not None:
+            # The callbacks run here as the reply streams, and the last tokens arrive before it returns.
+            stream.serve(reply)
+            result = _rpc.result(method, reply) or {}
+        else:
+            result = _rpc.call(method, params) or {}
+            if stream is not None:
+                stream.serve(None)
     finally:
         with _streams_lock:
             _streams.pop(stream_id, None)
