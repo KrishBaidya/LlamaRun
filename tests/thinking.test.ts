@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fitThinking, resolveThinking, thinkingChoices, thinkingLabel } from '../src/shared/thinking'
+import { fitThinking, requestedThinking, resolveThinking, thinkingChoices, thinkingLabel } from '../src/shared/thinking'
 import type { ModelInfo } from '../src/shared/types'
 
 const flash: ModelInfo = { id: 'gemini-3.8-flash', name: 'Flash', provider: 'gemini', cloud: true, capabilities: ['tools', 'thinking'], thinking: { levels: ['low', 'medium', 'high'], default: 'medium' } }
@@ -41,5 +41,19 @@ describe('thinking choices', () => {
     expect(resolveThinking(gemma, { computerOn: true })).toBeUndefined()
     expect(resolveThinking(gemma, { chat: 'on' })).toBe('on')
     expect(resolveThinking(nano, { chat: 'high', computerOn: true })).toBeUndefined()
+  })
+
+  it("turns a plugin's think=False into the least thinking a model offers, and think=True into On for a local model", () => {
+    expect(requestedThinking(gemma, false)).toBe('off')
+    expect(requestedThinking(gemma, false, 'on')).toBe('off')
+    expect(requestedThinking(gemma, true, 'off')).toBe('on')
+    expect(requestedThinking(flash, false)).toBe('low')
+    expect(requestedThinking(lite, false)).toBe('minimal')
+    // Left out (or not a boolean): the model's default from Model settings, then the model's own.
+    expect(requestedThinking(gemma, undefined, 'off')).toBe('off')
+    expect(requestedThinking(gemma, 'no')).toBeUndefined()
+    expect(requestedThinking(flash, true, 'high')).toBe('high')
+    expect(requestedThinking(llama, false)).toBeUndefined()
+    expect(requestedThinking(nano, false)).toBeUndefined()
   })
 })
