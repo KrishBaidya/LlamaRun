@@ -120,7 +120,14 @@ export function recordHealth(id: string, version: string, kind: PluginHealthEven
 }
 
 /** Adds the failing call's arguments to the failure just recorded for that part (tools answer after they report). */
-export function attachArgs(id: string, version: string, part: string, args: Record<string, unknown>, now = Date.now()): void {
+export function attachArgs(
+  id: string,
+  version: string,
+  part: string,
+  args: Record<string, unknown>,
+  now = Date.now(),
+  call: { caller?: 'user' | 'model'; allowed?: string[] } = {}
+): void {
   const health = healthOf(id)
   if (!health || health.version !== version) return
   const event = [...health.events].reverse().find((e) => e.part === part && !e.args && now - e.at < 60_000)
@@ -128,6 +135,8 @@ export function attachArgs(id: string, version: string, part: string, args: Reco
   const text = JSON.stringify(args ?? {})
   if (text.length > MAX_ARGS_CHARS) return
   event.args = JSON.parse(text) as Record<string, unknown>
+  if (call.caller) event.caller = call.caller
+  if (call.allowed?.length) event.allowed = [...call.allowed]
   writeJson(pathOf(id), health)
 }
 

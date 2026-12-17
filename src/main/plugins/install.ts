@@ -6,7 +6,7 @@ import type { PluginInspection, PluginPermission } from '@shared/types'
 import { pluginDataKey, pluginsDir, pythonExecutable, userDataPath } from '../paths'
 import { settings } from '../settings'
 import { readManifest } from './manifest'
-import { describePermissions } from './permissions'
+import { describePermissions, expandGrants } from './permissions'
 import { backupVersion } from './versions'
 import { copyPackages, PACKAGES_LIMIT } from './panelPackages'
 import { forgetStorePlugin, markFromStore } from './storeOrigin'
@@ -210,9 +210,9 @@ export async function inspectPlugin(source: string, kind: PluginInspection['kind
     let existing: PluginInspection['existing']
     if (grants && installedFolder && existsSync(installedFolder)) {
       try {
-        existing = { version: readManifest(installedFolder).version, granted: grants }
+        existing = { version: readManifest(installedFolder).version, granted: expandGrants(grants) }
       } catch {
-        existing = { version: '', granted: grants }
+        existing = { version: '', granted: expandGrants(grants) }
       }
     }
     const inspection: PluginInspection = {

@@ -614,7 +614,12 @@ class PluginRunner:
                 self._report(f"tool {name}")
         return specs
 
-    def call_tool(self, name: str, arguments: Dict[str, Any]) -> dict:
+    def call_tool(self, name: str, arguments: Dict[str, Any], origin: str = "") -> dict:
+        """Run a tool for the model. ``origin`` is the app's token for this call: the app.* calls the tool
+        makes carry it, so Llama Run knows the model asked (see llamarun.app)."""
+        return _rpc.with_origin(origin, lambda: self._call_tool(name, arguments))
+
+    def _call_tool(self, name: str, arguments: Dict[str, Any]) -> dict:
         if self.instance is None:
             raise RpcError(f"{self.name} is not loaded")
         attr = self.tools.get(name)
@@ -738,7 +743,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "events.deliver": lambda p: events._deliver(p["topic"], p.get("data"), p.get("source", "")),
         "services.call": lambda p: runner.call_service(p["method"], p.get("args") or [], p.get("kwargs") or {},
                                                        str(p.get("caller") or "")),
-        "tools.call": lambda p: runner.call_tool(str(p.get("name", "")), p.get("arguments") or {}),
+        # Who started these (the model, the user) comes back with the app.* calls they make: _rpc.with_origin.
+        "tools.call": lambda p: runner.call_tool(str(p.get("name", "")), p.get("arguments") or {}, origin=str(p.get("origin") or "")),
         "settings.changed": lambda p: list(settings._apply(p.get("values") or {})),
         "ui.event": runner.ui_event,
         # SDK 1.6: code blocks, buttons, tool cards, status items and attach-menu entries.
@@ -749,14 +755,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         "ui.attach": lambda p: runner.surface("attachment source", ui._attach, p),
         # SDK 1.10: results in the overlay as the user types, and picking one.
         "ui.search": lambda p: runner.surface("search provider", ui._search, p),
-        "ui.search_select": lambda p: runner.surface("search result", ui._search_select, p),
+        "ui.search_select": lambda p: _rpc.with_origin(p.get("origin"), lambda: runner.surface("search result", ui._search_select, p)),
         # Notifications from the app: streamed chat replies and global shortcuts.
         "chats.stream": lambda p: chats._deliver(p),
         "app.shortcut": lambda p: app._shortcut_pressed(p),
         # SDK 1.9: the plugin's app was opened (its shortcut, tray icon or a notification): show its window.
         "app.open": runner.open_app,
         # A /command the plugin added was typed; the return value is posted as the reply.
-        "commands.run": lambda p: chats._run_command(p),
+        "commands.run": lambda p: _rpc.with_origin(p.get("origin"), lambda: chats._run_command(p)),
     }
     peer = JsonRpcPeer(protocol_in, protocol_out, handlers, inline=frozenset({"chats.stream"}))
     _rpc.set_transport(lambda method, params: peer.request(method, params), peer.notify, peer.start)

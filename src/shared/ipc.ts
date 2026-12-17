@@ -294,7 +294,8 @@ export interface InvokeChannels {
   /** Files from a plugin's attach-menu entry. */
   'plugins:attach': (plugin: string, id: string, chatId: string | null) => PluginAttachmentFile[]
   /** Results from plugins' search providers for what is typed in the overlay (SDK 1.10). */
-  'plugins:search': (query: string) => PluginSearchResult[]
+  /** `shown`: the results the overlay shows now, kept pickable until the new list replaces them. */
+  'plugins:search': (query: string, shown?: { plugin: string; provider: string; id: string }[]) => PluginSearchResult[]
   /** A search result was picked; the plugin may hand back text for the input box (the overlay then stays open). */
   'plugins:searchSelect': (plugin: string, provider: string, id: string) => string | null
   /** A plugin's Settings page: its current tree. */

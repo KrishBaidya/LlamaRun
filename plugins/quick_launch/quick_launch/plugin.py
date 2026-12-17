@@ -6,6 +6,13 @@ folders, web search shortcuts, open windows, system commands,
 Windows Settings pages, clipboard history, shell commands and URLs. Every
 feature is also a tool the model can call, and a few are /commands.
 
+Llama Run itself opens files and links, starts apps, runs terminal commands
+and does power actions, and it lists and switches windows, uses the clipboard, pastes, empties the
+Recycle Bin and draws icons (llamarun.app): who asked decides. A result the user
+picks runs; what the model asks for through a tool runs when it can't run code
+(a document, a folder, a Start-menu app) and asks otherwise. This plugin never
+starts programs or calls Windows on its own.
+
 Prefixes narrow the results:
     >  command      run a shell command in a terminal
     <  title        switch to an open window
@@ -17,8 +24,6 @@ Prefixes narrow the results:
 from __future__ import annotations
 
 import os
-import subprocess
-import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -26,15 +31,12 @@ from typing import Any, Dict, List, Optional
 import llamarun
 from llamarun import app, chats, settings, storage, ui
 
-from . import calc, fuzzy, system, web, winapi
+from . import calc, desktop, fuzzy, system, web
 from .apps import App, AppIndex, launch
 from .clipboard import ClipboardHistory
 from .files import Entry, FileIndex, icon_for as files_icon
 from .icons import IconCache
 
-_NO_WINDOW = 0x08000000
-_NEW_CONSOLE = 0x00000010
-_RISKY_EXTENSIONS = {".exe", ".bat", ".cmd", ".ps1", ".msi", ".vbs", ".js", ".jse", ".wsf", ".lnk", ".scr", ".com", ".reg", ".hta"}
 # Files whose icon is their own, not their type's.
 _OWN_ICON = {".exe", ".lnk", ".ico", ".url", ".appref-ms", ".scr", ".cpl", ".msc"}
 
@@ -63,7 +65,7 @@ class QuickLaunch(llamarun.Plugin):
         self.icons = IconCache(self._icon_folder())
         self.apps = AppIndex(cached=[App(**a) for a in storage.get("apps", []) if isinstance(a, dict)], on_update=self._apps_updated)
         self.files = FileIndex(self._file_roots())
-        self.clips = ClipboardHistory(winapi.read_clipboard_text, winapi.clipboard_sequence, limit=int(opt("clipboard_size")))
+        self.clips = ClipboardHistory(desktop.read_clipboard_text, desktop.clipboard_sequence, limit=int(opt("clipboard_size")))
         self._windows_cache: tuple = (0.0, [])
 
         ui.settings(
@@ -129,44 +131,30 @@ class QuickLaunch(llamarun.Plugin):
 
     # ------------------------------------------------------------ actions
 
-    def copy(self, text: str) -> None:
+    def copy(self, text: str, *, paste: bool = False) -> None:
         self.clips.paused = True
         try:
-            winapi.write_clipboard_text(text)
+            # Llama Run pastes into the window that gets focus back once the overlay hides.
+            (desktop.paste if paste else desktop.write_clipboard_text)(text)
             self.clips.poll()  # take note of our own copy without adding it again
         finally:
             self.clips.paused = False
         self.clips.add(text)
 
     def paste(self, text: str) -> None:
-        self.copy(text)
-        if opt("paste_on_pick"):
-            # The overlay hides once this returns; paste into the window that gets focus back.
-            threading.Timer(0.25, winapi.send_paste).start()
+        self.copy(text, paste=bool(opt("paste_on_pick")))
 
     def open_path(self, path: str) -> None:
         app.open_path(path)
 
     def run_in_terminal(self, command: str) -> None:
-        home = os.environ.get("USERPROFILE") or str(Path.home())
-        if opt("terminal") == "cmd":
-            argv = ["cmd.exe", "/k", command]
-        else:
-            argv = ["powershell.exe", "-NoExit", "-NoLogo", "-Command", command]
-        subprocess.Popen(argv, cwd=home, creationflags=_NEW_CONSOLE)
-
-    def run_system(self, cmd: system.Command, *, ask: bool) -> bool:
-        if ask and not ui.confirm(f"{cmd.name}?", message=cmd.description + ". Unsaved work in open apps may be lost." if cmd.confirm else cmd.description,
-                                  confirm_label=cmd.name, destructive=cmd.confirm):
-            return False
-        cmd.run()
-        return True
+        app.run_in_terminal(command, shell="cmd" if opt("terminal") == "cmd" else "powershell")
 
     def windows(self) -> list:
         at, cached = self._windows_cache
         if time.monotonic() - at < 1.5:
             return cached
-        found = winapi.list_windows(skip_pid=os.getppid())
+        found = desktop.list_windows()
         found = [w for w in found if w.process.lower() not in ("llamarun.exe", "llama run.exe", "electron.exe")]
         self._windows_cache = (time.monotonic(), found)
         return found
@@ -191,7 +179,7 @@ class QuickLaunch(llamarun.Plugin):
     def app_icon(self, a: App) -> Optional[str]:
         return self.icons.get("app:" + a.app_id, "shell:AppsFolder\\" + a.app_id)
 
-    def window_icon(self, w: winapi.Window) -> Optional[str]:
+    def window_icon(self, w: desktop.Window) -> Optional[str]:
         return self.icons.get("exe:" + w.path.lower(), w.path) if w.path else None
 
     def file_icon(self, e: Entry) -> Optional[str]:
@@ -204,6 +192,13 @@ class QuickLaunch(llamarun.Plugin):
     # ------------------------------------------------------------ search
 
     def search(self, text: str) -> List[ui.SearchResult]:
+        results = self._search(text)
+        if not opt("enter_opens"):
+            for r in results:
+                r.primary = False  # off: Enter always asks the model, whatever was typed
+        return results
+
+    def _search(self, text: str) -> List[ui.SearchResult]:
         q = text.strip()
         if not q:
             return []
@@ -244,7 +239,7 @@ class QuickLaunch(llamarun.Plugin):
         if opt("system"):
             for s, c in system.search_commands(q, limit=2):
                 results.append(R(c.name, subtitle=c.description, icon=c.icon, score=s - 5, primary=s >= 90 and not question,
-                                 on_select=lambda c=c: self.run_system(c, ask=c.confirm)))
+                                 on_select=lambda c=c: c.run()))
             for s, name in system.search_settings(q, limit=2):
                 results.append(R(name, subtitle="Windows Settings", icon=system.settings_icon(name), score=s - 10, primary=s >= 90 and not question,
                                  on_select=lambda n=name: system.open_settings(n)))
@@ -257,12 +252,8 @@ class QuickLaunch(llamarun.Plugin):
                              on_select=lambda fallback=fallback: app.open_url(fallback)))
 
         results.sort(key=lambda r: -r.score)
-        if not opt("enter_opens"):
-            for r in results:
-                r.primary = False
-        else:
-            for r in results[1:]:
-                r.primary = False  # only the top one may run on Enter
+        for r in results[1:]:
+            r.primary = False  # only the top one may run on Enter
         return results[:12]
 
     def _calc_results(self, q: str) -> List[ui.SearchResult]:
@@ -289,7 +280,7 @@ class QuickLaunch(llamarun.Plugin):
             picked = fuzzy.rank(q, wins, key=lambda w: f"{w.title} {w.process.rsplit('.', 1)[0]}", limit=limit,
                                 minimum=30 if only else 60)
         return [R(w.title, subtitle=f"Switch to {w.process or 'window'}", icon="app-window", image=self.window_icon(w), score=s + 3,
-                  primary=only or (s >= 75 and not looks_like_question(q)), on_select=lambda w=w: winapi.focus_window(w.hwnd))
+                  primary=only or (s >= 75 and not looks_like_question(q)), on_select=lambda w=w: desktop.focus_window(w))
                 for s, w in picked]
 
     def _file_results(self, q: str, *, limit: int, only: bool = False) -> List[ui.SearchResult]:
@@ -373,7 +364,7 @@ class QuickLaunch(llamarun.Plugin):
         found = self.apps.find(name)
         if not found:
             raise llamarun.ToolError(f"No installed app matches {name!r}.")
-        launch(found)
+        _core(launch, found)
         return f"Opened {found.name}."
 
     @llamarun.tool
@@ -407,22 +398,6 @@ class QuickLaunch(llamarun.Plugin):
         return [{"path": e.path, "folder": e.is_dir} for _, e in self.files.search(query, limit=max(1, min(50, limit)))]
 
     @llamarun.tool
-    def open_file(self, path: str) -> str:
-        """Open a file or folder with its default app (a folder opens in File Explorer).
-
-        Args:
-            path: The full path.
-        """
-        p = Path(path)
-        if not p.exists():
-            raise llamarun.ToolError(f"{path} doesn't exist.")
-        if p.suffix.lower() in _RISKY_EXTENSIONS and not ui.confirm(f"Run {p.name}?", message=f"Your model wants to open {p}, which runs a program.",
-                                                                   confirm_label="Run", destructive=True):
-            raise llamarun.ToolError("The user said no.")
-        self.open_path(str(p))
-        return f"Opened {p}."
-
-    @llamarun.tool
     def web_search(self, query: str, site: str = "") -> str:
         """Open a web search in the user's browser.
 
@@ -435,21 +410,8 @@ class QuickLaunch(llamarun.Plugin):
         if engine is None:
             raise llamarun.ToolError(f"Unknown site {site!r}. Use one of: {', '.join(e.name for e in web.ENGINES)}.")
         url = web.search_url(engine, query)
-        app.open_url(url)
+        _core(app.open_url, url)
         return f"Opened {url}"
-
-    @llamarun.tool
-    def open_url(self, url: str) -> str:
-        """Open a web address in the user's browser.
-
-        Args:
-            url: An http(s) address or a bare domain such as "github.com".
-        """
-        link = web.as_url(url)
-        if not link:
-            raise llamarun.ToolError(f"{url!r} isn't a web address.")
-        app.open_url(link)
-        return f"Opened {link}"
 
     @llamarun.tool
     def list_windows(self) -> list:
@@ -467,14 +429,14 @@ class QuickLaunch(llamarun.Plugin):
         if not picked:
             raise llamarun.ToolError(f"No open window matches {title!r}.")
         w = picked[0][1]
-        winapi.focus_window(w.hwnd)
+        _core(desktop.focus_window, w)
         return f"Switched to “{w.title}”."
 
     @llamarun.tool
     def system_command(self, command: str) -> str:
         """Lock, sleep, hibernate, restart, shut down or sign out of the PC, or empty the Recycle Bin.
 
-        Everything except lock asks the user first.
+        Everything except lock asks the user first (Windows asks before emptying the Recycle Bin).
 
         Args:
             command: lock, sleep, hibernate, restart, shutdown, signout or recycle.
@@ -483,8 +445,7 @@ class QuickLaunch(llamarun.Plugin):
             cmd = system.command(command.strip().lower())
         except KeyError as exc:
             raise llamarun.ToolError(str(exc.args[0])) from None
-        if not self.run_system(cmd, ask=cmd.id != "lock"):
-            raise llamarun.ToolError("The user said no.")
+        _core(cmd.run)
         return f"Done: {cmd.name}."
 
     @llamarun.tool
@@ -498,23 +459,17 @@ class QuickLaunch(llamarun.Plugin):
         if not hits:
             raise llamarun.ToolError(f"No Settings page matches {page!r}. Pages: {', '.join(system.SETTINGS_PAGES)}.")
         name = hits[0][1]
-        system.open_settings(name)
+        _core(system.open_settings, name)
         return f"Opened {name}."
 
-    @llamarun.tool
+    @llamarun.tool(always_ask=True)
     def clipboard_history(self, limit: int = 10) -> list:
-        """The text the user copied recently, newest first. The user is asked before it is shared.
+        """The text the user copied recently, newest first. The user is asked every time before it is shared.
 
         Args:
             limit: At most this many, 1 to 50.
         """
-        clips = self.clips.search("", limit=max(1, min(50, limit)))
-        if not clips:
-            return []
-        if not ui.confirm("Share your clipboard history?", message=f"Your model asked for the last {len(clips)} things you copied.",
-                          confirm_label="Share"):
-            raise llamarun.ToolError("The user chose not to share their clipboard history.")
-        return [c.text for c in clips]
+        return [c.text for c in self.clips.search("", limit=max(1, min(50, limit)))]
 
     @llamarun.tool
     def copy_to_clipboard(self, text: str) -> str:
@@ -523,17 +478,25 @@ class QuickLaunch(llamarun.Plugin):
         Args:
             text: What to copy.
         """
-        self.copy(text)
+        _core(self.copy, text)
         return "Copied."
 
     @llamarun.tool
     def run_in_terminal_window(self, command: str) -> str:
-        """Open a terminal window running a command, so the user sees it and its output. The user is asked first.
+        """Open a terminal window running a command, so the user sees it and its output.
+
+        It is approved like any command your model runs (the user's command rules, or a question).
 
         Args:
             command: The command line.
         """
-        if not ui.confirm("Run this command?", message=command, confirm_label="Run", destructive=True):
-            raise llamarun.ToolError("The user said no.")
-        self.run_in_terminal(command)
+        _core(self.run_in_terminal, command)
         return "Started it in a terminal window; its output shows there."
+
+
+def _core(action, *args) -> None:
+    """Ask Llama Run to open or run something for a model tool; a refusal (or the user's no) goes back to the model."""
+    try:
+        action(*args)
+    except llamarun.PluginError as exc:
+        raise llamarun.ToolError(str(exc)) from None

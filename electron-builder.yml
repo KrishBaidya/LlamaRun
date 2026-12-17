@@ -27,7 +27,8 @@ extraResources:
   - from: sdk/python
     to: sdk
     # changecheck.py: the static check plugin self-repair runs (src/main/plugins/changeCheck.ts).
-    filter: ['llamarun/**', 'plugin_host.py', 'changecheck.py', '!**/__pycache__/**']
+    # desktop.py: Llama Run's own Windows calls (windows, clipboard, Recycle Bin, shell icons; src/main/desktop.ts).
+    filter: ['llamarun/**', 'plugin_host.py', 'changecheck.py', 'desktop.py', '!**/__pycache__/**']
   # Panel types and tsconfig preset, for Plugin Creator to copy into TSX plugins (sdk/ts/README.md).
   - from: sdk/ts
     to: sdk/ts

@@ -59,12 +59,33 @@ def in_app() -> bool:
     return _transport is not None
 
 
+#: The token of the call from the app this code is handling (a model's tool call, the user's pick or
+#: /command), sent back with ``app.*`` calls so Llama Run knows who asked to open or run something.
+#: Only the app can make one; anything else counts as the plugin's own work.
+_origin: contextvars.ContextVar[str] = contextvars.ContextVar("llamarun_origin", default="")
+
+
+def with_origin(origin: Any, fn: Callable[[], Any]) -> Any:
+    """Run ``fn()`` as part of the app's call tagged ``origin`` (the plugin host does this)."""
+    token = _origin.set(str(origin or ""))
+    try:
+        return fn()
+    finally:
+        _origin.reset(token)
+
+
 def call(method: str, params: Optional[dict] = None) -> Any:
     """Invoke a host method and return its result, raising PluginError on failure."""
     if _transport is None:
         raise PluginError(f"{method}: not running inside LlamaRun")
+    params = dict(params or {})
+    if method.startswith("app."):
+        params.pop("origin", None)
+        origin = _origin.get()
+        if origin:
+            params["origin"] = origin
     try:
-        return _transport(method, params or {})
+        return _transport(method, params)
     except PluginError:
         raise
     except Exception as exc:  # transport failures surface as SDK errors

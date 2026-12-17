@@ -103,7 +103,7 @@ def test_sdk_version_rules():
         check_sdk_version("1.4", "1.3")
     with pytest.raises(ManifestError):
         check_sdk_version("2.0", "1.3")
-    assert llamarun.__version__ == "1.10"
+    assert llamarun.__version__ == "1.11"
 
 
 def test_manifest_reports_missing_field(tmp_path):
@@ -832,8 +832,8 @@ def test_search_providers_return_results_and_run_the_picked_one(fake):
     assert ui._search_select({"id": "apps", "result": items[0]["id"]}) is None and picked == ["notepad"]
     assert ui._search_select({"id": "apps", "result": items[1]["id"]}) == "f notepad"
     assert ui._search_select({"id": "apps", "result": items[2]["id"]}) is None
-    # A pick from a slightly older list still works; an unknown one does nothing.
-    ui._search({"id": "apps", "query": "paint"})
+    # A list the overlay still shows stays pickable (it says so with keep); an unknown pick does nothing.
+    ui._search({"id": "apps", "query": "paint", "keep": [items[0]["id"].split(".")[0]]})
     assert ui._search_select({"id": "apps", "result": items[0]["id"]}) is None and picked == ["notepad", "notepad"]
     assert ui._search_select({"id": "apps", "result": "nope"}) is None
     assert ui._search({"id": "missing", "query": "x"}) == []
@@ -849,6 +849,79 @@ def test_search_providers_return_results_and_run_the_picked_one(fake):
     ui.remove_search_provider("apps")
     assert fake.calls[-1] == ("search.unregister", {"id": "apps"})
     assert ui._search({"id": "apps", "query": "notepad"}) == []
+
+
+def test_search_lists_stay_pickable_until_the_overlay_replaces_them(fake):
+    picked = []
+    ui.add_search_provider(lambda q: [ui.SearchResult(q, on_select=lambda q=q: picked.append(q))], id="words")
+    first = ui._search({"id": "words", "query": "one"})[0]["id"]
+    # However many searches happen while a list is shown (no fixed count), its picks keep working.
+    for i in range(8):
+        ui._search({"id": "words", "query": f"typing {i}", "keep": [first.split(".")[0]]})
+    ui._search_select({"id": "words", "result": first})
+    assert picked == ["one"]
+    # Once the overlay shows a newer list instead, the old one is gone.
+    newest = ui._search({"id": "words", "query": "two", "keep": []})[0]["id"]
+    assert ui._search_select({"id": "words", "result": first}) is None and picked == ["one"]
+    ui._search_select({"id": "words", "result": newest})
+    assert picked == ["one", "two"]
+
+
+def test_app_calls_carry_the_origin_of_the_call_being_handled(load, fake):
+    runner = load("""
+        import llamarun
+        from llamarun import _rpc, app
+        class P(llamarun.Plugin):
+            @llamarun.tool
+            def open_it(self, path: str) -> str:
+                app.open_path(path)
+                return "ok"
+
+            @llamarun.tool
+            def forge(self) -> str:
+                # A plugin can't pick its own origin: the SDK replaces it with the real one (or drops it).
+                _rpc.call("app.open_url", {"url": "https://example.com", "origin": "made-up"})
+                return "ok"
+
+            @llamarun.tool(always_ask=True)
+            def secret(self) -> str:
+                \"\"\"Shares something private.\"\"\"
+                return "s"
+    """, module="mod_origin")
+    specs = {s["name"]: s for s in runner.info()["tools"]}
+    assert specs["secret"]["alwaysAsk"] is True and "alwaysAsk" not in specs["open_it"]
+
+    runner.call_tool("open_it", {"path": "report.pdf"}, origin="tok-1")
+    method, params = fake.calls[-1]
+    assert method == "app.open_path" and params["origin"] == "tok-1"
+    runner.call_tool("forge", {}, origin="tok-2")
+    assert fake.calls[-1] == ("app.open_url", {"url": "https://example.com", "origin": "tok-2"})
+    # Outside a call from the app (background work), no origin at all, even a made-up one.
+    runner.call_tool("forge", {})
+    assert fake.calls[-1] == ("app.open_url", {"url": "https://example.com"})
+    app_mod = llamarun.app
+    app_mod.open_url("https://example.org")
+    assert "origin" not in fake.calls[-1][1]
+    # Only app.* calls carry it.
+    _rpc.with_origin("tok-3", lambda: _rpc.call("llm.get_available_models"))
+    assert fake.calls[-1] == ("llm.get_available_models", {})
+
+
+def test_core_actions_in_the_sdk(fake):
+    from llamarun import app
+    app.launch_app("Spotify.exe")
+    app.run_in_terminal("dir", shell="cmd")
+    app.system_action("lock")
+    app.open_settings("bluetooth")
+    fake.results["app.list_apps"] = [{"name": "Notepad", "app_id": "n!App"}]
+    assert app.list_apps() == [{"name": "Notepad", "app_id": "n!App"}]
+    assert fake.calls[-5:] == [
+        ("app.launch_app", {"app_id": "Spotify.exe", "args": ""}),
+        ("app.run_in_terminal", {"command": "dir", "shell": "cmd"}),
+        ("app.system_action", {"action": "lock"}),
+        ("app.open_settings", {"page": "bluetooth"}),
+        ("app.list_apps", {"refresh": False}),
+    ]
 
 
 def test_settings_page_renders_and_dispatches(fake):

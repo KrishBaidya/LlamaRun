@@ -84,9 +84,16 @@ export const PERMISSIONS: Record<PluginPermission, PermissionInfo> = {
   clipboard: {
     id: 'clipboard',
     label: 'Clipboard',
-    description: 'Reads or changes what you have copied.',
+    description: 'Reads or changes what you have copied, and pastes it.',
     risk: 'medium',
-    enforced: false
+    enforced: true
+  },
+  windows: {
+    id: 'windows',
+    label: 'Your open windows',
+    description: 'Sees the titles of your open windows and brings one to the front.',
+    risk: 'medium',
+    enforced: true
   },
   usage: {
     id: 'usage',
@@ -191,10 +198,23 @@ export function describePermissions(ids: PluginPermission[]): PermissionInfo[] {
   return ids.map((id) => PERMISSIONS[id])
 }
 
+/**
+ * What a grant also covers. Native code could do anything, so a plugin the user let run it may also use the
+ * narrower permissions that replaced what plugins did with it (Llama Run's clipboard and window calls): moving
+ * to those asks nothing new.
+ */
+const IMPLIED: Partial<Record<PluginPermission, PluginPermission[]>> = { native: ['clipboard', 'windows'] }
+
+export function expandGrants(granted: Iterable<PluginPermission>): PluginPermission[] {
+  const all = new Set(granted)
+  for (const p of [...all]) for (const q of IMPLIED[p] ?? []) all.add(q)
+  return [...all]
+}
+
 /** Permissions the plugin actually runs with: what it asks for and the user allowed. */
 export function effectiveGrants(requested: PluginPermission[], granted: PluginPermission[] | undefined): PluginPermission[] {
   if (!granted) return []
-  const allowed = new Set(granted)
+  const allowed = new Set(expandGrants(granted))
   return requested.filter((p) => allowed.has(p))
 }
 
@@ -220,6 +240,11 @@ const SHOWN_WHEN_OPENED =
  */
 const OFFLINE_WHEN_OPENED =
   /\.(txt|log|png|jpe?g|gif|webp|bmp|ico|tiff?|heic|avif|mp3|wav|flac|ogg|oga|m4a|aac|opus|mp4|m4v|mov|webm|mkv|avi)$/i
+
+/** Files whose usual apps show them without reaching the internet (OFFLINE_WHEN_OPENED). */
+export function opensOffline(path: string): boolean {
+  return OFFLINE_WHEN_OPENED.test(path)
+}
 
 /** Documents that open in an app without running anything (though some reach the internet): what the viewer offers to open. */
 export function opensAsDocument(path: string): boolean {

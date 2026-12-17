@@ -38,6 +38,8 @@ export interface Settings {
   allowedCommands: string[]
   /** Which shell commands run without asking (allow) or never run (deny), like OpenCode's permission rules. */
   commandRules: CommandRule[]
+  /** Plugin tools ("plugin:<id>/<tool>") and Llama Run's open_file/open_url ("llama-run/<tool>") the user chose "Always allow" for. */
+  allowedTools: string[]
   /** After a reply with many tool calls, a cheap model proposes a skill or memories to keep (shown under the reply). */
   reviewAfterTasks: boolean
   /** A Windows notification when a reply that used tools finishes, or a chat needs an approval, while Llama Run isn't focused. */
@@ -929,6 +931,7 @@ export type PluginPermission =
   | 'native'
   | 'microphone'
   | 'clipboard'
+  | 'windows'
   | 'memory'
   | 'skills'
   | 'context'
@@ -1092,6 +1095,10 @@ export interface PluginHealthEvent {
   signature?: FailureSignature
   /** The failing tool call's arguments (for trying it again; never shown to the model). */
   args?: Record<string, unknown>
+  /** Who made the failing call, so trying it again is theirs too (a model's call stays the model's). */
+  caller?: 'user' | 'model'
+  /** What the user allowed during that call (core actions, see coreActions.actionKey): trying it again doesn't ask for them. */
+  allowed?: string[]
 }
 
 /**
