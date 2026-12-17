@@ -207,4 +207,29 @@ describe('a chat reply with tools', () => {
     expect(kinds.slice(0, 3)).toEqual(['delta', 'tool:running', 'tool-done'])
     expect(kinds.at(-1)).toBe('delta')
   })
+
+  it("never adds a plugin's private turn to the saved chat it names, nor a saved turn to a private chat", async () => {
+    vi.spyOn(pluginHost, 'beforeTextGeneration').mockImplementation(async (input) => ({ cancel: false, input_text: input, model: '' }) as never)
+    vi.spyOn(pluginHost, 'afterTextGeneration').mockImplementation(async (_i, response) => ({ response_text: response }) as never)
+    model.script = async () => 'ok'
+    const { chatStore } = await import('../src/main/chats/store')
+    const via = { plugin: 'Edith', voice: true as const }
+    const saved = chatService.ask(null, 'kept question', { model: 'm', via, ephemeral: false })
+    await saved.done
+    // The plugin turned saving off but still holds the saved chat's id.
+    const secret = chatService.ask(saved.chatId, 'private question', { model: 'm', via, ephemeral: true })
+    await secret.done
+    expect(secret.chatId).not.toBe(saved.chatId)
+    expect(chatStore.get(saved.chatId)!.messages.map((m) => m.content)).toEqual(['kept question', 'ok'])
+    expect(chatStore.get(secret.chatId)!.ephemeral).toBe(true)
+    // And back: a saved turn doesn't continue the private chat.
+    const kept = chatService.ask(secret.chatId, 'kept again', { model: 'm', via, ephemeral: false })
+    await kept.done
+    expect(kept.chatId).not.toBe(secret.chatId)
+    expect(chatStore.get(kept.chatId)!.ephemeral).toBeUndefined()
+    // A chat of the same kind carries on as before.
+    const more = chatService.ask(secret.chatId, 'still private', { model: 'm', via, ephemeral: true })
+    await more.done
+    expect(more.chatId).toBe(secret.chatId)
+  })
 })

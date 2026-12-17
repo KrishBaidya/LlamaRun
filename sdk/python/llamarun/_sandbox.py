@@ -75,6 +75,14 @@ _WATCHED = frozenset({"open", "object.__setattr__"} | _NETWORK | _SUBPROCESS | _
                      | _FS_WRITE_ONE | _FS_WRITE_TWO | _REGISTRY_WRITE | _HTTP)
 
 
+class Denied(PermissionError):
+    """The plugin did something its permissions don't allow."""
+
+
+class Blocked(PermissionError):
+    """Llama Run refused a reach: the first time for a changed version, or anything outside its folders in a test run."""
+
+
 def _norm(path) -> Optional[str]:
     if path is None or isinstance(path, int):
         return None
@@ -156,13 +164,15 @@ def install(
         def deny(permission: str, what: str) -> None:
             if _unrestricted:
                 return
+            if _watch is not None:
+                _watch.denied(permission)  # what a test run's call was refused for, apart from its own failures
             if _on_blocked is not None and (permission, event) not in _reported:
                 _reported.add((permission, event))
                 try:
                     _on_blocked(permission, what)
                 except Exception:
                     pass
-            raise PermissionError(blocked_message(permission, what))
+            raise Denied(blocked_message(permission, what))
 
         def watched(check, *a, **kw) -> None:
             if _watch is None:
@@ -181,7 +191,19 @@ def install(
                         pass
                     finally:
                         _busy.on = False
-                raise PermissionError(f"LlamaRun stopped this plugin: it tried to {reason} for the first time. The user is asked before it can.")
+                raise Blocked(f"LlamaRun stopped this plugin: it tried to {reason} for the first time. The user is asked before it can.")
+
+        def self_connect(address) -> bool:
+            """A connection to a socket this process itself is listening on (on this computer)."""
+            if not (isinstance(address, tuple) and str(address[0]).lower() in _LOOPBACK_HOSTS):
+                return False
+            ports = set()
+            for s in list(_bound):
+                try:
+                    ports.add(s.getsockname()[1])
+                except OSError:
+                    pass
+            return len(address) > 1 and address[1] in ports
 
         def under(path: Optional[str], roots: tuple) -> bool:
             if path is None:
@@ -209,6 +231,9 @@ def install(
                     deny("filesystem", f"writing {os.fsdecode(path)!r}")
                 if not writing and not under(target, _read):
                     deny("filesystem", f"reading {os.fsdecode(path)!r}")
+            if not writing and not under(target, _read):
+                # A user file (the plugin has "filesystem"): recorded for mined tests, and kept within bounds in a test run.
+                watched(_watch.read if _watch else None, os.path.dirname(target))
             if writing and not (sys.platform == "win32" and target.endswith(_WIN_DEVICES)):
                 exists = os.path.exists(target)
                 replacing = exists and not (flags & os.O_APPEND)
@@ -216,8 +241,11 @@ def install(
             return
 
         if event in _FS_READ:
-            if "filesystem" not in _granted and args and not under(_norm(args[0]) or _norm("."), _read):
+            listed = (_norm(args[0]) if args and args[0] is not None else None) or _norm(".")
+            if "filesystem" not in _granted and args and not under(listed, _read):
                 deny("filesystem", f"listing {os.fsdecode(args[0])!r}")
+            if listed and not under(listed, _read):
+                watched(_watch.read if _watch else None, listed)
             return
 
         if event in _FS_WRITE_ONE or event in _FS_WRITE_TWO:
@@ -264,6 +292,10 @@ def install(
             return
 
         if event in _NETWORK:
+            if event == "socket.bind":
+                sock, address = args
+                if isinstance(address, tuple) and str(address[0]).lower() in _LOOPBACK_HOSTS:
+                    _bound.add(sock)  # e.g. asyncio's socketpair() on Windows: talking to itself isn't reach
             if "network" not in _granted:
                 if event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyname_ex"):
                     host = args[0]
@@ -272,23 +304,12 @@ def install(
                     if not (host is None or str(host).lower() in _LOOPBACK_HOSTS):
                         deny("network", f"looking up {host!r}")
                 elif event == "socket.bind":
-                    sock, address = args
-                    if isinstance(address, tuple) and str(address[0]).lower() in _LOOPBACK_HOSTS:
-                        _bound.add(sock)  # e.g. asyncio's socketpair() on Windows
-                        return
-                    deny("network", f"listening on {address!r}")
+                    address = args[1]
+                    if not (isinstance(address, tuple) and str(address[0]).lower() in _LOOPBACK_HOSTS):
+                        deny("network", f"listening on {address!r}")
                 elif event in ("socket.connect", "socket.connect_ex", "socket.sendto"):
                     address = args[1]
-                    local = False
-                    if isinstance(address, tuple) and str(address[0]).lower() in _LOOPBACK_HOSTS:
-                        ports = set()
-                        for s in list(_bound):
-                            try:
-                                ports.add(s.getsockname()[1])
-                            except OSError:
-                                pass
-                        local = address[1] in ports  # a socket this process itself is listening on
-                    if not local:
+                    if not self_connect(address):
                         deny("network", f"connecting to {address!r}")
                 else:
                     deny("network", event)
@@ -299,7 +320,7 @@ def install(
                         watched(_watch.lookup, host)
                 elif event in ("socket.connect", "socket.connect_ex", "socket.sendto") and len(args) > 1:
                     address = args[1]
-                    if isinstance(address, tuple) and str(address[0]).lower() not in _LOOPBACK_HOSTS:
+                    if isinstance(address, tuple) and not self_connect(address):
                         watched(_watch.connect, address)
             return
 

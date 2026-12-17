@@ -12,6 +12,7 @@ import { pluginHost } from './host'
 import { describeReach, type ReachEntry } from './reach'
 import { asksAbout, ledgerOf, recordRemark, recordRequirement, recordSignal, shouldRegenerate } from './ledger'
 import type { PluginManifest, Tunable } from './manifest'
+import { numberLines, passingFailure, remarkAnswer, remarkCheckPrompt, remarkMark, REMARK_CHECK_SYSTEM, repairCacheKey, retryDue, windowOf, withinShown, WINDOW_FROM_CHARS, WINDOW_MAX_SHARE } from './repairCost'
 
 /**
  * Llama Run repairs AI-built plugins by itself, in the open: a one-line note in chat with Undo,
@@ -25,6 +26,11 @@ import type { PluginManifest, Tunable } from './manifest'
  *
  * A repair that applied is on probation: if the failure it was for comes back, the version
  * before it is put back.
+ *
+ * What it costs is kept down (repairCost.ts): failures of the network or a service get no model call,
+ * long code is shown as the failing functions, the code comes first under one cache key per version, a
+ * failure isn't tried again until something changed, and a small model says whether remarks ask for a
+ * change before the user's model writes one. None of that skips a check.
  */
 
 const DAY_MS = 24 * 60 * 60_000
@@ -67,9 +73,11 @@ interface RepairStore {
   changes: PluginChange[]
   fixes: StoredFix[]
   upgrades?: StoredOffer[]
-  /** Signature keys (per version) already tried, so the same failure isn't repaired twice. */
+  /** Signature keys (per version) and when they were tried: again only once the user asked for something since. */
   tried: Record<string, number>
   probation?: Probation
+  /** Remarks the small model said ask for no change, so they aren't checked again while they count. */
+  wordsChecked?: { mark: string; at: number }[]
 }
 
 interface Global {
@@ -346,6 +354,8 @@ export interface RepairContext {
   /** Everything in it is something Llama Run may act on by itself. */
   clean: boolean
   views: Record<string, CodeView>
+  /** Cut down to the failing functions: the lines a reply may change, per file (absent: any line). */
+  editable?: Record<string, [number, number][]>
 }
 
 export const REPAIR_SYSTEM = `You repair a Python plugin for Llama Run, a desktop assistant. You see its code with comments removed; ⟦sN⟧ in quotes stands for a string you can't see. Keep every ⟦sN⟧ token exactly as it is when you rewrite lines that contain one.
@@ -356,12 +366,54 @@ Reply with only a JSON object:
 {"what": "a few plain words on what the fix does, starting lowercase, e.g. reads the new reply format", "edits": [{"file": "path/as/shown.py", "from": 12, "to": 13, "code": "the new lines"}]}
 "from" and "to" are the first and last line replaced (inclusive), numbered as shown. To insert before line N without replacing, use "from": N, "to": N-1. "code" replaces those lines exactly, with its indentation. If you can't tell how to fix it, reply {"what": "", "edits": []}.`
 
-/** The repair context: built only from trusted pieces (see the top of this file). */
-export async function buildRepairContext(p: PluginInfo, failure: { part?: string; signature?: FailureSignature }, typed?: string): Promise<RepairContext> {
+/**
+ * The repair context: built only from trusted pieces (see the top of this file). The code comes first
+ * and the failure or the user's words last, so repairs of the same version share a prefix the provider
+ * can cache. Long code is cut down to the failing functions (windowOf) unless `full`.
+ */
+export async function buildRepairContext(
+  p: PluginInfo,
+  failure: { part?: string; signature?: FailureSignature },
+  typed?: string,
+  opts: { full?: boolean } = {}
+): Promise<RepairContext> {
   const files = pythonFiles(p.folder)
   const views = await codeViews(files)
   const sig = failure.signature
-  const lines: string[] = [`Plugin: ${reduceMessage(p.name)} (${p.id}) ${p.version}`]
+  const relOf = (full: string): string => relative(p.folder, full).split(sep).join('/')
+  const frameFiles = new Set((sig?.frames ?? []).map((f) => f.file.replace(/\\/g, '/')))
+  const size = files.reduce((n, f) => n + (views[f]?.view.length ?? 0), 0)
+  const windowed = !opts.full && files.some((f) => frameFiles.has(relOf(f))) && size >= WINDOW_FROM_CHARS
+  let code = ''
+  const blocks: string[] = []
+  const editable: Record<string, [number, number][]> = {}
+  let budget = MAX_CODE_CHARS
+  for (const full of files) {
+    const v = views[full]
+    if (!v) continue
+    const rel = relOf(full)
+    const lines = v.view.split('\n')
+    let shown = numberLines(lines)
+    if (windowed) {
+      const w = windowOf(lines, (sig?.frames ?? []).filter((f) => f.file.replace(/\\/g, '/') === rel).map((f) => f.line))
+      if (!frameFiles.has(rel)) shown = w.text
+      else if (w.text.length < shown.length * WINDOW_MAX_SHARE) {
+        shown = w.text
+        editable[full] = w.ranges
+      } else editable[full] = [[1, lines.length]]
+    }
+    if (shown.length > budget) continue
+    budget -= shown.length
+    code += `\n${v.view}`
+    blocks.push(`### ${rel}`, '```', shown, '```')
+  }
+  const lines: string[] = [`Plugin: ${reduceMessage(p.name)} (${p.id}) ${p.version}`, '']
+  lines.push(
+    windowed
+      ? 'Files (line numbers are the real ones): the top of each file, the functions the failure passed through, and an outline of the rest, with ⋮ for lines not shown. Change only lines shown in full: outline lines are there for context.'
+      : 'Files (line numbers are the real ones):',
+    ...blocks
+  )
   if (typed?.trim()) lines.push('', 'What the user asked for, in their words:', typed.trim().slice(0, 2000))
   if (sig || failure.part) {
     lines.push('', 'The failure:')
@@ -370,27 +422,18 @@ export async function buildRepairContext(p: PluginInfo, failure: { part?: string
       lines.push(`- exception: ${sig.type}${sig.message ? ` (message, letters and digits only: ${sig.message})` : ''}`)
       for (const f of sig.frames) lines.push(`- at ${f.file}:${f.line} in ${f.function}`)
     }
+    const fields = fieldPaths(sig, code)
+    if (fields.length) lines.push(`- field names involved: ${fields.join(', ')}`)
   }
-  let code = ''
-  const blocks: string[] = []
-  let budget = MAX_CODE_CHARS
-  for (const full of files) {
-    const v = views[full]
-    if (!v) continue
-    const rel = relative(p.folder, full).split(sep).join('/')
-    const numbered = v.view.split('\n').map((l, i) => `${String(i + 1).padStart(4)} | ${l}`).join('\n')
-    if (numbered.length > budget) continue
-    budget -= numbered.length
-    code += `\n${v.view}`
-    blocks.push(`### ${rel}`, '```', numbered, '```')
-  }
-  const fields = fieldPaths(sig, code)
-  if (fields.length) lines.push(`- field names involved: ${fields.join(', ')}`)
-  lines.push('', 'Files (line numbers are the real ones):', ...blocks)
-  return { prompt: lines.join('\n'), clean: true, views }
+  return { prompt: lines.join('\n'), clean: true, views, ...(windowed ? { editable } : {}) }
 }
 
-interface RepairReply {
+/** Every edit of the reply is on lines the context showed in full. */
+export function editsWithinShown(context: RepairContext, folder: string, reply: RepairReply): boolean {
+  return withinShown(context.editable, (file) => join(folder, ...file.replace(/\\/g, '/').replace(/^\.\//, '').split('/')), reply.edits)
+}
+
+export interface RepairReply {
   what: string
   edits: (LineEdit & { file: string })[]
 }
@@ -440,10 +483,10 @@ export function setRepairModel(fn: ((prompt: string, model: string, system: stri
   generateFn = fn
 }
 
-async function writeRepair(prompt: string, model: string, system = REPAIR_SYSTEM): Promise<string> {
+async function writeRepair(prompt: string, model: string, system = REPAIR_SYSTEM, cacheKey?: string, thinking?: 'off'): Promise<string> {
   if (generateFn) return generateFn(prompt, model, system)
   const { generate } = await import('../llm')
-  return generate(prompt, { model, system, source: 'plugin-repair' })
+  return generate(prompt, { model, system, source: 'plugin-repair', ...(cacheKey ? { cacheKey } : {}), ...(thinking ? { thinking } : {}) })
 }
 
 export const IMPROVE_SYSTEM = REPAIR_SYSTEM.replace(
@@ -475,7 +518,7 @@ export async function improveFromWords(id: string, words: string, chats: (string
     const asked = distill ? (await writeRepair(words, distill, DISTILL_SYSTEM)).trim().slice(0, 600) : words
     if (!asked) return { status: 'failed', detail: 'the local model wrote no request' }
     const context = await buildRepairContext(p, {}, asked)
-    const reply = parseRepairReply(await writeRepair(context.prompt, model, IMPROVE_SYSTEM))
+    const reply = parseRepairReply(await writeRepair(context.prompt, model, IMPROVE_SYSTEM, repairCacheKey(p)))
     if (!reply?.edits.length || !reply.what) return { status: 'failed', detail: 'no change written' }
     const { readFileSync } = await import('node:fs')
     const files = filesFromReply(p.folder, context.views, reply, (f) => readFileSync(f, 'utf8'))
@@ -564,8 +607,11 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
   const sig = failure.signature ?? signatureFromText(failure.message, p.folder) ?? { type: 'Error', frames: [], message: reduceExceptionMessage(failure.message) }
   const key = `${p.version}|${signatureKey(sig, failure.part)}`
   const store = load(id)
-  if (store.tried[key]) return { status: 'skipped', detail: 'already tried' }
+  // Tried once per failure and version: again only when the user asked for something since.
+  if (!retryDue(store.tried[key], ledgerOf(id).asks)) return { status: 'skipped', detail: 'already tried' }
   if (running.has(id)) return { status: 'skipped', detail: 'a repair is already running' }
+  // The network or a service failed: no code change fixes that, so no model is asked.
+  if (!sig.package && passingFailure(sig)) return { status: 'skipped', detail: 'the network or a service failed, not the code' }
   // Claimed before anything is awaited, and held through a rebuild: a second failure arriving
   // meanwhile doesn't start a second repair of the same plugin.
   running.add(id)
@@ -592,9 +638,16 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
       // Plugin Creator declined (no llm permission, no model it may use): patch it as usual, on the same attempt.
       if (rebuilt.status !== 'skipped') return rebuilt
     }
-    const context = await buildRepairContext(p, { part: failure.part, signature: sig })
-    const reply = parseRepairReply(await writeRepair(context.prompt, model))
+    const failed = { part: failure.part, signature: sig }
+    let context = await buildRepairContext(p, failed)
+    let reply = parseRepairReply(await writeRepair(context.prompt, model, REPAIR_SYSTEM, repairCacheKey(p)))
+    // Shown only the failing functions, it couldn't fix it there: once more with every file.
+    if (context.editable && (!reply?.edits.length || !editsWithinShown(context, p.folder, reply))) {
+      context = await buildRepairContext(p, failed, undefined, { full: true })
+      reply = parseRepairReply(await writeRepair(context.prompt, model, REPAIR_SYSTEM, repairCacheKey(p)))
+    }
     if (!reply?.edits.length || !reply.what) return { status: 'failed', detail: 'no fix written' }
+    if (!editsWithinShown(context, p.folder, reply)) return { status: 'failed', detail: 'the fix changes lines it wasn’t shown' }
     const { readFileSync } = await import('node:fs')
     const files = filesFromReply(p.folder, context.views, reply, (f) => readFileSync(f, 'utf8'))
     const tool = failure.part?.startsWith('tool ') ? failure.part.slice(5) : undefined
@@ -706,7 +759,7 @@ async function regenerate(p: PluginInfo, reason: string): Promise<RepairOutcome>
       plugin: { id, name: p.name, version: p.version, module: p.module, permissions: p.permissions },
       reason,
       ...words,
-      tests: describeTests(await minedTests(id, p.folder)),
+      tests: describeTests([...(await import('./declaredCases')).declaredTests(p.folder), ...(await minedTests(id, p.folder))]),
       ...(model ? { model } : {})
     }
     let reply: { files?: Record<string, unknown> } | null
@@ -799,6 +852,30 @@ export function noteReplySignal(chat: Chat, kind: 'retry' | 'edit', replies: Cha
  * The requirement is then made, from those words only, as one line in chat with Undo.
  */
 export async function evaluateWords(id: string, now = Date.now()): Promise<RepairOutcome | null> {
+  // One look at a plugin's remarks at a time: a remark or signal that comes in meanwhile is looked at
+  // right after, instead of a second check of the same words running alongside.
+  const busy = evaluating.get(id)
+  if (busy) {
+    busy.again = true
+    return { status: 'skipped', detail: 'already looking at its remarks' }
+  }
+  const state = { again: false }
+  evaluating.set(id, state)
+  try {
+    let outcome: RepairOutcome | null
+    do {
+      state.again = false
+      outcome = await evaluateOnce(id, now)
+    } while (state.again && (!outcome || outcome.status === 'skipped'))
+    return outcome
+  } finally {
+    evaluating.delete(id)
+  }
+}
+
+const evaluating = new Map<string, { again: boolean }>()
+
+async function evaluateOnce(id: string, now: number): Promise<RepairOutcome | null> {
   const l = ledgerOf(id)
   const remarks = l.remarks.filter((r) => now - r.at < REMARK_WINDOW_MS)
   const signals = l.signals.filter((s) => now - s.at < SIGNAL_WINDOW_MS).length
@@ -806,11 +883,52 @@ export async function evaluateWords(id: string, now = Date.now()): Promise<Repai
     const same = remarks.filter((x) => x === r || similar(x.text, r.text))
     if (same.length < SAME_REMARKS && !(signals >= SIGNALS_WITH_A_REMARK)) continue
     if (l.requirements.some((q) => q.source === 'words' && similar(q.text, r.text))) continue
-    recordRequirement(id, r.text, 'words', now)
     const words = [...new Set(same.map((x) => x.text))].join('\n')
-    return improveFromWords(id, words, same.map((x) => x.chatId))
+    const chats = same.map((x) => x.chatId)
+    // A small model says whether the words ask for a change before the user's model reads the code to write one.
+    const asked = await asksForChange(id, words, chats, now)
+    if (asked === 'no') continue
+    if (asked !== 'yes') return { status: 'skipped', detail: asked }
+    recordRequirement(id, r.text, 'words', now)
+    return improveFromWords(id, words, chats)
   }
   return null
+}
+
+/**
+ * Whether the user's remarks ask for a change to the plugin (not a question, thanks, or a complaint about
+ * something else), answered by a small fast model with yes or no. The words go only where a change of them
+ * may: a plugin kept on this computer is checked by a local model; words from a chat kept on this computer
+ * by that chat's local model; others by a small model of the selected one's provider. A no is remembered
+ * while the remarks still count. Anything other than yes or no is the reason it can't tell.
+ */
+async function asksForChange(id: string, words: string, chats: (string | undefined)[], now: number): Promise<'yes' | 'no' | string> {
+  const p = pluginHost.list.find((x) => x.id === id)
+  if (!p || !isEligible(p) || load(id).enabled === false) return 'not one Llama Run changes'
+  if (running.has(id)) return 'a repair is already running'
+  const mark = remarkMark(words)
+  const fresh = (load(id).wordsChecked ?? []).filter((w) => now - w.at < REMARK_WINDOW_MS)
+  if (fresh.some((w) => w.mark === mark)) return 'no'
+  const kept = load(id).local ? await modelFor(id, chats) : undefined
+  if (kept === null) return KEPT_LOCAL
+  const route = kept !== undefined ? { model: kept } : await modelForWords(chats)
+  if (route === null) return 'the words are from a chat kept on this computer, and no local model answered it'
+  const chosen = kept ?? route.distill ?? route.model
+  if (!chosen && !generateFn) return 'no model'
+  try {
+    // A cloud model the words may go to: its provider's small one. A local model is used as it is.
+    const model = generateFn || !(await isCloud(chosen)) ? chosen : await (await import('../chats/sideModel')).sideModel(chosen)
+    const answer = remarkAnswer(await writeRepair(remarkCheckPrompt(reduceMessage(p.name), words), model, REMARK_CHECK_SYSTEM, undefined, 'off'))
+    if (answer === 'unknown') return 'couldn’t tell whether the remarks ask for a change'
+    if (answer === 'no') {
+      const s = load(id)
+      s.wordsChecked = [...fresh, { mark, at: now }]
+      save(id, s)
+    }
+    return answer
+  } catch {
+    return 'couldn’t tell whether the remarks ask for a change'
+  }
 }
 
 // ---------------------------------------------------------------- library upgrades

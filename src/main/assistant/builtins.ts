@@ -16,6 +16,7 @@ import { formatPage, globFiles, grepFiles, listDir, SPILLED } from './search'
 import { webSearch } from './webSearch'
 import { generateImage } from './imageGen'
 import type { McpToolResult } from '../mcp/manager'
+import type { TextEdit } from '../plugins/textEdits'
 import { kindOf, MEMORY_BUDGET, memoryStore } from '../memory/store'
 import { isInside as inside, oddPath, pythonExecutable, realPath, userDataPath, within } from '../paths'
 import { settings } from '../settings'
@@ -352,14 +353,23 @@ const PLUGIN_TOOLS: McpToolInfo[] = [
   ),
   tool(
     'plugin_evolve',
-    "Propose a new version of an installed plugin, to fix what its failures show or add what the user asked for. Give the complete new contents of each file you change. Llama Run stages it, bumps the patch version, checks it parses and checks what it could reach (none of it runs first). For a plugin Plugin Creator made, a change that adds no new kind of power or place to reach applies at once, with a line in chat the user can undo; otherwise the user sees the diff to apply or reject. The version it replaces is kept, and put back automatically if the new one doesn't load. New permissions stay off until the user turns them on.",
+    "Propose a new version of an installed plugin, to fix what its failures show or add what the user asked for. For small changes give edits (exact text to find, once in the file, and its replacement); for new files or rewrites give the complete new contents in files. Llama Run stages it, bumps the patch version, checks it parses and checks what it could reach (none of it runs first). For a plugin Plugin Creator made, a change that adds no new kind of power or place to reach applies at once, with a line in chat the user can undo; otherwise the user sees the diff to apply or reject. The version it replaces is kept, and put back automatically if the new one doesn't load. New permissions stay off until the user turns them on.",
     {
       plugin: { type: 'string', description: 'The plugin id or name.' },
       goal: { type: 'string', description: 'What the change does, in a few plain words starting lowercase ("bigger digits"). Shown to the user in chat and with the diff.' },
-      files: { type: 'object', additionalProperties: { type: 'string' }, description: 'Relative path inside the plugin -> the complete new file contents.' },
+      edits: {
+        type: 'array',
+        description: 'Changes to existing files: each replaces text that appears exactly once in the file. Cheaper than whole files for small changes.',
+        items: {
+          type: 'object',
+          properties: { file: { type: 'string', description: 'Relative path inside the plugin.' }, find: { type: 'string' }, replace: { type: 'string' } },
+          required: ['file', 'find', 'replace']
+        }
+      },
+      files: { type: 'object', additionalProperties: { type: 'string' }, description: 'Relative path inside the plugin -> the complete new file contents (new files, or rewrites).' },
       remove: { type: 'array', items: { type: 'string' }, description: 'Relative paths to delete.' }
     },
-    ['plugin', 'goal', 'files']
+    ['plugin', 'goal']
   )
 ]
 
@@ -1020,8 +1030,12 @@ export async function callBuiltinTool(name: string, args: Record<string, unknown
         return result(pluginSource(str(args, 'plugin')))
       }
       case 'plugin_evolve': {
-        const { evolvePlugin } = await import('../plugins/evolve')
-        const files = args.files && typeof args.files === 'object' && !Array.isArray(args.files) ? (args.files as Record<string, string>) : {}
+        const { evolvePlugin, findPlugin } = await import('../plugins/evolve')
+        let files = args.files && typeof args.files === 'object' && !Array.isArray(args.files) ? (args.files as Record<string, string>) : {}
+        if (Array.isArray(args.edits) && args.edits.length) {
+          const { applyTextEdits } = await import('../plugins/textEdits')
+          files = applyTextEdits(findPlugin(str(args, 'plugin')).folder, args.edits as TextEdit[], files)
+        }
         const remove = Array.isArray(args.remove) ? args.remove.map(String) : []
         return result(await evolvePlugin({ plugin: str(args, 'plugin'), goal: str(args, 'goal'), files, remove }, context.chatId))
       }

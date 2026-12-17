@@ -1264,3 +1264,41 @@ def test_panel_can_ask_to_stay_on_top(fake):
     panel.show()
     panel.set_always_on_top(True)
     assert fake.notes_of("ui.panel.top") == [{"id": panel.id, "on": True}]
+
+
+def test_a_test_run_refuses_reads_and_loopback_and_keeps_full_host_names(tmp_path):
+    lived = tmp_path / "Lived"
+    other = tmp_path / "Other"
+    w = _reach.Watch({"abort": True, "reads": [str(lived)]})
+    w.begin_trace()
+    assert w.read(str(lived / "sub")) is None  # a folder its live calls read
+    assert w.read(str(other)) is not None
+    assert w.connect(("127.0.0.1", 8080)) is not None
+    assert w.lookup("api.example.com") is not None
+    assert w.request("uploads.example.com", "post") is not None
+    assert w.end_denied() == []
+    trace = [tuple(t) for t in w.end_trace()]
+    assert ("read", _reach._folder_key(str(other))) in trace
+    assert ("read", _reach._folder_key(str(lived / "sub"))) in trace  # let through, and still recorded
+    assert ("domain", "localhost") in trace
+    assert ("domain", "api.example.com") in trace and ("verb", "uploads.example.com POST") in trace
+
+
+def test_live_calls_only_note_reads_and_loopback_and_group_hosts_by_site():
+    w = _reach.Watch({})
+    w.begin_trace()
+    assert w.read(os.path.join(os.path.expanduser("~"), "Notes")) is None
+    assert w.connect(("::1", 5000)) is None
+    assert w.lookup("api.example.com") is None
+    trace = [tuple(t) for t in w.end_trace()]
+    assert ("domain", "localhost") in trace and ("domain", "example.com") in trace
+    assert any(kind == "read" for kind, _ in trace)
+
+
+def test_denials_are_reported_with_the_call(tmp_path):
+    w = _reach.Watch({"abort": True})
+    w.begin_trace()
+    w.denied("network")
+    w.denied("network")
+    assert w.end_denied() == ["network"]
+    assert w.end_denied() == []

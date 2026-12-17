@@ -1391,7 +1391,10 @@ class PluginHost extends EventEmitter<{
         this.log('warning', `couldn't install it as an app: ${(err as Error).message}`, manifest.name)
       }
     }
-    return this.summary(record)
+    // The test cases it ships (tests/cases.json), run once in a sandboxed copy, so whoever wrote them learns
+    // now if the code or a case is wrong: later, every change that goes in by itself has to pass them.
+    const tests = record.process?.running && record.manifest ? await import('./declaredCases').then((c) => c.runShippedCases(record.folder, record.manifest!)) : null
+    return tests ? { ...this.summary(record), tests } : this.summary(record)
   }
 
   /** What a plugin with the "install" permission learns about another plugin. */

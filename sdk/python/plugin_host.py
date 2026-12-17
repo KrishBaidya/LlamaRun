@@ -632,12 +632,20 @@ class PluginRunner:
             result = tools.call(getattr(self.instance, attr), arguments)
         except Exception as exc:
             self._report(f"tool {name}")
-            result = {"content": [{"type": "text", "text": f"{name} failed: {exc}"}], "isError": True}
+            # How it failed, for test runs: Llama Run refused a reach ("blocked"), the plugin did something its
+            # permissions don't allow ("denied"), or its code broke ("fault", with the exception's type).
+            outcome = "blocked" if isinstance(exc, _sandbox.Blocked) else "denied" if isinstance(exc, _sandbox.Denied) else "fault"
+            result = {"content": [{"type": "text", "text": f"{name} failed: {exc}"}], "isError": True,
+                      "_outcome": outcome, "_error": type(exc).__name__}
         finally:
+            denied = watch.end_denied() if watch is not None else []
             effects = watch.end_trace() if watch is not None else []
-        # What the call reached outside the plugin's own folders (for tests mined from successful calls).
+        # What the call reached outside the plugin's own folders (for tests mined from successful calls), and
+        # what it was refused for lacking a permission (even if it caught the refusal).
         if effects and isinstance(result, dict):
             result = {**result, "_effects": effects}
+        if denied and isinstance(result, dict):
+            result = {**result, "_denied": denied}
         return result
 
     def surface(self, what: str, handler: Callable[[dict], Any], params: dict) -> Any:
