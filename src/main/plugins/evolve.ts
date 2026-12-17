@@ -331,13 +331,18 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
       return `Waiting in ${p.name}'s Fix list for the user: ${flags.join('; ') || 'context not clean'}.`
     }
     // A change that goes in without anyone reviewing it (Llama Run's own, or a clean chat's) must pass the
-    // tests mined from the plugin's own successful calls, run with the installed plugin's packages.
+    // test cases the plugin ships (the installed version's, so a change can't weaken them) and the tests
+    // mined from its own successful calls, run with the installed plugin's packages.
     if (onItsOwn && mode !== 'you') {
       const { minedTests, runMinedTests } = await import('./minedTests')
-      const tests = await minedTests(p.id, p.folder)
-      const { pluginSettings } = await import('./ui/settingsForms')
+      const { declaredTests } = await import('./declaredCases')
+      const tests = [...declaredTests(p.folder), ...(await minedTests(p.id, p.folder))]
+      const { pluginSettings, tunableDefaults } = await import('./ui/settingsForms')
       const run = tests.length
-        ? await runMinedTests(staging, tests, p.granted, { ...pluginSettings.values(p.id), ...pluginSettings.effective(p.id, after.tunables) }, join(p.folder, '.deps'))
+        ? await runMinedTests(staging, tests, p.granted, { ...pluginSettings.values(p.id), ...pluginSettings.effective(p.id, after.tunables) }, join(p.folder, '.deps'), {
+            defaults: tunableDefaults(after.tunables),
+            declared: before.permissions
+          })
         : { passed: 0, failed: [] }
       if (run.failed.length) {
         const { recordGateFailure } = await import('./ledger')
@@ -345,11 +350,11 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
         const reasons = run.failed.map((f) => `${f.tool}: ${f.why}`)
         if (mode === 'auto') {
           addFix(p.id, { id: randomUUID(), at: Date.now(), version: before.version, what: args.goal.trim(), reasons, diff: diffOf(changes), files: Object.fromEntries(entries), remove })
-          return `Waiting in ${p.name}'s Fix list for the user: it fails ${run.failed.length} of ${tests.length} checks from earlier calls (${reasons.join('; ')}).`
+          return `Waiting in ${p.name}'s Fix list for the user: it fails ${run.failed.length} of ${tests.length} checks (${reasons.join('; ')}).`
         }
         // In a chat: the user sees the change and why it didn't go in by itself.
         onItsOwn = false
-        flags.push(`it fails ${run.failed.length} of ${tests.length} checks from earlier calls (${reasons.join('; ')})`)
+        flags.push(`it fails ${run.failed.length} of ${tests.length} checks (${reasons.join('; ')})`)
       }
     }
     if (!onItsOwn) {

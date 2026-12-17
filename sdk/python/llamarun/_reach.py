@@ -103,6 +103,16 @@ def _folder_key(path: str) -> str:
     return os.path.normcase(os.path.abspath(path)).rstrip("\\/")
 
 
+_LOOPBACK = ("localhost", "127.0.0.1", "::1", "0:0:0:0:0:0:0:1")
+
+
+def _host_name(host: str) -> str:
+    """A host as a test run records it: its full name, lower case (an address as it is)."""
+    name = str(host).strip().strip(".").lower()
+    name = name[1:-1] if name.startswith("[") and name.endswith("]") else name
+    return "localhost" if name in _LOOPBACK else name
+
+
 _URL = re.compile(r"^[a-z][a-z0-9+.-]*://([^/:?#\s]+)", re.I)
 #: Calls per minute an armed version may make when the baseline has no rate of its own.
 DEFAULT_RATE = 120
@@ -132,8 +142,11 @@ class Watch:
         self._local = threading.local()
         #: What the last refusal was about: (kind, target), for the app to ask about.
         self.last_block: Optional[Tuple[str, str]] = None
-        #: Test runs (mined tests): every effect outside the plugin's own folders is recorded and refused.
+        #: Test runs (mined tests): every effect outside the plugin's own folders is recorded and refused,
+        #: loopback connections and reads outside its folders included, and hosts are recorded by full name.
         self.abort = bool(c.get("abort"))
+        #: Folders a test run may read outside the plugin's own: those its live calls read (none for its cases).
+        self.reads = tuple(_folder_key(p) for p in c.get("reads", []) if p)
         self._trace = threading.local()
         broad = ["", "Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos", "OneDrive", "AppData",
                  os.path.join("AppData", "Local"), os.path.join("AppData", "Roaming")]
@@ -160,6 +173,19 @@ class Watch:
     def begin_trace(self) -> None:
         """Start collecting the effects of one tool call (on this thread)."""
         self._trace.items = []
+        self._trace.denied = []
+
+    def denied(self, permission: str) -> None:
+        """The sandbox refused something the plugin has no permission for, during the traced call."""
+        denied = getattr(self._trace, "denied", None)
+        if denied is not None and permission not in denied:
+            denied.append(permission)
+
+    def end_denied(self) -> list:
+        """The permissions the traced call was refused for (call before end_trace)."""
+        denied = getattr(self._trace, "denied", None) or []
+        self._trace.denied = None
+        return denied
 
     def end_trace(self) -> list:
         items = getattr(self._trace, "items", None) or []
@@ -260,9 +286,33 @@ class Watch:
         self._resolved[host] = found
         return found
 
+    def read(self, folder: str) -> Optional[str]:
+        """A file in ``folder`` (outside the plugin's own folders and the system's) is about to be read.
+
+        Live calls only record it, for the tests mined from them. A test run lets it through only in a
+        folder its live calls read (``reads``); anywhere else it is recorded and refused."""
+        key = _folder_key(folder)
+        if self._own(key):
+            return None
+        if self.abort and not any(key == r or key.startswith(r + os.sep) for r in self.reads):
+            return self._effect("read", key)
+        items = getattr(self._trace, "items", None)
+        if items is not None:
+            items.append(("read", key))
+        return None
+
     def connect(self, address) -> Optional[str]:
         host = address[0] if isinstance(address, tuple) and address else address
         if not isinstance(host, str):
+            return None
+        if host.lower() in _LOOPBACK:
+            # Another program on this computer (a companion app, a local server): recorded, and refused in a
+            # test run, so a check never sends it a real request. Live calls aren't asked about it.
+            if self.abort:
+                return self._effect("domain", "localhost")
+            items = getattr(self._trace, "items", None)
+            if items is not None:
+                items.append(("domain", "localhost"))
             return None
         # A connection right after a name lookup on this thread, to one of that name's addresses, was
         # checked as the name. Any other address is checked on its own: looking up an allowed name
@@ -280,11 +330,12 @@ class Watch:
     def _host(self, host) -> Optional[str]:
         if isinstance(host, bytes):
             host = host.decode("ascii", "replace")
-        if not host or str(host).lower() in ("localhost", "127.0.0.1", "::1"):
+        if not host or str(host).lower() in _LOOPBACK:
             return None
         domain = registrable_domain(str(host))
         self._note("domain", domain)
-        stop = self._effect("domain", domain)
+        # A test run keeps the full host name, so a case's `reaches` can tell api.example.com from uploads.example.com.
+        stop = self._effect("domain", _host_name(host) if self.abort else domain)
         if stop:
             return stop
         if self.armed and domain not in self.domains:
@@ -295,7 +346,7 @@ class Watch:
         domain = registrable_domain(host)
         verb = verb.upper()
         self._note("verb", f"{domain} {verb}")
-        stop = self._effect("verb", f"{domain} {verb}")
+        stop = self._effect("verb", f"{_host_name(host) if self.abort else domain} {verb}")
         if stop:
             return stop
         known = self.verbs.get(domain)

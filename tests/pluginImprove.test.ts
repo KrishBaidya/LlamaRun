@@ -37,6 +37,7 @@ const mined = await import('../src/main/plugins/minedTests')
 const ledger = await import('../src/main/plugins/ledger')
 const repair = await import('../src/main/plugins/selfRepair')
 const { pluginsDir } = await import('../src/main/paths')
+const { REMARK_CHECK_SYSTEM } = await import('../src/main/plugins/repairCost')
 
 const PLUGIN = (lookupBody: string, saveFolder: string) => `import os
 import json
@@ -163,7 +164,7 @@ describe('tests mined from successful calls', () => {
       mode: 'auto',
       cleanContext: true
     })
-    expect(result).toMatch(/fails 1 of 2 checks from earlier calls \(lookup: result.length is missing\)/)
+    expect(result).toMatch(/fails 1 of 2 checks \(lookup: result.length is missing\)/)
     expect(readFileSync(join(folder, 'names_gate', '__init__.py'), 'utf8')).toContain('"length"')
     expect(repair.repairState(host.plugins[0] as PluginInfo).fixes[0]).toMatchObject({ what: 'shorter results', reasons: ['lookup: result.length is missing'] })
     expect(ledger.ledgerOf('names_gate').gateFailures).toEqual({ 'shorter results': 1 })
@@ -244,7 +245,10 @@ describe('improving from the user’s own words', () => {
   it('keeps remarks that name the plugin or answer its reply, and acts once they repeat', async () => {
     const folder = install('names_words')
     let prompt = ''
+    let checked = ''
     repair.setRepairModel(async (p, _m, system) => {
+      // A small model first says whether the words ask for a change.
+      if (system === REMARK_CHECK_SYSTEM) return ((checked = p), 'yes')
       prompt = p
       expect(system).toMatch(/Make the change the user asked for/)
       const line = p.split('\n').findIndex((l) => l.includes('"length": len(name)'))
@@ -264,6 +268,7 @@ describe('improving from the user’s own words', () => {
     await vi.waitFor(() => expect(repair.repairState(host.plugins[0] as PluginInfo).changes.length).toBe(1), { timeout: 60_000, interval: 200 })
     expect(readFileSync(join(folder, 'names_words', '__init__.py'), 'utf8')).toContain('name.upper()')
     expect(prompt).toContain('the names plugin should always give me the name in uppercase')
+    expect(checked).toContain('the names plugin should always give me the name in uppercase')
     expect(ledger.ledgerOf('names_words').requirements.map((r) => r.source)).toContain('words')
     expect(repair.repairState(host.plugins[0] as PluginInfo).changes[0]).toMatchObject({ what: 'adds an uppercase version of the name', by: 'auto' })
   }, 120_000)
