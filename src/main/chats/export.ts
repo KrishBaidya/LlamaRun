@@ -1,5 +1,3 @@
-import { micromark } from 'micromark'
-import { gfm, gfmHtml } from 'micromark-extension-gfm'
 import type { Chat, ChatMessage, MessagePart } from '@shared/types'
 import { escapeHtml } from '@shared/text'
 
@@ -45,8 +43,13 @@ export function chatToMarkdown(chat: Chat): string {
 }
 
 
-/** Markdown as HTML; raw HTML in a message is shown as text, never run. */
-const markdownHtml = (text: string): string => micromark(text, { extensions: [gfm()], htmlExtensions: [gfmHtml()] })
+type MarkdownToHtml = (text: string) => string
+
+/** Markdown as HTML; raw HTML in a message is shown as text, never run. Loaded on first export: micromark is large. */
+async function loadMarkdownHtml(): Promise<MarkdownToHtml> {
+  const [{ micromark }, { gfm, gfmHtml }] = await Promise.all([import('micromark'), import('micromark-extension-gfm')])
+  return (text) => micromark(text, { extensions: [gfm()], htmlExtensions: [gfmHtml()] })
+}
 
 const STYLE = `
 :root { color-scheme: light dark; --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --card: #f5f5f7; --line: #e3e3e8; --accent: #6b4de6; }
@@ -71,7 +74,7 @@ summary { cursor: pointer; color: var(--muted); }
 a { color: var(--accent); }
 `
 
-function messageHtml(m: ChatMessage): string {
+function messageHtml(m: ChatMessage, markdownHtml: MarkdownToHtml): string {
   if (m.role === 'user') {
     const images = (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataUrl?.startsWith('data:image/')).map((a) => `<img src="${escapeHtml(a.dataUrl!)}" alt="${escapeHtml(a.name)}">`)
     const docs = (m.attachments ?? []).filter((a) => a.kind !== 'image').map((a) => `<div class="note">Attached: ${escapeHtml(a.name)}</div>`)
@@ -91,7 +94,8 @@ function messageHtml(m: ChatMessage): string {
   return `<section class="msg"><div class="who">${escapeHtml(who)}</div><div class="body">${body}${note}</div></section>`
 }
 
-export function chatToHtml(chat: Chat): string {
+export async function chatToHtml(chat: Chat): Promise<string> {
+  const markdownHtml = await loadMarkdownHtml()
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -104,7 +108,7 @@ export function chatToHtml(chat: Chat): string {
 <body>
 <main>
 <header><h1>${escapeHtml(chat.title)}</h1><p>Exported from Llama Run on ${escapeHtml(when(Date.now()))}</p></header>
-${chat.messages.map(messageHtml).join('\n')}
+${chat.messages.map((m) => messageHtml(m, markdownHtml)).join('\n')}
 </main>
 </body>
 </html>

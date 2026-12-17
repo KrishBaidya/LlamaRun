@@ -1,4 +1,4 @@
-import { Ollama, type Message, type Tool } from 'ollama'
+import type { Message, Ollama, Tool } from 'ollama'
 import type { ModelCapability, ModelInfo } from '@shared/types'
 import { OLLAMA_HOST } from '@shared/constants'
 import { CLEAR_RESULTS_AT, KEEP_RESULTS, resultStub } from './conversation'
@@ -72,9 +72,15 @@ function prettyName(name: string): string {
   return tag && tag !== 'latest' ? `${title} ${tag}` : title
 }
 
+/** A client for the local Ollama server; the library loads on first use, not at launch. */
+async function ollamaClient(): Promise<Ollama> {
+  const { Ollama } = await import('ollama')
+  return new Ollama({ host: OLLAMA_HOST })
+}
+
 export async function listOllamaModels(): Promise<ModelInfo[]> {
   try {
-    const client = new Ollama({ host: OLLAMA_HOST })
+    const client = await ollamaClient()
     const { models } = await client.list()
     return await Promise.all(
       models.map(async (m): Promise<ModelInfo> => {
@@ -100,7 +106,7 @@ export async function listOllamaModels(): Promise<ModelInfo[]> {
 }
 
 export async function generateOllama(input: GenerateInput, opts: GenerateOptions): Promise<string> {
-  const client = new Ollama({ host: OLLAMA_HOST })
+  const client = await ollamaClient()
   const onAbort = (): void => client.abort()
   opts.signal?.addEventListener('abort', onAbort)
 

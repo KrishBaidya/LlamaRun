@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { basename, join, normalize, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, screen, session, shell, systemPreferences, type WebContents } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, net, screen, session, shell, systemPreferences, type WebContents } from 'electron'
 import type { PluginViewAppState, PluginViewInit, UiNode } from '@shared/types'
 import { iconPath, userDataPath } from '../../paths'
 import { appearance, chromeOptions, materialOptions, trackThemeForTitlebar } from '../../windows/load'
@@ -9,18 +9,12 @@ import { aumidFor, commandLine, driftOf, fitBounds, pluginApps, withoutDrift, ty
 import { compilePanel, PanelCompileError, type CompiledPanel } from './compile'
 import { badgeBitmap, badgeText } from '../monogram'
 import { panelCsp } from './csp'
+import { PANEL_SCHEME } from './panelScheme'
 import { addViewed, viewerResponse } from './viewer'
 import { opensAsDocument } from '../permissions'
 
-export const PANEL_SCHEME = 'llamarun-plugin'
 const ORIGIN = `${PANEL_SCHEME}://view`
 
-/** Must run before the app is ready. */
-export function registerPanelScheme(): void {
-  protocol.registerSchemesAsPrivileged([
-    { scheme: PANEL_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } }
-  ])
-}
 
 export interface PanelPlugin {
   id: string
