@@ -2,7 +2,6 @@ import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
-import { x as extractTar } from 'tar'
 import type { SkillInfo } from '@shared/types'
 import { writeJson } from '../jsonFile'
 import { pythonExecutable } from '../paths'
@@ -83,6 +82,8 @@ export async function fetchSource(source: SkillSource, tmp: string): Promise<str
       await download(`https://api.github.com/repos/${source.owner}/${source.repo}/tarball${ref}`, archive, {
         Accept: 'application/vnd.github+json'
       })
+      // Loaded here, not at launch: only installing a skill from an archive needs it.
+      const { x: extractTar } = await import('tar')
       await extractTar({ file: archive, cwd: out, strip: 1 })
       return join(out, source.path)
     }

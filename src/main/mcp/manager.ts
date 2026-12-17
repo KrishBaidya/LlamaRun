@@ -1,9 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js'
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import type { McpAppRef, McpAppResource, McpServerConfig, McpServerStatus, McpToolInfo, SlashCommand } from '@shared/types'
 import { cleanCsp, MCP_APP_MIME, MCP_APPS_EXTENSION, toolUiMeta, type McpAppToolMeta } from '@shared/mcpApps'
 import { loadMcpConfig, saveMcpConfig } from './config'
@@ -24,6 +20,7 @@ const httpStatus = (err: unknown): number | undefined => {
  */
 /** One step of the SDK's OAuth flow (discovery, registration, the browser), for a server found through its metadata. */
 async function authorize(provider: McpOAuthProvider, url: URL, resourceMetadataUrl: URL, authorizationCode?: string): Promise<'AUTHORIZED' | 'REDIRECT'> {
+  const { auth } = await import('./sdk')
   return auth(provider, { serverUrl: url, resourceMetadataUrl, ...(authorizationCode ? { authorizationCode } : {}) })
 }
 
@@ -409,25 +406,26 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
   }
 
   private async connect(config: McpServerConfig, gen: number, interactive = false): Promise<void> {
+    // This attempt owns the entry until another starts or the entry is replaced (the server turned off).
+    const attempt = ++this.attempts
+    const entry = this.connections.get(config.name)
+    if (entry) entry.attempt = attempt
+    const current = (): Connection | undefined => {
+      const conn = this.connections.get(config.name)
+      return gen === this.generation && conn && conn === entry && conn.attempt === attempt ? conn : undefined
+    }
+    const { Client, StdioClientTransport, getDefaultEnvironment, SSEClientTransport, StreamableHTTPClientTransport, UnauthorizedError } = await import('./sdk')
+    // Replaced while the SDK loaded: the newer attempt, or the server being off, has the entry now.
+    if (!current()) return
     // Says Llama Run can show MCP Apps, so servers send their tools' interfaces.
     const client = new Client({ name: 'LlamaRun', version: '1.0.0' }, { capabilities: { extensions: { [MCP_APPS_EXTENSION]: { mimeTypes: [MCP_APP_MIME] } } } })
+    if (entry) entry.connecting = client
     let status: McpServerStatus
     let tools: McpToolInfo[] = []
     const ui = new Map<string, McpAppToolMeta>()
     const defs = new Map<string, AppToolDef>()
     let prompts: McpPrompt[] = []
     const stderr = new StderrTail()
-    // This attempt owns the entry until another starts or the entry is replaced (the server turned off).
-    const attempt = ++this.attempts
-    const entry = this.connections.get(config.name)
-    if (entry) {
-      entry.attempt = attempt
-      entry.connecting = client
-    }
-    const current = (): Connection | undefined => {
-      const conn = this.connections.get(config.name)
-      return gen === this.generation && conn && conn === entry && conn.attempt === attempt ? conn : undefined
-    }
     try {
       if (config.mcpType === 'STDIO') {
         if (!config.data.Command) throw new Error('No command configured')

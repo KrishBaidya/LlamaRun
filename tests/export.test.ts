@@ -40,8 +40,8 @@ describe('chat export', () => {
     expect(md).not.toContain('secret plan')
   })
 
-  it('writes one self-contained HTML page, rendering Markdown and escaping raw HTML', () => {
-    const html = chatToHtml(chat)
+  it('writes one self-contained HTML page, rendering Markdown and escaping raw HTML', async () => {
+    const html = await chatToHtml(chat)
     expect(html).toContain("default-src 'none'")
     expect(html).toContain('Make a &lt;b&gt;report&lt;/b&gt;')
     expect(html).toContain('<strong>it</strong>')

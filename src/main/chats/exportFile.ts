@@ -20,6 +20,6 @@ export async function exportChat(chatId: string): Promise<string | null> {
   const { canceled, filePath } = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options)
   if (canceled || !filePath) return null
   const markdown = ['.md', '.markdown'].includes(extname(filePath).toLowerCase())
-  writeFileSync(filePath, markdown ? chatToMarkdown(chat) : chatToHtml(chat), 'utf8')
+  writeFileSync(filePath, markdown ? chatToMarkdown(chat) : await chatToHtml(chat), 'utf8')
   return filePath
 }
