@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
-import { wentToCloud } from '@shared/chatSync'
+import { chatWentToCloud } from '@shared/chatSync'
 import type { Chat, ChatAttachment, ChatMessage, McpServerConfig, Settings, ToolImage } from '@shared/types'
 import { chatService } from '../chats/service'
 import { chatStore } from '../chats/store'
@@ -509,7 +509,7 @@ export function boundChat(incoming: Chat, local: Chat | undefined): Chat {
  */
 export function chatSyncs(chat: Chat): boolean {
   // Not the model picked for the next message: choosing a cloud model sends nothing until the user writes.
-  return chat.synced === true || chat.messages.some((m) => wentToCloud(m, isCloudModel))
+  return chatWentToCloud(chat, isCloudModel)
 }
 
 /** Each chat's synced form as of its last save: an unchanged chat isn't copied (or hashed) again every round. */

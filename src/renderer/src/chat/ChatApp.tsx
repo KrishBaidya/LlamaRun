@@ -1,4 +1,4 @@
-import { wentToCloud } from '@shared/chatSync'
+import { chatWentToCloud } from '@shared/chatSync'
 import { syncOutcome } from '@shared/syncOutcome'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CloudUpload, Download, Ellipsis, FoldVertical, Folder, ListTodo, Monitor, PanelLeft, PanelRight, Plus, Share, Trash2, Wrench, X } from 'lucide-react'
@@ -219,7 +219,7 @@ export function ChatApp() {
   const catalog = useModelCatalog()
   const profile = useProfile()
   const cloud = (m?: string): boolean => !!m && !!findModel(catalog, m)?.cloud
-  const localOnly = !!profile?.signedIn && !!catalog && hasThread && !chat!.synced && !chat!.messages.some((m) => wentToCloud(m, cloud))
+  const localOnly = !!profile?.signedIn && !!catalog && hasThread && !chatWentToCloud(chat!, cloud)
   const last = chat?.messages[chat.messages.length - 1]
   const version = `${id}:${chat?.messages.length}:${last?.status}:${chat?.compaction?.createdAt ?? 0}`
   const recentProjects = useMemo(() => [...new Set((chats ?? []).map((c) => c.project).filter((p): p is string => !!p))], [chats])

@@ -4,6 +4,7 @@ import { safeStorage, shell } from 'electron'
 import type { PlanInfo, PlanStatus, UsageInfo, UserProfile } from '@shared/types'
 import { PROTOCOL } from '@shared/constants'
 import { analytics } from './analytics'
+import { settings } from './settings'
 import { readJson, writeJson } from './jsonFile'
 import { userDataPath } from './paths'
 import { request, requestJson, serverUrl, setTokenSource } from './server/client'
@@ -369,7 +370,9 @@ class AuthService extends EventEmitter<{ changed: [UserProfile] }> {
     const token = await this.validToken()
     if (token && this.epoch === epoch) {
       try {
-        const res = await request('/api/v1/me', { auth: 'required', token, timeoutMs: 15_000 })
+        // With usage data off, the server is told not to put this account in analytics either.
+        const analyticsOff = settings.get('telemetryEnabled') === false
+        const res = await request('/api/v1/me', { auth: 'required', token, timeoutMs: 15_000, ...(analyticsOff ? { headers: { 'X-LlamaRun-Analytics': 'off' } } : {}) })
         // A sign-in or sign-out while the request was out wins over its answer.
         if (res.status === 401) {
           // The token expired or was revoked (and couldn't be refreshed): sign out so the UI asks to sign in again.

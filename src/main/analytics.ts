@@ -9,7 +9,8 @@ import { userDataPath } from './paths'
 import { settings } from './settings'
 
 /**
- * Anonymous product analytics (PostHog). Events carry names and small counts only: never
+ * Product analytics (PostHog). Events carry names and small counts only, linked to the account
+ * when signed in: never
  * message text, replies, file names, paths, commands or URLs. Users can turn it off in
  * Settings → General, and nothing is sent outside production builds.
  */

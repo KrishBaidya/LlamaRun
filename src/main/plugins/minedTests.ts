@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { PluginPermission } from '@shared/types'
@@ -44,6 +44,8 @@ interface Sample {
   effects: Effect[]
   /** Recorded with the files it read outside its folders among its effects (older samples aren't mined). */
   r?: 1
+  /** The chat the call was made in, so deleting that chat deletes the sample. */
+  chatId?: string
 }
 
 interface Store {
@@ -62,13 +64,35 @@ function textOf(content: unknown[]): string {
 }
 
 /** A successful tool call (not an error): kept as a sample for that tool. */
-export function recordCall(id: string, tool: string, args: Record<string, unknown>, content: unknown[], effects: Effect[] = [], now = Date.now()): void {
+export function recordCall(id: string, tool: string, args: Record<string, unknown>, content: unknown[], effects: Effect[] = [], now = Date.now(), chatId?: string): void {
   const argsText = JSON.stringify(args ?? {})
   if (argsText.length > MAX_TEXT) return
   const s = load(id)
-  s.tools[tool] = [...(s.tools[tool] ?? []), { at: now, args: JSON.parse(argsText), text: textOf(content), effects: effects.slice(0, 50), r: 1 as const }].slice(-KEEP)
+  const sample: Sample = { at: now, args: JSON.parse(argsText), text: textOf(content), effects: effects.slice(0, 50), r: 1 as const, ...(chatId ? { chatId } : {}) }
+  s.tools[tool] = [...(s.tools[tool] ?? []), sample].slice(-KEEP)
   mkdirSync(dirname(pathOf(id)), { recursive: true })
   writeJson(pathOf(id), s)
+}
+
+/** A chat was deleted: every plugin's samples from it go too. */
+export function forgetChatSamples(chatId: string): void {
+  const dir = userDataPath('PluginTests')
+  let files: string[]
+  try {
+    files = readdirSync(dir).filter((f) => f.endsWith('.json'))
+  } catch {
+    return
+  }
+  for (const file of files) {
+    const path = join(dir, file)
+    const s = { tools: {}, ...readJson<Partial<Store>>(path, {}) } as Store
+    let changed = false
+    for (const [tool, samples] of Object.entries(s.tools)) {
+      const kept = samples.filter((x) => x.chatId !== chatId)
+      if (kept.length !== samples.length) (s.tools[tool] = kept), (changed = true)
+    }
+    if (changed) writeJson(path, s)
+  }
 }
 
 // ---------------------------------------------------------------- shapes

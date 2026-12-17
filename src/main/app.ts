@@ -208,6 +208,11 @@ export function startApp(): RunningApp {
   })
   // Re-read plan usage shortly after cloud replies (and plan/quota refusals).
   cloudUsage.on('changed', () => auth.scheduleRefresh())
+  // Kept server replies whose chat was deleted offline or signed out: let go once the account can be read
+  // again (sign-in, or the server reachable after being offline).
+  auth.on('changed', (profile) => {
+    if (profile.signedIn) void chatService.releaseKeptTurns()
+  })
   void auth.refreshProfile({ maxAgeMs: PROFILE_FRESH_MS })
   const launchUrl = protocolUrlIn(process.argv)
   if (launchUrl) handleProtocolUrl(launchUrl)

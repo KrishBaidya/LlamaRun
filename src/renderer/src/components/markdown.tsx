@@ -1,4 +1,4 @@
-import { memo, useState, type ReactNode } from 'react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
 import { Check, Copy } from 'lucide-react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import { MermaidDiagram, SvgImage } from './Diagram'
 import { HtmlPreview, ZoomableImage } from './HtmlPreview'
 import { PluginCodeBlock } from './plugins/surfaces'
+import { imageLoads } from '@shared/offlineMessage'
 import { Tex } from './Tex'
 
 interface HastNode {
@@ -68,7 +69,9 @@ function CodeFrame({ lang, text, children }: { lang: string | undefined; text: s
   )
 }
 
-const components: Components = {
+/** The parts of a message; `offline`: one that must not reach the internet (see @shared/offlineMessage). */
+function componentsFor(offline: boolean): Components {
+  return {
   a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
   // Wide tables scroll inside a rounded frame instead of pushing the reply sideways.
   table: ({ node: _node, ...props }) => (
@@ -78,7 +81,14 @@ const components: Components = {
   ),
   img: ({ src, alt }) =>
     typeof src === 'string' && src ? (
-      <ZoomableImage src={src} alt={alt} className="my-2 inline-block max-h-96 max-w-full rounded-lg border border-border/60" />
+      imageLoads(src, offline) ? (
+        <ZoomableImage src={src} alt={alt} className="my-2 inline-block max-h-96 max-w-full rounded-lg border border-border/60" />
+      ) : (
+        // Not loaded: a link the user can choose to open.
+        <a href={src} target="_blank" rel="noreferrer" title={src}>
+          {alt || src}
+        </a>
+      )
     ) : null,
   // Inline maths ($$x$$ in a sentence) arrives as code marked math-inline.
   code: ({ node, className, children, ...props }) =>
@@ -95,11 +105,18 @@ const components: Components = {
     if (Array.isArray(math?.properties?.className) && (math!.properties!.className as string[]).includes('math-display')) return <Tex tex={textOf(math)} display />
     const pre = <pre {...props}>{children as ReactNode}</pre>
     const preview = previewable(node as HastNode | undefined)
-    if (preview?.kind === 'html') return <HtmlPreview html={preview.text} code={pre} />
+    if (preview?.kind === 'html') return <HtmlPreview html={preview.text} code={pre} offline={offline} />
     if (preview?.kind === 'mermaid') return <MermaidDiagram source={preview.text} code={pre} />
     if (preview?.kind === 'svg') return <SvgImage svg={preview.text} code={pre} />
-    // A language a plugin draws (```chart), SDK 1.6.
     const { lang, text } = codeOf(node as HastNode | undefined)
+    // Offline, as code: a plugin that draws the language may reach the internet.
+    if (offline)
+      return (
+        <CodeFrame lang={lang} text={text}>
+          {pre}
+        </CodeFrame>
+      )
+    // A language a plugin draws (```chart), SDK 1.6.
     return (
       <PluginCodeBlock
         language={lang}
@@ -112,9 +129,14 @@ const components: Components = {
       />
     )
   }
+  }
 }
 
-export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
+const online = componentsFor(false)
+const offlineParts = componentsFor(true)
+
+export const Markdown = memo(function Markdown({ text, className, offline = false }: { text: string; className?: string; offline?: boolean }) {
+  const components = useMemo(() => (offline ? offlineParts : online), [offline])
   return (
     <div className={cn('markdown', className)} data-selectable>
       <ReactMarkdown

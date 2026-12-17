@@ -296,6 +296,11 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
   private port: ChatPort | null = null
   /** Chat id -> where its approvals go. */
   private routes = new Map<string, { id: ChannelId; peer: string }>()
+
+  /** Whether a chat is answered through Telegram or Discord (nobody at this PC to ask). */
+  serves(chatId: string): boolean {
+    return this.routes.has(chatId)
+  }
   /** Per chat: messages from a channel waiting for the running reply, one after another. */
   private lanes = new Map<string, Promise<void>>()
   /** The last menu each person was sent, so it's only sent again when it changes. */
