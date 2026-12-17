@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import { request, serverUrl, SessionChangedError } from '../server/client'
 import { DraftArgs, LABEL_KEYS } from '@shared/toolDraft'
 import { clearOldResults, fitRequestImages, keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
+import { historyTurns, offeredTools } from './history'
 import { JsonObjectStreamParser } from './streamParser'
 import { SupersededResults, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
@@ -191,7 +192,7 @@ export async function generateCloud(
     throw new GenerationError('Not Authenticated. Try Signing In Again!!', 'NOT_AUTHENTICATED')
   }
 
-  const turns: Turn[] = toHistory(input, opts.historyChars).map((m) => ({ ...m }))
+  const turns: Turn[] = historyTurns(toHistory(input, opts.historyChars), offeredTools(opts.tools))
   const system = opts.system
   const bridge = opts.tools
   const superseded = new SupersededResults()

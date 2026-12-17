@@ -45,7 +45,7 @@ import * as notify from '../notify'
 import { stopChat as stopChatProcesses } from '../assistant/processes'
 import { COMPACT_SYSTEM, splitForCompaction, summariseInParts, SUMMARY_INTRO, visibleMessages } from './compact'
 import { compactThreshold, contextWindowFor, estimateParts, estimateTokens, usageOf } from './context'
-import { appendText, appendThinking, applySavedTurn, finishTool, recallLimits, replaceText, replyForModel, textOf, toolPart } from './parts'
+import { appendText, appendThinking, applySavedTurn, finishTool, recallLimits, replaceText, replyForModel, roundsForModel, textOf, toolPart } from './parts'
 import { collectSavedTurn, dropSavedTurn, readSavedTurn, releaseSavedTurn } from '../llm/cloud'
 import { keepToolImages } from './toolImages'
 import { chatStore, titleFrom } from './store'
@@ -501,7 +501,10 @@ export function historyFor(messages: ChatMessage[], compaction?: Chat['compactio
     // A reply cut off by the app closing counts too: what it did is what Continue carries on from.
     .filter((m) => m.role === 'user' || m.status === 'done' || m.interrupted)
     .map((m): HistoryMessage => {
-      if (m.role !== 'user') return { role: m.role, content: replyForModel(m, recall.get(m.id) ?? false) }
+      if (m.role !== 'user') {
+        const rounds = roundsForModel(m, recall.get(m.id) ?? false)
+        return { role: m.role, content: replyForModel(m, recall.get(m.id) ?? false), ...(rounds ? { rounds } : {}) }
+      }
       const images = (m.attachments ?? []).map(imageOf).filter((i): i is HistoryImage => !!i)
       return { role: 'user', content: userContent(m) || 'See the attached image.', ...(images.length ? { images } : {}) }
     })

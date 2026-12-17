@@ -25,6 +25,7 @@ import {
   finalText,
   finishTool,
   replyForModel,
+  roundsForModel,
   textOf,
   toolPart,
 } from "./parts";
@@ -218,7 +219,8 @@ function historyOf(messages: ChatMessage[]): HistoryMessage[] {
     if (m.role === "user") out.push({ role: "user", content: m.content });
     else {
       const text = replyForModel(m, true);
-      if (text.trim()) out.push({ role: "assistant", content: text });
+      const rounds = roundsForModel(m, true);
+      if (text.trim() || rounds) out.push({ role: "assistant", content: text, ...(rounds ? { rounds } : {}) });
     }
   }
   return out;
