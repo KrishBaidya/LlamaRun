@@ -11,6 +11,11 @@ import {
 
 let win: BrowserWindow | null = null
 
+/** Whether `w` is the chat window (the only one with a terminal). */
+export function isChatWindow(w: BrowserWindow | null): boolean {
+  return !!w && w === win && !w.isDestroyed()
+}
+
 /** Opens (or focuses) the full chat window, optionally switching to a chat. */
 export function openChatWindow(chatId?: string | null): BrowserWindow {
   if (win && !win.isDestroyed()) {

@@ -57,6 +57,7 @@ import type {
   UserProfile,
   PluginAppPermission
 } from './types'
+import type { TerminalData, TerminalExit, TerminalInfo, TerminalStart } from './terminal'
 
 /**
  * Request/response channels (ipcRenderer.invoke <-> ipcMain.handle).
@@ -322,11 +323,28 @@ export interface InvokeChannels {
   'pluginDialog:get': (id: string) => PluginDialogRequest | null
   'pluginDialog:resolve': (id: string, value: unknown) => void
   'pluginDialog:resize': (id: string, height: number) => void
+  /**
+   * The chat window's terminal (src/main/terminal): the user's own shell. Only the chat window that
+   * started a terminal can type into it, resize it or end it, and only it hears what the shell writes.
+   */
+  'terminal:start': (request: TerminalStart) => TerminalInfo
+  'terminal:write': (id: string, data: string) => void
+  'terminal:resize': (id: string, cols: number, rows: number) => void
+  /** The renderer drew this many characters of output: the shell may write more. */
+  'terminal:ack': (id: string, chars: number) => void
+  /** It has the keyboard (or lost it): the model's pastes never land in it. */
+  'terminal:focus': (id: string, focused: boolean) => void
+  /** The draft it was started for became this chat: deleting the chat ends it. */
+  'terminal:setChat': (id: string, chatId: string) => void
+  'terminal:kill': (id: string) => void
 }
 
 /** Main -> renderer push channels. */
 export interface EventChannels {
   'chat:event': ChatEvent
+  /** Sent only to the window that started the terminal. */
+  'terminal:data': TerminalData
+  'terminal:exit': TerminalExit
   'chats:changed': ChatSummary[]
   'chat:open': string | null
   'overlay:shown': OverlayShownPayload
@@ -551,11 +569,20 @@ export const INVOKE_CHANNELS = [
   'hud:setInteractive',
   'pluginDialog:get',
   'pluginDialog:resolve',
-  'pluginDialog:resize'
+  'pluginDialog:resize',
+  'terminal:start',
+  'terminal:write',
+  'terminal:resize',
+  'terminal:ack',
+  'terminal:focus',
+  'terminal:setChat',
+  'terminal:kill'
 ] as const satisfies readonly InvokeChannel[]
 
 export const EVENT_CHANNELS = [
   'chat:event',
+  'terminal:data',
+  'terminal:exit',
   'chats:changed',
   'chat:open',
   'overlay:shown',

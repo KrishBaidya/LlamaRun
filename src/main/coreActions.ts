@@ -6,6 +6,7 @@ import { dialog, shell, BrowserWindow } from 'electron'
 import type { ApprovalRequest, PluginPermission } from '@shared/types'
 import type { Approval } from './assistant/approval'
 import { desktopCall, type DesktopMethod } from './desktop'
+import { terminalHasKeyboard } from './terminal'
 
 /**
  * Opening and running things on the user's PC belongs to Llama Run, not to plugins: files and folders,
@@ -304,6 +305,8 @@ export interface ActionDeps {
   desktop(method: DesktopMethod, params?: Record<string, unknown>): Promise<unknown>
   /** Runs `fn` after `ms` without waiting for it. */
   later(fn: () => void, ms: number): void
+  /** Llama Run's terminal (the user's own shell) has the keyboard: keys sent now would go into it. */
+  terminalHasKeyboard?(): boolean
 }
 
 let appCache: { at: number; apps: StartApp[] } | null = null
@@ -364,7 +367,8 @@ export const defaultDeps: ActionDeps = {
   },
   home: () => process.env.USERPROFILE || homedir(),
   desktop: (method, params) => desktopCall(method, params),
-  later: (fn, ms) => void setTimeout(fn, ms)
+  later: (fn, ms) => void setTimeout(fn, ms),
+  terminalHasKeyboard
 }
 
 /** How long after a pick the overlay is gone and the window behind it has focus again. */
@@ -459,7 +463,7 @@ export async function performAction(action: CoreAction, ctx: ActionContext, deps
   const verdict = decide(action, ctx.caller, facts)
   const key = actionKey(action)
   if (verdict.effect !== 'run' && verdict.effect !== 'deny') {
-    if (ctx.allowed?.has(key)) return run(action, deps)
+    if (ctx.allowed?.has(key)) return run(action, deps, ctx.caller)
     if (ctx.unattended) throw new Error(`Nobody is here to allow it (${describe(action)}), so it wasn't done.`)
   }
   switch (verdict.effect) {
@@ -482,10 +486,10 @@ export async function performAction(action: CoreAction, ctx: ActionContext, deps
       break
   }
   if (verdict.effect !== 'run') ctx.onAllowed?.(key)
-  return run(action, deps)
+  return run(action, deps, ctx.caller)
 }
 
-async function run(action: CoreAction, deps: ActionDeps): Promise<unknown> {
+async function run(action: CoreAction, deps: ActionDeps, caller: Caller): Promise<unknown> {
   switch (action.kind) {
     case 'open_path': {
       const error = await deps.openPath(action.path)
@@ -541,10 +545,15 @@ async function run(action: CoreAction, deps: ActionDeps): Promise<unknown> {
     case 'clipboard_write':
       return deps.desktop('clipboard_write', { text: action.text })
     case 'paste': {
+      // Llama Run's terminal is the user's own shell: only the user pastes into it, never the model or a plugin.
+      const intoTerminal = (): boolean => caller !== 'user' && deps.terminalHasKeyboard?.() === true
+      if (intoTerminal()) throw new Error("Llama Run's terminal has the keyboard, and only the user types there: nothing was pasted.")
       const ok = await deps.desktop('clipboard_write', { text: action.text })
       if (ok === false) throw new Error('The clipboard is busy: another app has it open')
       // The caller returns first (the overlay hides), then the window behind gets Ctrl+V.
-      deps.later(() => void deps.desktop('send_paste').catch(() => undefined), PASTE_DELAY_MS)
+      deps.later(() => {
+        if (!intoTerminal()) void deps.desktop('send_paste').catch(() => undefined)
+      }, PASTE_DELAY_MS)
       return true
     }
     case 'empty_recycle_bin':

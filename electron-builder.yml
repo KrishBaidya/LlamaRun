@@ -10,11 +10,26 @@ files:
   - '!**/*.map'
   # esbuild's executable ships per architecture from resources/esbuild (below), not from node_modules.
   - '!node_modules/@esbuild/**'
+  # node-pty (the chat's terminal) runs from its prebuilt binaries: not its sources and build files, the
+  # ConPTY DLL it can bring instead of Windows' own (unused), or its Windows debug symbols (53 MB).
+  - '!node_modules/node-pty/binding.gyp'
+  - '!node_modules/node-pty/{deps,scripts,src,third_party}/**'
+  - '!node_modules/node-pty/prebuilds/*/conpty/**'
+  - '!node_modules/node-pty/**/*.pdb'
+  - '!node_modules/node-pty/lib/**/*.test.js'
+  # Headers for building node-pty from source, which the app never does.
+  - '!node_modules/node-addon-api/**'
 asar: true
 asarUnpack:
   # Cua Driver (computer use) and its runtime: the worker loads them from app.asar.unpacked so the native library is a real file.
   - node_modules/@trycua/**
   - node_modules/@ubjs/**
+  # node-pty: Windows loads native modules only from real files, and its ConPTY worker script runs from here too (src/main/terminal).
+  - node_modules/node-pty/**
+# No rebuild of native modules for Electron: node-pty's prebuilt binaries (Windows x64 and arm64, macOS) use
+# N-API, which every Electron runs as they are. A rebuild would compile node-pty from source for each
+# architecture, which needs Visual Studio's C++ tools for both (arm64 included) on the machine that builds.
+npmRebuild: false
 extraResources:
   # Bundled CPython (downloaded by scripts/fetch-python.mjs) and the plugin SDK.
   - from: resources/python/${os}-${arch}

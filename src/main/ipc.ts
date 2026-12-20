@@ -44,7 +44,8 @@ import { settings } from './settings'
 import { installSkills } from './skills/install'
 import { skillsDir, skillStore, skillWorkspace } from './skills/store'
 import { closeOnboarding } from './windows/onboarding'
-import { openChatWindow } from './windows/chat'
+import { isChatWindow, openChatWindow } from './windows/chat'
+import { terminal } from './terminal'
 import { appearance } from './windows/load'
 import { closeModelMenu, openModelMenu, resizeModelMenu } from './windows/modelMenu'
 import { getOverlay, hideOverlay, holdOverlayOpen, resizeOverlay, setOverlayChat, showOverlay } from './windows/overlay'
@@ -172,6 +173,22 @@ export function registerIpc(): void {
   handle('chats:create', (_e, model) => chatService.create(model))
   handle('chats:rename', (_e, id, title) => chatService.rename(id, title))
   handle('chats:delete', (_e, id) => chatService.delete(id))
+
+  // The chat window's terminal answers only the chat window's own page, never a frame inside it.
+  const chatPage = (e: Electron.IpcMainInvokeEvent): Electron.WebContents => {
+    const frame = e.senderFrame
+    if (!isChatWindow(BrowserWindow.fromWebContents(e.sender)) || !frame || frame.frameToken !== e.sender.mainFrame.frameToken) {
+      throw new Error('Only the chat window has a terminal')
+    }
+    return e.sender
+  }
+  handle('terminal:start', (e, request) => terminal.start(chatPage(e), request))
+  handle('terminal:write', (e, id, data) => terminal.write(chatPage(e), id, data))
+  handle('terminal:resize', (e, id, cols, rows) => terminal.resize(chatPage(e), id, cols, rows))
+  handle('terminal:ack', (e, id, chars) => terminal.ack(chatPage(e), id, chars))
+  handle('terminal:focus', (e, id, focused) => terminal.focus(chatPage(e), id, focused))
+  handle('terminal:setChat', (e, id, chatId) => terminal.setChat(chatPage(e), id, chatId))
+  handle('terminal:kill', (e, id) => terminal.kill(chatPage(e), id))
   handle('chats:setModel', (_e, id, model) => {
     analytics.track('model_selected', { scope: 'chat', ...modelProps(String(model)) })
     return chatService.setModel(id, model)

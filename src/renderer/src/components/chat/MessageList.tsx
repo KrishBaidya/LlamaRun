@@ -13,10 +13,11 @@ import { PluginButtons, PluginToolCardBody, usePluginToolCard } from '@/componen
 import { AttachmentTile } from './attachments'
 import { McpAppInline } from './McpApp'
 import { ToolImages } from './ToolImages'
-import { SESSION_TOOLS, agentIdOf, agentNote, useAgentPanel, useOpenChat } from './agentPanel'
+import { SESSION_TOOLS, agentIdOf, agentNote, useAgentPanel, useChatAgents, useOpenChat } from './agentPanel'
 import { modelName, useModelCatalog } from './ModelPicker'
 import { formatTokens, withoutImageMarks } from '@shared/text'
-import { BUILTIN_SERVER, argHint, planTitle } from '@shared/planState'
+import { BUILTIN_SERVER, argHint, commandLine, planTitle } from '@shared/planState'
+import { agentTurnPictures, inlinePictures, type InlinePictures } from '@shared/toolPictures'
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
@@ -278,26 +279,43 @@ function resultMeta(part: ToolPart): string {
   return lines > 1 ? `${lines} lines` : ''
 }
 
-/** One tool call in a reply, where it happened: a pill with its name and status; its input and result a click away. */
-function ToolCard({ part }: { part: ToolPart }) {
+/**
+ * One tool call in a reply, where it happened: a pill with its name and status; its input and result a
+ * click away. `inline`: the pictures it shows without being opened (see inlinePictures).
+ */
+function ToolCard({ part, inline }: { part: ToolPart; inline?: InlinePictures }) {
   const panel = useAgentPanel()
   const openChat = useOpenChat()
   const session = openChat && SESSION_TOOLS.includes(part.name) && part.status !== 'error' ? (part.session ?? (typeof part.args?.id === 'string' ? part.args.id : undefined)) : undefined
   if (session) return <SessionPill part={part} onOpen={() => openChat!(session)} />
-  const agent = panel && (part.name === 'agent_run' || part.name === 'agent_message') ? agentIdOf(part, panel.agents) : undefined
-  return agent ? <AgentPill part={part} onOpen={() => panel!.open(agent)} /> : <ToolPill part={part} />
+  const agent = panel && isAgentCall(part) ? agentIdOf(part, panel.agents) : undefined
+  return agent ? <AgentPill part={part} onOpen={() => panel!.open(agent)} /> : <ToolPill part={part} inline={inline} />
 }
 
-function ToolPill({ part }: { part: ToolPart }) {
+const isAgentCall = (part: ToolPart): boolean => part.name === 'agent_run' || part.name === 'agent_message'
+
+/** The pictures a sub-agent's tools returned in the turn this call started, in a strip under it. */
+function AgentPictures({ part }: { part: ToolPart }) {
+  const agents = useChatAgents()
+  const id = agentIdOf(part, agents)
+  const agent = id ? agents.find((a) => a.id === id) : undefined
+  const images = useMemo(() => (agent ? agentTurnPictures(part, agent) : []), [part, agent])
+  return images.length ? <ToolImages images={images} strip /> : null
+}
+
+function ToolPill({ part, inline }: { part: ToolPart; inline?: InlinePictures }) {
   const [open, setOpen] = useState(false)
   // The plugin that offers the tool may draw its card (SDK 1.6); the details stay a click away.
   const drawn = usePluginToolCard(part)
   const hint = part.name === 'exit_plan' && typeof part.args?.plan === 'string' ? planTitle(part.args.plan) : argHint(part.args)
   const hasArgs = part.args && Object.keys(part.args).length > 0
   const meta = resultMeta(part)
-  // A picture the tool made shows under its pill; computer use's screenshots, one per step, only when opened.
+  // Pictures the tool made show under its pill (and under a card its plugin draws, which can't show
+  // them), as `inline` says; opened, the call shows its own with its result.
   const images = part.status === 'done' && part.images?.length ? part.images : undefined
   const result = part.result && images ? withoutImageMarks(part.result) : part.result
+  // A command the model ran reads as the shell line it was, its output under it.
+  const shell = commandLine(part)
   return (
     <div className="flex max-w-full flex-col items-start gap-1.5">
       <button
@@ -330,13 +348,34 @@ function ToolPill({ part }: { part: ToolPart }) {
           <PluginToolCardBody html={drawn} />
         </div>
       )}
-      {images && !open && !drawn && !part.name.startsWith('computer_') && <ToolImages images={images} />}
+      {inline && !open && (
+        <>
+          <ToolImages images={inline.images} />
+          {inline.earlier && <ToolImages images={inline.earlier} strip />}
+        </>
+      )}
+      {isAgentCall(part) && !open && <AgentPictures part={part} />}
       {open && (
         <div className="glass-card flex w-full flex-col gap-1.5 rounded-[12px] px-3 py-2 text-[11.5px]">
-          {hasArgs && (
-            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-muted-foreground">
-              {JSON.stringify(part.args, null, 2)}
-            </pre>
+          {shell ? (
+            <div className="flex min-w-0 flex-col font-mono">
+              {shell.cwd && (
+                <span className="truncate text-muted-foreground" title={shell.cwd}>
+                  {shell.cwd}
+                </span>
+              )}
+              <div className="flex min-w-0 items-start gap-1.5">
+                <span className={part.status === 'error' ? 'shrink-0 text-destructive' : 'shrink-0 text-primary'}>$</span>
+                <span className="min-w-0 whitespace-pre-wrap break-words text-foreground">{shell.command}</span>
+              </div>
+              {shell.background && <span className="text-muted-foreground">Left running in the background</span>}
+            </div>
+          ) : (
+            hasArgs && (
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-muted-foreground">
+                {JSON.stringify(part.args, null, 2)}
+              </pre>
+            )
           )}
           {part.steps && part.steps.length > 0 && (
             <ol className="flex flex-col gap-0.5 border-s border-border ps-2 text-muted-foreground">
@@ -349,7 +388,7 @@ function ToolPill({ part }: { part: ToolPart }) {
               ))}
             </ol>
           )}
-          {images && <ToolImages images={images} large />}
+          {images && <ToolImages images={images} />}
           {(result || !images) && (
             <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono">{result ?? (part.status === 'running' ? 'Running…' : '')}</pre>
           )}
@@ -364,23 +403,29 @@ function ToolPill({ part }: { part: ToolPart }) {
   )
 }
 
-/** agent_run, agent_message in the chat window: the sub-agent's name and state; a click opens it in the side panel. */
+/**
+ * agent_run, agent_message in the chat window: the sub-agent's name and state, and the pictures its
+ * tools returned in that turn; a click opens it in the side panel.
+ */
 function AgentPill({ part, onOpen }: { part: ToolPart; onOpen: () => void }) {
   const name = typeof part.args?.name === 'string' && part.args.name.trim() ? part.args.name.trim() : argHint(part.args)
   const calls = part.steps?.length ?? 0
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      title="Open in the side panel"
-      className="glass-chip inline-flex max-w-full min-w-0 items-center gap-[7px] rounded-full py-1 ps-2.5 pe-3 text-left text-[12.5px] text-muted-foreground backdrop-blur-[18px] transition-colors hover:text-foreground"
-    >
-      {part.status === 'running' ? <Loader2 className="size-[13px] shrink-0 animate-spin" /> : part.status === 'error' ? <AlertCircle className="size-[13px] shrink-0 text-destructive" /> : <Bot className="size-[13px] shrink-0" />}
-      <b className="shrink-0 font-medium text-foreground">{part.name === 'agent_message' ? 'Message to agent' : 'Agent'}</b>
-      {name && <span className="min-w-0 truncate">{name}</span>}
-      {part.status === 'done' && calls > 0 && <span className="shrink-0">· {calls} tool call{calls === 1 ? '' : 's'}</span>}
-      <ChevronRight className="size-3 shrink-0" />
-    </button>
+    <div className="flex max-w-full flex-col items-start gap-1.5">
+      <button
+        type="button"
+        onClick={onOpen}
+        title="Open in the side panel"
+        className="glass-chip inline-flex max-w-full min-w-0 items-center gap-[7px] rounded-full py-1 ps-2.5 pe-3 text-left text-[12.5px] text-muted-foreground backdrop-blur-[18px] transition-colors hover:text-foreground"
+      >
+        {part.status === 'running' ? <Loader2 className="size-[13px] shrink-0 animate-spin" /> : part.status === 'error' ? <AlertCircle className="size-[13px] shrink-0 text-destructive" /> : <Bot className="size-[13px] shrink-0" />}
+        <b className="shrink-0 font-medium text-foreground">{part.name === 'agent_message' ? 'Message to agent' : 'Agent'}</b>
+        {name && <span className="min-w-0 truncate">{name}</span>}
+        {part.status === 'done' && calls > 0 && <span className="shrink-0">· {calls} tool call{calls === 1 ? '' : 's'}</span>}
+        <ChevronRight className="size-3 shrink-0" />
+      </button>
+      <AgentPictures part={part} />
+    </div>
   )
 }
 
@@ -560,6 +605,7 @@ const AssistantMessage = memo(function AssistantMessage({
   // Replies with parts show text and tool calls in the order they happened; older ones keep the chip row.
   const parts = message.parts?.length ? message.parts : null
   const lastTodo = parts?.filter((p): p is ToolPart => p.type === 'tool' && p.name === 'todo_update').at(-1)?.id
+  const pictures = useMemo(() => (parts ? inlinePictures(parts) : null), [parts])
   return (
     <div className="group flex flex-col gap-2.5">
       {!parts && message.tools?.length ? (
@@ -591,7 +637,7 @@ const AssistantMessage = memo(function AssistantMessage({
                 // Only the latest list is drawn; earlier updates are replaced by it.
                 p.id === lastTodo ? <TodoList key={p.id} part={p} /> : null
               ) : (
-                <ToolCard key={p.id} part={p} />
+                <ToolCard key={p.id} part={p} inline={pictures?.get(p.id)} />
               )
             ) : p.type === 'thinking' ? (
               <ThinkingNote key={i} text={p.text} />

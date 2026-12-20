@@ -5,9 +5,9 @@ import { api } from '@/hooks/use-llamarun'
 import { cn } from '@/lib/utils'
 
 /**
- * Images on screen, read from disk once while anything shows them (the chat
- * and the Previews tab share one read). Each is let go when nothing shows it,
- * so switching or deleting chats frees their screenshots.
+ * Images on screen, read from disk once while anything shows them (a picture in
+ * the chat and in a sub-agent's view in the side panel share one read). Each is
+ * let go when nothing shows it, so switching or deleting chats frees their screenshots.
  */
 const loaded = new Map<string, { request: Promise<string | null>; users: number }>()
 
@@ -31,21 +31,40 @@ function useToolImage(id: string): string | null | undefined {
   return src
 }
 
-function Thumb({ image, large }: { image: ToolImage; large?: boolean }) {
+/** One picture at a useful size; several smaller, side by side; a strip of small ones. */
+type Size = 'one' | 'several' | 'strip'
+const BOX: Record<Size, string> = {
+  one: 'max-h-80 max-w-full',
+  several: 'h-40 max-w-full',
+  strip: 'h-20 max-w-56 shrink-0'
+}
+/** The tallest one picture shows (px), as max-h-80. */
+const ONE_HEIGHT = 320
+
+function Thumb({ image, size }: { image: ToolImage; size: Size }) {
   const src = useToolImage(image.id)
   // Gone (a chat from another PC, or deleted): nothing to show.
   if (src === null) return null
-  const box = cn('rounded-[10px] border border-border/70 object-cover', large ? 'max-h-64 max-w-full' : 'h-24 max-w-56')
-  if (!src) return <div className={cn(box, 'animate-pulse bg-muted')} style={{ aspectRatio: `${image.width} / ${image.height}` }} />
+  const box = cn('rounded-[10px] border border-border/70 object-cover', BOX[size])
+  if (!src) {
+    // Until it loads, a box the picture's size, so the chat doesn't jump when it comes.
+    const width = size === 'one' ? `min(100%, ${Math.round(Math.min(image.width, (ONE_HEIGHT * image.width) / image.height))}px)` : undefined
+    return <div className={cn(box, 'animate-pulse bg-muted')} style={{ aspectRatio: `${image.width} / ${image.height}`, width }} />
+  }
   return <ZoomableImage src={src} alt="Tool image" className={box} />
 }
 
-/** Images a tool returned, as thumbnails that open full size. */
-export function ToolImages({ images, large, className }: { images: ToolImage[]; large?: boolean; className?: string }) {
+/**
+ * Pictures a tool returned, each opening full size on a click: one at a useful size, several
+ * smaller side by side. `strip`: a row of small ones that scrolls sideways (computer use's
+ * earlier screenshots, a sub-agent's pictures).
+ */
+export function ToolImages({ images, strip, className }: { images: ToolImage[]; strip?: boolean; className?: string }) {
+  const size: Size = strip ? 'strip' : images.length === 1 ? 'one' : 'several'
   return (
-    <div className={cn('flex flex-wrap gap-1.5', className)}>
+    <div className={cn('flex max-w-full gap-1.5', strip ? 'overflow-x-auto pb-1' : 'flex-wrap', className)}>
       {images.map((image) => (
-        <Thumb key={image.id} image={image} large={large} />
+        <Thumb key={image.id} image={image} size={size} />
       ))}
     </div>
   )

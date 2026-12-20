@@ -279,6 +279,31 @@ describe('the Windows calls plugins once made with native code', () => {
     expect(f.desktop.map((d) => d.method)).toEqual(['clipboard_write', 'send_paste'])
   })
 
+  it("never pastes the model's or a plugin's text into Llama Run's terminal, the user's own shell", async () => {
+    // The terminal has the keyboard when the paste is asked for: nothing happens, and the caller hears why.
+    const inFront = fakes({ desktop: { clipboard_write: true } })
+    inFront.deps.terminalHasKeyboard = () => true
+    await expect(performAction({ kind: 'paste', text: 'Remove-Item -Recurse ~' }, { caller: 'model' }, inFront.deps)).rejects.toThrow(/terminal/)
+    await expect(performAction({ kind: 'paste', text: 'x' }, { caller: 'plugin', grants: ['clipboard'] }, inFront.deps)).rejects.toThrow(/terminal/)
+    expect(inFront.desktop).toEqual([])
+
+    // The user clicks into the terminal before Ctrl+V goes: it doesn't go.
+    let terminal = false
+    const later = fakes({ desktop: { clipboard_write: true } })
+    later.deps.terminalHasKeyboard = () => terminal
+    await performAction({ kind: 'paste', text: 'hello' }, { caller: 'model' }, later.deps)
+    terminal = true
+    later.later.forEach((fn) => fn())
+    expect(later.desktop.map((d) => d.method)).toEqual(['clipboard_write'])
+
+    // The user's own paste goes wherever the keyboard is, the terminal included.
+    const own = fakes({ desktop: { clipboard_write: true } })
+    own.deps.terminalHasKeyboard = () => true
+    await performAction({ kind: 'paste', text: 'dir' }, { caller: 'user' }, own.deps)
+    own.later.forEach((fn) => fn())
+    expect(own.desktop.map((d) => d.method)).toEqual(['clipboard_write', 'send_paste'])
+  })
+
   it('reads the SDK calls for them', () => {
     expect(actionFromParams('app.focus_window', { hwnd: 7, title: 'T' })).toEqual({ kind: 'focus_window', hwnd: 7, title: 'T' })
     expect(actionFromParams('app.paste', { text: '' })).toEqual({ kind: 'paste', text: '' })
