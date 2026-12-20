@@ -26,6 +26,7 @@ import { openOnboarding } from './windows/onboarding'
 import { attachContextMenu } from './windows/contextMenu'
 import { createOverlay, markQuitting, showOverlay } from './windows/overlay'
 import { stopAll as stopProcesses } from './assistant/processes'
+import { closeTerminals } from './terminal'
 import { stopParser } from './assistant/shellParse'
 import { describeDays, describeUsage, usageStore } from './usage'
 import { flushReach } from './plugins/reach'
@@ -151,6 +152,7 @@ export function startApp(): RunningApp {
     shuttingDown = true
     e.preventDefault()
     stopProcesses()
+    closeTerminals()
     stopParser()
     channelHub.stop()
     usageStore.flush()

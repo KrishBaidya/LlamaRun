@@ -1,13 +1,15 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { CHAT_LIST, SHELL_PAD, SHELL_RAIL, SIDE_PANEL } from '@shared/paneWidths'
 import { cn, currentPlatform } from '@/lib/utils'
 
 /** Window geometry shared by the bar and the panels under it (px). */
 export const SHELL = {
   /** Space around and between the glass panels. */
-  pad: 12,
-  rail: 60,
-  drawer: 268,
-  panel: 300,
+  pad: SHELL_PAD,
+  rail: SHELL_RAIL,
+  /** The chat list's and the side panel's first widths; the user can drag them wider or narrower. */
+  drawer: CHAT_LIST.initial,
+  panel: SIDE_PANEL.initial,
   /** Windows draws its three caption buttons (46px each) over the bar's right end. */
   caps: 138
 } as const

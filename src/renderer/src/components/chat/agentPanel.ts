@@ -12,6 +12,11 @@ export const useAgentPanel = (): {
   agents: SubAgent[];
 } | null => useContext(AgentPanel);
 
+/** The chat's sub-agents, for their pictures under the calls that ran them (also where there's no side panel). */
+export const ChatAgents = createContext<SubAgent[]>([]);
+
+export const useChatAgents = (): SubAgent[] => useContext(ChatAgents);
+
 /** Opens another chat (a sub-session, or the chat that started this one); null where chats can't be switched. */
 export const OpenChat = createContext<((id: string) => void) | null>(null);
 

@@ -48,6 +48,7 @@ import { AGENT_RUN, AGENT_TOOLS, agents, agentTools, type AgentNote, type TurnLi
 import { callSession, reportBack, sessionInstructions, SESSION_START, SESSION_TOOLS, sessionTools, type SessionHost } from './sessions'
 import * as notify from '../notify'
 import { stopChat as stopChatProcesses } from '../assistant/processes'
+import { closeChatTerminals } from '../terminal'
 import { COMPACT_SYSTEM, splitForCompaction, summariseInParts, SUMMARY_INTRO, visibleMessages } from './compact'
 import { compactThreshold, contextWindowFor, estimateParts, estimateTokens, usageOf } from './context'
 import { appendText, appendThinking, applySavedTurn, finishTool, recallLimits, replaceText, replyForModel, roundsForModel, textOf, toolPart } from './parts'
@@ -750,6 +751,7 @@ class ChatService extends EventEmitter<{
     refreshPrompt(id)
     forgetChanges(id)
     stopChatProcesses(id)
+    closeChatTerminals(id)
     usageStore.forgetChat(id)
     // What plugins kept from this chat: their tool samples, and the user's words about AI-built plugins.
     forgetChatSamples(id)
