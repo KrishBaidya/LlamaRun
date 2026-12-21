@@ -207,6 +207,51 @@ const SHOWN_WHEN_OPENED =
   /\.(txt|md|markdown|log|csv|tsv|json|xml|yaml|yml|pdf|png|jpe?g|gif|webp|bmp|ico|tiff?|heic|avif|mp3|wav|flac|ogg|oga|m4a|aac|opus|mp4|m4v|mov|webm|mkv|avi|wmv)$/i
 
 /**
+ * Files whose usual apps show them without reaching the internet: images, audio, video (not
+ * playlists, which list addresses) and plain text. XML isn't: a browser opening it fetches its
+ * stylesheet. Nor are PDFs, Markdown, CSV (Excel can fetch) or pages.
+ */
+const OFFLINE_WHEN_OPENED =
+  /\.(txt|log|png|jpe?g|gif|webp|bmp|ico|tiff?|heic|avif|mp3|wav|flac|ogg|oga|m4a|aac|opus|mp4|m4v|mov|webm|mkv|avi)$/i
+
+/** Documents that open in an app without running anything (though some reach the internet): what the viewer offers to open. */
+export function opensAsDocument(path: string): boolean {
+  return SHOWN_WHEN_OPENED.test(path) || /\.(html?|svg|rtf|docx?|xlsx?|pptx?|od[tsp]|epub)$/i.test(path)
+}
+
+/**
+ * Where app.open_path opens a path: in its default app, or, for a plugin without "network", in
+ * LlamaRun's viewer, which can't reach the internet. A plugin with "network" could send anything
+ * anyway, and one with "subprocess" could run something that does.
+ */
+export function openTarget(path: string, dataDir: string, grants: PluginPermission[]): { app: string } | { viewer: string } | { denied: string } {
+  const network = allows(grants, 'network')
+  const subprocess = allows(grants, 'subprocess')
+  // Where it may open: what openablePath checks first, its kind aside.
+  const real = openablePath(path, dataDir, allows(grants, 'filesystem'), true)
+  if (typeof real !== 'string') return real
+  if (statSync(real).isDirectory() || subprocess) return { app: real }
+  if (network) return SHOWN_WHEN_OPENED.test(real) ? { app: real } : { denied: 'needs the "subprocess" permission to open programs, scripts and other files that run' }
+  return OFFLINE_WHEN_OPENED.test(real) ? { app: real } : { viewer: real }
+}
+
+const isUnc = (path: string): boolean => /^[\\/]{2}/.test(path)
+
+/** Whether `real`, a UNC path, is on the share that the drive letter `target` starts with is mapped to. */
+function onMappedDrive(target: string, real: string): boolean {
+  const drive = /^[a-z]:/i.exec(target)?.[0]
+  if (!drive) return false
+  try {
+    const share = realpathSync.native(`${drive}\\`)
+    if (!isUnc(share)) return false
+    const rel = relative(share.toLowerCase(), real.toLowerCase())
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  } catch {
+    return false
+  }
+}
+
+/**
  * Whether a plugin may open `path` in its default app: inside its data folder (checked on the
  * real path, after links and junctions), or anywhere with "filesystem". A folder opens in
  * Explorer and a document in its viewer; anything else would run, so it also needs
@@ -225,6 +270,11 @@ export function openablePath(path: string, dataDir: string, filesystem: boolean,
     folder = statSync(real).isDirectory()
   } catch {
     return { denied: `can't open ${path}: it doesn't exist` }
+  }
+  // A link to a share (a symlink to \\host\share) makes Windows contact that host, sign-in included, like a
+  // UNC path. A mapped drive (Z: to \\nas\share) is a connection the user made: what stays on its share is local.
+  if (isUnc(real) && !onMappedDrive(target, real)) {
+    return { denied: "can't open network or device paths, or alternate data streams" }
   }
   let root: string
   try {

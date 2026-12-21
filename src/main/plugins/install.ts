@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type { PluginInspection, PluginPermission } from '@shared/types'
-import { pluginsDir, pythonExecutable, userDataPath } from '../paths'
+import { pluginDataKey, pluginsDir, pythonExecutable, userDataPath } from '../paths'
 import { settings } from '../settings'
 import { readManifest } from './manifest'
 import { describePermissions } from './permissions'
@@ -121,6 +121,33 @@ function idFor(kind: PluginInspection['kind'], source: string, root: string, tmp
   return raw.replace(/[^A-Za-z0-9_.-]/g, '_')
 }
 
+/** The ids of the installed plugins: their folders, and the dev links that still point somewhere. */
+function installedIds(): string[] {
+  const folders = existsSync(pluginsDir())
+    ? readdirSync(pluginsDir(), { withFileTypes: true })
+        .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+        .map((e) => e.name)
+    : []
+  const links = Object.entries(settings.get('pluginLinks'))
+    .filter(([, folder]) => existsSync(folder))
+    .map(([id]) => id)
+  return [...folders, ...links]
+}
+
+/**
+ * Refuses an id that would share a data folder, and the browser storage of its panels, with an
+ * installed plugin's: ids that differ only in capitals or punctuation (Notes and notes, notes.pro and
+ * notes_pro), as Claude Code refuses a plugin that "would share its folder". The same id is an update.
+ */
+export function checkPluginId(id: string): void {
+  if (!/[A-Za-z0-9]/.test(id)) throw new Error(`"${id}" can't be a plugin's id: it needs a letter or a digit. Rename the plugin's folder or .zip.`)
+  const other = installedIds().find((installed) => installed !== id && pluginDataKey(installed) === pluginDataKey(id))
+  if (other)
+    throw new Error(
+      `This plugin's id "${id}" would share its data folder with the installed plugin "${other}" (ids that differ only in capitals or punctuation share one). Uninstall "${other}" first, or rename the plugin's folder or .zip.`
+    )
+}
+
 /** Sources the user picked and reviewed; only these can be installed. */
 const inspected = new Map<string, PluginInspection>()
 /** Downloads whose bytes were checked (checksum and signature): these bytes install, not the file on disk. */
@@ -176,6 +203,8 @@ export async function inspectPlugin(source: string, kind: PluginInspection['kind
     if (kind === 'zip') ({ tmp, root } = await extractChecked(source))
     const manifest = readManifest(root)
     const id = idFor(kind, source, root, tmp)
+    // Before anyone is asked for permissions.
+    checkPluginId(id)
     const grants = settings.get('pluginGrants')[id]
     const installedFolder = kind === 'link' ? settings.get('pluginLinks')[id] : join(pluginsDir(), id)
     let existing: PluginInspection['existing']
@@ -240,6 +269,8 @@ export async function installPlugin(source: string, kind: PluginInspection['kind
   if (kind === 'link') {
     const manifest = readManifest(source)
     id = inspection.id
+    // Again: another plugin may have been installed while this one was being reviewed.
+    checkPluginId(id)
     if (!options.awaitConsent) await installRequirements(source)
     settings.set({ pluginLinks: { ...settings.get('pluginLinks'), [id]: source } })
     approved = approved.filter((p) => manifest.permissions.includes(p))
@@ -252,6 +283,7 @@ export async function installPlugin(source: string, kind: PluginInspection['kind
       verified.delete(source)
       const manifest = readManifest(root)
       id = kind === 'zip' && root === tmp ? inspection.id : idFor(kind, source, root, tmp)
+      checkPluginId(id)
       const dest = join(pluginsDir(), id)
       // The new version is put together beside the plugins first, packages and all; only a complete one
       // replaces the installed folder, so a failed copy or pip install leaves the old version as it was.
@@ -303,7 +335,7 @@ export async function installPlugin(source: string, kind: PluginInspection['kind
   return id
 }
 
-/** Deletes the plugin folder. PluginData/<module> (storage, settings, logs) is kept. */
+/** Deletes the plugin folder. Its data folder in PluginData (storage, settings, logs) is kept. */
 export function removePluginFolder(id: string): void {
   if (!id || id.includes('/') || id.includes('\\') || id === '..' || id === '.') {
     throw new Error(`Invalid plugin id: ${id}`)

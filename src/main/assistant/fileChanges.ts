@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { readJson, writeJson } from '../jsonFile'
 import { isInside as inside, userDataPath } from '../paths'
@@ -11,12 +11,19 @@ import { skillWorkspace } from '../skills/store'
  * removes files the reply created. The skill workspace is the model's own
  * scratch folder and isn't tracked. Changes made by run_command or run_code
  * scripts can't be seen here, so they aren't covered.
+ *
+ * Each change list belongs to a message: a reply (with the sub-agents it waited
+ * for), or a background sub-agent's turn, which has its own Undo.
  */
 
 interface Change {
   path: string
   /** File name of the original's copy; none when the reply created the file. */
   backup?: string
+  /** When the original was copied aside (the list's first write to the file). Lists from before 0.6 have none. */
+  since?: number
+  /** The list's latest write to the file. */
+  at?: number
 }
 
 const folderFor = (chatId: string, messageId: string): string => userDataPath('Backups', chatId, messageId)
@@ -27,16 +34,46 @@ export function recordChange(chatId: string | undefined, messageId: string | und
   if (!chatId || !messageId || inside(path, skillWorkspace())) return
   const manifest = manifestFor(chatId, messageId)
   const changes = readJson<Change[]>(manifest, [])
-  if (changes.some((c) => same(c.path, path))) return
+  const now = Date.now()
+  const known = changes.find((c) => same(c.path, path))
+  if (known) {
+    known.at = now
+    writeJson(manifest, changes)
+    return
+  }
   mkdirSync(folderFor(chatId, messageId), { recursive: true })
   if (existsSync(path)) {
     const backup = `${changes.length}.bak`
     copyFileSync(path, join(folderFor(chatId, messageId), backup))
-    changes.push({ path, backup })
+    changes.push({ path, backup, since: now, at: now })
   } else {
-    changes.push({ path })
+    changes.push({ path, since: now, at: now })
   }
   writeJson(manifest, changes)
+}
+
+/**
+ * Writes that undoing this list would throw away: another list (a later reply, a background sub-agent)
+ * changed one of its files after this list copied the original aside, so putting the original back loses
+ * that change too. `by` is the other list's message id.
+ */
+export function laterChanges(chatId: string, messageId: string): { path: string; by: string }[] {
+  const mine = readJson<Change[]>(manifestFor(chatId, messageId), [])
+  let lists: string[]
+  try {
+    lists = readdirSync(userDataPath('Backups', chatId)).filter((id) => id !== messageId)
+  } catch {
+    return []
+  }
+  const found: { path: string; by: string }[] = []
+  for (const by of lists) {
+    const theirs = readJson<Change[]>(manifestFor(chatId, by), [])
+    for (const c of mine) {
+      const since = c.since
+      if (since !== undefined && theirs.some((t) => same(t.path, c.path) && t.at !== undefined && t.at >= since)) found.push({ path: c.path, by })
+    }
+  }
+  return found
 }
 
 /** The user's files a reply changed or created. */

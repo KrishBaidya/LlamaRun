@@ -33,7 +33,6 @@ import { decide, proposeRules } from './commandRules'
  */
 
 const SERVER = 'Llama Run'
-const COMMAND_TIMEOUT_MS = 10 * 60_000
 const MAX_OUTPUT_CHARS = 16_000
 const MAX_PAGE_CHARS = 40_000
 /** Lines read_file returns at most per call. */
@@ -166,7 +165,7 @@ const SHELL_TOOLS: McpToolInfo[] = [
   ),
   tool(
     'run_command',
-    `Run a ${process.platform === 'win32' ? 'PowerShell' : 'shell'} command on the user's computer (run a script you wrote, convert a file, pip install, git clone…) and get its output. The user approves each command. Runs in the skill workspace folder (where skill scripts write files) unless cwd is given. "python" and "pip" are Llama Run's bundled Python.`,
+    `Run a ${process.platform === 'win32' ? 'PowerShell' : 'shell'} command on the user's computer (run a script you wrote, convert a file, pip install, git clone…) and get its output. It runs until it finishes, however long that takes. The user approves each command. Runs in the skill workspace folder (where skill scripts write files) unless cwd is given. "python" and "pip" are Llama Run's bundled Python.`,
     {
       command: { type: 'string' },
       cwd: { type: 'string', description: 'Working folder (absolute).' },
@@ -446,7 +445,7 @@ const allowedFolders = new Map<string, Set<string>>()
  * reading, the chat's attachments are the model's own; anything else is the
  * user's, and they approve it once per folder for the chat.
  */
-async function approveFile(path: string, write: boolean, chatId: string | undefined, folder = false, project?: string): Promise<void> {
+async function approveFile(path: string, write: boolean, chatId: string | undefined, folder = false, project?: string, signal?: AbortSignal): Promise<void> {
   const own = [...(write ? [skillWorkspace()] : [skillWorkspace(), userDataPath('Attachments')]), ...(project ? [project] : [])]
   // Saved tool results are in the workspace too, but only this chat's are its own: other chats' may hold
   // their mail or documents, so reaching them is asked like any of the user's files.
@@ -460,7 +459,7 @@ async function approveFile(path: string, write: boolean, chatId: string | undefi
     command: path,
     detail: write ? (existsSync(path) ? 'It replaces the file that is there.' : 'A new file.') : folder ? 'File names and matching lines go to the model.' : 'What it contains goes to the model.',
     alwaysLabel: 'Allow this folder'
-  })
+  }, signal)
   if (answer === 'deny') throw new Error(`The user didn't allow ${write ? 'writing' : 'reading'} ${path}. Ask them how to continue.`)
   if (answer === 'always' && chatId) allowedFolders.set(chatId, new Set([...(allowed ?? []), folder ? path : dirname(path)]))
 }
@@ -473,7 +472,7 @@ async function readFile(pathArg: string, context: ToolContext, offsetArg?: unkno
   if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`${path} does not exist`)
   const stat = statSync(path)
   if (stat.size > MAX_FILE_BYTES) throw new Error(`${path} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB`)
-  await approveFile(path, false, context.chatId, false, context.project)
+  await approveFile(path, false, context.chatId, false, context.project, context.signal)
   const offset = Math.max(1, Math.floor(Number(offsetArg) || 1))
   const limit = Math.max(1, Math.min(READ_LINES, Math.floor(Number(limitArg) || READ_LINES)))
   const key = `${path}\u0000${offset}\u0000${limit}`
@@ -530,7 +529,7 @@ async function searchRoot(args: Record<string, unknown>, context: ToolContext, f
   if (!existsSync(path)) throw new Error(`${path} does not exist`)
   const isDir = statSync(path).isDirectory()
   if (!isDir && !fileOk) throw new Error(`${path} is a file, not a folder`)
-  await approveFile(path, false, context.chatId, isDir, context.project)
+  await approveFile(path, false, context.chatId, isDir, context.project, context.signal)
   return path
 }
 
@@ -575,7 +574,7 @@ async function editFile(args: Record<string, unknown>, context: ToolContext): Pr
   const count = text.split(from).length - 1
   if (!count) throw new Error(`old_string is not in ${path}. Read the file again and copy the text exactly.`)
   if (count > 1 && args.replace_all !== true) throw new Error(`old_string appears ${count} times in ${path}. Add surrounding text to make it unique, or set replace_all.`)
-  await approveFile(path, true, context.chatId, false, context.project)
+  await approveFile(path, true, context.chatId, false, context.project, context.signal)
   const at = text.indexOf(from)
   const edited = args.replace_all === true ? text.split(from).join(to) : text.slice(0, at) + to + text.slice(at + from.length)
   recordChange(context.chatId, context.messageId, path)
@@ -606,9 +605,9 @@ async function render(args: Record<string, unknown>, context: ToolContext): Prom
   if (!html && !file) throw new Error('Give html or file')
   if (file) {
     if (!existsSync(file)) throw new Error(`${file} does not exist`)
-    await approveFile(file, false, chatId, false, context.project)
+    await approveFile(file, false, chatId, false, context.project, context.signal)
   }
-  await approveFile(output, true, chatId, false, context.project)
+  await approveFile(output, true, chatId, false, context.project, context.signal)
   mkdirSync(skillWorkspace(), { recursive: true })
   const width = typeof args.width === 'number' && args.width >= 200 && args.width <= 4000 ? Math.round(args.width) : undefined
   const out = await renderHtml({ html, file, base: baseOf(context), folders: [skillWorkspace(), userDataPath('Attachments'), ...(context.project ? [context.project] : [])] }, kind, width)
@@ -624,7 +623,7 @@ async function render(args: Record<string, unknown>, context: ToolContext): Prom
 
 async function writeFile(pathArg: string, content: string, context: ToolContext): Promise<McpToolResult> {
   const path = resolve(baseOf(context), pathArg.trim())
-  await approveFile(path, true, context.chatId, false, context.project)
+  await approveFile(path, true, context.chatId, false, context.project, context.signal)
   mkdirSync(dirname(path), { recursive: true })
   recordChange(context.chatId, context.messageId, path)
   writeFileSync(path, content, 'utf8')
@@ -660,7 +659,7 @@ async function imageTool(args: Record<string, unknown>, context: ToolContext): P
     const path = resolve(baseOf(context), p.trim())
     const type = IMAGE_TYPES[extname(path).toLowerCase()]
     if (!type || !existsSync(path)) throw new Error(`${path} is not an image file`)
-    await approveFile(path, false, context.chatId, false, context.project)
+    await approveFile(path, false, context.chatId, false, context.project, context.signal)
     // Sent as PNG or JPEG, scaled to a sensible size.
     const image = nativeImage.createFromPath(path)
     if (image.isEmpty()) throw new Error(`${path} is not an image Llama Run can open`)
@@ -671,7 +670,7 @@ async function imageTool(args: Record<string, unknown>, context: ToolContext): P
   }
   const outArg = typeof args.out === 'string' && args.out.trim() ? args.out.trim() : `image-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.png`
   const out = resolve(baseOf(context), extname(outArg) ? outArg : `${outArg}.png`)
-  await approveFile(out, true, context.chatId, false, context.project)
+  await approveFile(out, true, context.chatId, false, context.project, context.signal)
   const made = await generateImage(prompt, inputs, await auth.validToken())
   const image = nativeImage.createFromBuffer(made.bytes)
   if (image.isEmpty()) throw new Error('The image that came back could not be read')
@@ -689,7 +688,7 @@ function cutTail(text: string): string {
 }
 
 /** Asks for a command unless the user's rules allow it; throws when it may not run. */
-async function approveCommand(command: string, cwd: string, chatId: string | undefined, background: boolean, writable?: string[]): Promise<void> {
+async function approveCommand(command: string, cwd: string, chatId: string | undefined, background: boolean, writable?: string[], signal?: AbortSignal): Promise<void> {
   const rules = commandRules()
   const decision = decide(command, rules, chatId ? (chatRules.get(chatId) ?? []) : [])
   if (decision.effect === 'deny') throw new Error(`Not run: the user's rule "${decision.rule}" blocks it. Ask them how to continue.`)
@@ -705,14 +704,14 @@ async function approveCommand(command: string, cwd: string, chatId: string | und
         : `In ${cwd}${background ? '. It keeps running until it ends, the model stops it, or the chat is deleted.' : ''}${writable ? `. ${sandboxNote(writable)}` : ''}`,
       alwaysLabel: decision.hardline || !proposed.length ? '' : `Always allow ${scope}`,
       ...(decision.hardline ? {} : { chatLabel: 'Allow for this chat' })
-    })
+    }, signal)
     if (answer === 'deny') throw new Error('The user denied this command. Ask them how to continue.')
     if (answer === 'always' && proposed.length) settings.set({ commandRules: [...rules, ...proposed.map((pattern) => ({ pattern, effect: 'allow' as const }))] })
     if (answer === 'chat' && chatId) chatRules.set(chatId, [...(chatRules.get(chatId) ?? []), ...(proposed.length ? proposed : [command])])
   }
 }
 
-async function runCommand(command: string, cwdArg?: string, chatId?: string, background = false, base = skillWorkspace()): Promise<string> {
+async function runCommand(command: string, cwdArg?: string, chatId?: string, background = false, base = skillWorkspace(), signal?: AbortSignal): Promise<string> {
   const cwd = resolve(base, cwdArg?.trim() || '.')
   mkdirSync(skillsDir(), { recursive: true })
   mkdirSync(skillWorkspace(), { recursive: true })
@@ -720,7 +719,7 @@ async function runCommand(command: string, cwdArg?: string, chatId?: string, bac
   if (background && !chatId) throw new Error('Background commands need a chat')
   // Sandboxed, a command may change files only in the workspace and the chat's folder.
   const writable = sandboxOn() ? [...new Set([skillWorkspace(), base])] : undefined
-  await approveCommand(command, cwd, chatId, background, writable)
+  await approveCommand(command, cwd, chatId, background, writable, signal)
   if (background) {
     const p = processes.startBackground(chatId!, command, cwd, commandEnv(), writable)
     // A moment for it to fail fast or print its first lines (a URL, a port).
@@ -731,24 +730,26 @@ async function runCommand(command: string, cwdArg?: string, chatId?: string, bac
     process.platform === 'win32'
       ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command]]
       : ['/bin/sh', ['-c', command]]
+  if (signal?.aborted) throw new Error('Stopped')
+  // It runs until it ends, however long that takes; stopping the reply ends it (and what it started).
   return new Promise((done, fail) => {
     const proc = writable ? spawnSandboxed(command, cwd, commandEnv(), writable) : spawn(shell, args, { cwd, windowsHide: true, env: commandEnv() })
     let out = ''
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      proc.kill()
-    }, COMMAND_TIMEOUT_MS)
+    let stopped = false
+    const stop = (): void => {
+      stopped = true
+      processes.killTree(proc)
+    }
+    signal?.addEventListener('abort', stop, { once: true })
     proc.stdout?.on('data', (d) => (out += d))
     proc.stderr?.on('data', (d) => (out += d))
     proc.on('error', (e) => {
-      clearTimeout(timer)
+      signal?.removeEventListener('abort', stop)
       fail(e)
     })
     proc.on('close', (code) => {
-      clearTimeout(timer)
-      const tail = timedOut ? `\n(stopped after ${COMMAND_TIMEOUT_MS / 60_000} minutes)` : ''
-      done(cut(`exit code: ${code}\n${out.trim()}${tail}`, MAX_OUTPUT_CHARS))
+      signal?.removeEventListener('abort', stop)
+      done(cut(`exit code: ${code}\n${out.trim()}${stopped ? '\n(stopped)' : ''}`, MAX_OUTPUT_CHARS))
     })
     proc.stdin?.end()
   })
@@ -878,7 +879,7 @@ export async function callBuiltinTool(name: string, args: Record<string, unknown
       case 'file_grep':
         return await searchTool(name, args, context)
       case 'run_command':
-        return result(await runCommand(str(args, 'command'), typeof args.cwd === 'string' ? args.cwd : undefined, context.chatId, args.background === true, baseOf(context)))
+        return result(await runCommand(str(args, 'command'), typeof args.cwd === 'string' ? args.cwd : undefined, context.chatId, args.background === true, baseOf(context), context.signal))
       case 'process_output':
         return result(
           typeof args.id === 'string' && args.id.trim() ? cutTail(processes.output(context.chatId, args.id.trim(), args.all === true)) : processes.list(context.chatId)

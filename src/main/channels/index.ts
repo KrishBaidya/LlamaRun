@@ -87,6 +87,11 @@ export interface ChatPort {
   tools?(): { name: string; server: string }[]
   /** A desktop notification that someone asked to use the bot; clicking it opens Settings > Channels. */
   requestNotice(channel: string, name: string): void
+  /**
+   * Turns that work left in the background started when it finished (a sub-agent's answer), with whether the
+   * work was asked for from a messaging app; returns the unsubscribe.
+   */
+  followUps?(listener: (chatId: string, done: Promise<Done>, remote: boolean) => void): () => void
 }
 
 /** How often a queued channel message checks whether the running reply has finished. */
@@ -381,6 +386,24 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
       const route = request ? this.routes.get(chatId) : undefined
       if (route && request) void this.live.get(route.id)?.ask(route.peer, request).catch(() => {})
     })
+    port.followUps?.((chatId, done, remote) => {
+      if (remote) void this.followUp(chatId, done)
+    })
+  }
+
+  /** Background work asked for from here finished after the reply was sent: its answer goes to the same person. */
+  private async followUp(chatId: string, done: Promise<Done>): Promise<void> {
+    const route = this.routes.get(chatId)
+    if (!route) return
+    const channel = this.live.get(route.id)
+    // Blocked, removed or disconnected meanwhile: nothing goes back to them.
+    const allowed = (): boolean =>
+      Boolean(channel) && this.live.get(route.id) === channel && this.record(route.id).paired.some((p) => p.peer === route.peer && p.chatId === chatId)
+    if (!channel || !allowed()) return
+    const result = await done.catch(() => null)
+    if (!result || result.status === 'cancelled' || !allowed()) return
+    const text = result.status === 'error' ? `Something went wrong: ${result.error ?? 'the reply failed'}` : result.content
+    if (text) await (channel.sendFormatted ? channel.sendFormatted(route.peer, text) : channel.send(route.peer, text)).catch(() => {})
   }
 
   private async open(id: ChannelId, token: string): Promise<string> {

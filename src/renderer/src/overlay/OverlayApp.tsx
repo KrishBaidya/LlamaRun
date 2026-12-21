@@ -50,7 +50,7 @@ export function OverlayApp() {
     setChatId(id)
     void api.overlay.setChat(id)
   }, [])
-  const { chat, busy, compacting, approval, send, stop, retry, resume, error } = useChat(chatId, onCreated)
+  const { chat, busy, compacting, approval, send, stop, retry, error } = useChat(chatId, onCreated)
   const recent = useChatList()?.slice(0, RECENT_COUNT) ?? []
 
   useEffect(() => {
@@ -202,7 +202,6 @@ export function OverlayApp() {
               messages={chat!.messages}
               busy={busy}
               onRetry={retry}
-              onContinue={resume}
               compaction={chat!.compaction}
               compacting={compacting}
               approval={approval}

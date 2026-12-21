@@ -10,7 +10,6 @@ Edith replaces the Jarvis sample. The main differences:
 | Answers | `llm.generate`, spoken once finished | The app's chat pipeline, **spoken sentence by sentence while it streams** |
 | MCP tools | No | Yes: your servers, like in chat, with the tool shown on the status card |
 | History | Kept in the plugin, lost on restart | **A chat per conversation** in LlamaRun's Chats, marked as spoken |
-| Long tool runs | n/a | At the tool-call limit she says so; say "continue" and she picks up where she stopped |
 
 Your audio never leaves your computer. Whisper and the voice detector run locally. The transcribed text goes to your model the same way a typed message would: to Ollama, or through LlamaRun's server for a cloud model.
 
@@ -28,7 +27,7 @@ Edith needs LlamaRun with plugin SDK 1.2 or newer.
    - **Microphone**.
    - **Run programs**, used only on macOS and Linux for their built-in voices.
 3. LlamaRun installs the Python packages from `requirements.txt` (about 275 MB).
-4. On first start she downloads the voice detector (about 2 MB) and the Whisper model (about 150 MB) into `PluginData/edith_assistant/`. The status card shows the progress, then says she's listening.
+4. On first start she downloads the voice detector (about 2 MB) and the Whisper model (about 150 MB) into `PluginData/edith/`. The status card shows the progress, then says she's listening.
 
 Windows may ask about microphone access: Edith uses **Settings → Privacy & security → Microphone → Let desktop apps access your microphone**.
 
@@ -60,7 +59,7 @@ Her page in **Settings → Plugins → Edith** saves as you type. The model, ins
 |---|---|---|
 | Name | `Edith` | What to call her. Any name works. Pick something you don't say at the start of sentences to other people. |
 | Push-to-talk shortcut | `CommandOrControl+Alt+Space` | Empty turns it off. A global shortcut takes the keys from every other app. |
-| Custom wake word model | empty | An [openWakeWord](https://github.com/dscripka/openWakeWord) `.onnx` model in `PluginData/edith_assistant/models/`, used instead of listening for the name. |
+| Custom wake word model | empty | An [openWakeWord](https://github.com/dscripka/openWakeWord) `.onnx` model in `PluginData/edith/models/`, used instead of listening for the name. |
 | Custom model sensitivity | `0.5` | Only for a custom model. |
 | Model | same as LlamaRun | |
 | Use MCP tools | on | Needs the MCP permission. |
@@ -120,7 +119,7 @@ Whisper spells an unusual name inconsistently, so the name is matched loosely ("
 | She answers without tools | Turn on **Use your MCP tools** in her permissions, and check **Use MCP tools** in her settings. |
 | "I can't hear anything from your microphone" | Check it isn't muted, and the Windows microphone privacy setting above. |
 
-Logs are in `PluginData/edith_assistant/debug.log`. Heard questions and replies are logged at info level; ignored phrases at debug level.
+Logs are in `PluginData/edith/debug.log`. Heard questions and replies are logged at info level; ignored phrases at debug level.
 
 ## Development
 

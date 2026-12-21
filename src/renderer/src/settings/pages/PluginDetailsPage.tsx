@@ -334,7 +334,7 @@ function SelfRepair({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (lis
           <Wand2 className="size-4 text-muted-foreground" />
           <div className="flex-1 text-sm">
             Let Llama Run improve this plugin
-            <p className="text-xs text-muted-foreground">It fixes failures by itself and tells you in chat. Anything that reaches somewhere new waits below for you.</p>
+            <p className="text-xs text-muted-foreground">Fixes failures by itself. New access waits for you.</p>
           </div>
           <Switch
             checked={state.enabled}
@@ -349,7 +349,7 @@ function SelfRepair({ plugin, onChanged }: { plugin: PluginInfo; onChanged: (lis
           <HardDrive className="size-4 text-muted-foreground" />
           <div className="flex-1 text-sm">
             Keep this plugin on this computer
-            <p className="text-xs text-muted-foreground">Its fixes and rebuilds run on a local model only, even when a cloud model is selected. With no local model installed, they wait.</p>
+            <p className="text-xs text-muted-foreground">Fixes use a local model only.</p>
           </div>
           <Switch
             checked={state.local}
@@ -573,7 +573,7 @@ export function PluginDetailsPage() {
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-semibold tracking-tight">{plugin.name}</h1>
             <StateBadge plugin={plugin} />
-            <Badge variant="outline" title="Plugins are Python programs on your computer. The permissions below stop accidents and show what a plugin does; they don't contain a plugin written to get around them.">
+            <Badge variant="outline" title="Plugins run on your computer with full access.">
               Full access
             </Badge>
           </div>

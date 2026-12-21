@@ -11,7 +11,6 @@ import { spawnSandboxed } from './sandbox'
 /** Output kept per process: the latest this many characters. */
 const KEEP = 100_000
 /** Most background processes one chat keeps at once. */
-export const MAX_PER_CHAT = 8
 
 export interface BackgroundProcess {
   id: string
@@ -55,8 +54,6 @@ function append(p: BackgroundProcess, chunk: string): void {
 
 export function startBackground(chatId: string, command: string, cwd: string, env: NodeJS.ProcessEnv, writable?: string[]): BackgroundProcess {
   const mine = byChat.get(chatId) ?? new Map<string, BackgroundProcess>()
-  const running = [...mine.values()].filter((p) => p.exitCode === null && !p.stopped)
-  if (running.length >= MAX_PER_CHAT) throw new Error(`This chat already has ${MAX_PER_CHAT} background commands running. Stop one with process_stop first.`)
   const child = writable && spawner === defaultSpawner ? spawnSandboxed(command, cwd, env, writable) : spawner(command, cwd, env)
   const p: BackgroundProcess = { id: `bg${++counter}`, chatId, command, cwd, started: Date.now(), exitCode: null, stopped: false, written: 0, log: '', read: 0, child }
   child.stdout?.setEncoding('utf8')
@@ -106,17 +103,21 @@ export function output(chatId: string | undefined, id: string, all = false): str
 }
 
 /** Ends a process and everything it started (taskkill /T on Windows: PowerShell's children too). */
+export function killTree(child: ChildProcess): void {
+  const pid = child.pid
+  try {
+    if (process.platform === 'win32' && pid) spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }).on('error', () => child.kill())
+    else if (pid) process.kill(-pid, 'SIGTERM')
+    else child.kill()
+  } catch {
+    child.kill()
+  }
+}
+
 function kill(p: BackgroundProcess): void {
   if (p.exitCode !== null) return
   p.stopped = true
-  const pid = p.child.pid
-  try {
-    if (process.platform === 'win32' && pid) spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }).on('error', () => p.child.kill())
-    else if (pid) process.kill(-pid, 'SIGTERM')
-    else p.child.kill()
-  } catch {
-    p.child.kill()
-  }
+  killTree(p.child)
 }
 
 export function stop(chatId: string | undefined, id: string): string {

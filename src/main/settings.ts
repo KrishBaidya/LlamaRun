@@ -33,7 +33,6 @@ const DEFAULT_SETTINGS: Settings = {
   modelContext: {},
   computerUse: false,
   computerScreenshots: true,
-  computerMaxSteps: 50,
   computerAllowedApps: [],
   computerBlockedApps: [],
   telemetryEnabled: true,

@@ -246,6 +246,30 @@ describe('large tool results', () => {
     expect(turns[1].content).toContain("don't call it again")
     expect(turns[1].content).not.toContain('Call the tool again')
   })
+
+  it("never shortens a sub-agent's answer: not sent, not cleared, not saved, not recalled", async () => {
+    const { toolTurn } = await import('../src/main/llm/conversation')
+    const { toolResultToText } = await import('../src/main/llm/toolPayload')
+    const { finishTool, replyForModel, toolPart } = await import('../src/main/chats/parts')
+    const answer = 'a'.repeat(40_000)
+    const result = { content: [{ type: 'text', text: answer }], agent: 'ab12' }
+    expect(toolResultToText(result)).toBe(answer)
+    expect(spillResult(result, 'agent_run', 'c1')).toBe(result)
+    const turn = toolTurn({ id: 'c0', name: 'agent_run', args: {} }, result, undefined, false)
+    expect(turn.content).toBe(answer)
+    // Older results turn into stubs once they pile up; the sub-agent's answer stays.
+    const big = 'r'.repeat(CLEAR_RESULTS_AT)
+    const turns = [turn, ...['a', 'b', 'c', 'd'].map((toolName, i) => ({ role: 'tool' as const, toolCallId: `c${i + 1}`, toolName, content: big }))]
+    clearOldResults(turns)
+    expect(turns[0].content).toBe(answer)
+    expect(turns[1].content.length).toBeLessThan(400)
+    // Saved with the chat and read again in later turns, in full.
+    const part = toolPart('c0', 'agent_run', 'Llama Run', {})
+    finishTool(part, result)
+    expect(part.result).toBe(answer)
+    const reply = { id: 'm', role: 'assistant' as const, content: '', status: 'done' as const, createdAt: 0, parts: [part] }
+    expect(replyForModel(reply, 200)).toContain(answer)
+  })
 })
 
 describe('compaction threshold', () => {

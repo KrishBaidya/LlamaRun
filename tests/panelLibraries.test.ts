@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
@@ -154,14 +154,54 @@ describe('openablePath', () => {
   })
 })
 
+describe('openTarget', () => {
+  it("opens anything an app could fetch from the internet with in the offline viewer, for a plugin without network", async () => {
+    const { openTarget, opensAsDocument } = await import('../src/main/plugins/permissions')
+    const data = join(tmp, 'open-targets')
+    for (const name of ['report.xml', 'page.html', 'notes.md', 'table.csv', 'doc.pdf', 'photo.png', 'song.mp3', 'clip.mp4', 'readme.txt', 'list.m3u', 'tool.py', 'thing.exe'])
+      write(join(data, name), 'x')
+    const at = (name: string) => join(data, name)
+    // What opens is the real path (8.3 names expanded, links followed), whatever form it was given in.
+    const real = (path: string) => realpathSync.native(path)
+    // Without network: a browser opening XML fetches its stylesheet; Excel can fetch from a CSV; a page loads what it likes.
+    for (const name of ['report.xml', 'page.html', 'notes.md', 'table.csv', 'doc.pdf', 'list.m3u', 'tool.py', 'thing.exe'])
+      expect(openTarget(at(name), data, [])).toEqual({ viewer: real(at(name)) })
+    for (const name of ['photo.png', 'song.mp3', 'clip.mp4', 'readme.txt']) expect(openTarget(at(name), data, [])).toEqual({ app: real(at(name)) })
+    expect(openTarget(data, data, [])).toEqual({ app: real(data) })
+    // With network, as before: documents open in their apps, and what runs needs subprocess.
+    expect(openTarget(at('report.xml'), data, ['network'])).toEqual({ app: real(at('report.xml')) })
+    expect(openTarget(at('page.html'), data, ['network'])).toEqual({ denied: expect.stringMatching(/subprocess/) })
+    expect(openTarget(at('page.html'), data, ['subprocess'])).toEqual({ app: real(at('page.html')) })
+    // Still only inside its data folder, and never a network path.
+    expect(openTarget(join(tmp, 'elsewhere.xml'), data, [])).toEqual({ denied: expect.any(String) })
+    expect(openTarget('\\\\server\\share\\a.xml', data, ['filesystem'])).toEqual({ denied: expect.stringMatching(/network/) })
+    // The viewer offers to open documents in their apps, never programs.
+    expect(opensAsDocument(at('report.xml'))).toBe(true)
+    expect(opensAsDocument(at('tool.py'))).toBe(false)
+    expect(opensAsDocument(at('thing.exe'))).toBe(false)
+  })
+
+  it('shows text as text, and pages and pictures with nothing in them running', async () => {
+    const { viewerType } = await import('../src/main/plugins/ui/viewer')
+    for (const name of ['a.xml', 'a.md', 'a.csv', 'a.json', 'a.py', 'a.txt']) expect(viewerType(name)).toBe('text/plain; charset=utf-8')
+    expect(viewerType('a.html')).toBe('text/html; charset=utf-8')
+    expect(viewerType('a.SVG')).toBe('image/svg+xml')
+    expect(viewerType('a.png')).toBe('image/png')
+    expect(viewerType('a.pdf')).toBeNull()
+    expect(viewerType('a.exe')).toBeNull()
+  })
+})
+
 describe('partitionFor', () => {
-  it('gives every plugin id its own browser storage, and keeps plain ids where they were', async () => {
+  it("keeps every plugin's browser storage where released versions put it", async () => {
     vi.doMock('electron', () => ({ app: { isPackaged: false }, protocol: {}, session: {}, ipcMain: {}, Menu: {}, nativeImage: {}, nativeTheme: {}, net: {}, screen: {}, systemPreferences: {}, BrowserWindow: class {} }))
     const { partitionFor } = await import('../src/main/plugins/ui/panels')
     expect(partitionFor('notes')).toBe('persist:llamarun-plugin-notes')
-    expect(partitionFor('notes.pro')).not.toBe(partitionFor('notes_pro'))
-    expect(partitionFor('notes.pro')).toMatch(/^persist:llamarun-plugin~[0-9a-f]{32}$/)
-    // Electron lowercases the folder a partition lives in: Notes and notes must not meet there.
-    expect(partitionFor('Notes').toLowerCase()).not.toBe(partitionFor('notes').toLowerCase())
+    expect(partitionFor('MyNotes')).toBe('persist:llamarun-plugin-MyNotes')
+    expect(partitionFor('notes.pro')).toBe('persist:llamarun-plugin-notes_pro')
+    // Ids that would meet in one partition also share a data folder: they can't be installed together.
+    const { pluginDataKey } = await import('../src/main/paths')
+    for (const [a, b] of [['notes.pro', 'notes_pro'], ['Notes', 'notes']])
+      if (partitionFor(a).toLowerCase() === partitionFor(b).toLowerCase()) expect(pluginDataKey(a)).toBe(pluginDataKey(b))
   })
 })

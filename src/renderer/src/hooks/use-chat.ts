@@ -69,8 +69,17 @@ function applyEvent(chat: Chat, e: ChatEvent): Chat {
     case 'steer':
       return {
         ...chat,
-        messages: chat.messages.map((m) => (m.id === e.messageId ? { ...m, parts: [...(m.parts ?? []), { type: 'steer', text: e.text }] } : m))
+        messages: chat.messages.map((m) => (m.id === e.messageId ? { ...m, parts: [...(m.parts ?? []), { type: 'steer', text: e.text, ...(e.agent ? { agent: e.agent } : {}) }] } : m))
       }
+    case 'agent': {
+      // A sub-agent's details and the messages of its transcript that changed.
+      const agents = chat.agents ?? []
+      const old = agents.find((a) => a.id === e.agent.id)
+      let messages = old?.messages ?? []
+      for (const m of e.messages) messages = messages.some((x) => x.id === m.id) ? messages.map((x) => (x.id === m.id ? m : x)) : [...messages, m]
+      const next = { ...e.agent, messages }
+      return { ...chat, agents: old ? agents.map((a) => (a.id === next.id ? next : a)) : [...agents, next] }
+    }
     case 'status':
     case 'approval':
     case 'queue':
@@ -94,8 +103,6 @@ export interface UseChat {
   approval: ApprovalRequest | null
   stop: () => void
   retry: () => void
-  /** Resumes a reply that stopped at the tool-round cap. */
-  resume: () => void
   error: string | null
   /** Messages typed while the reply runs (sent when it ends, or into it with steer). */
   queued: QueuedMessage[]
@@ -199,10 +206,6 @@ export function useChat(chatId: string | null, onCreated?: (id: string) => void)
     }
   }, [])
 
-  const resume = useCallback(() => {
-    if (idRef.current) void api.chats.continue(idRef.current)
-  }, [])
-
   const compact = useCallback(async (instructions?: string) => {
     if (!idRef.current) return
     setError(null)
@@ -223,7 +226,7 @@ export function useChat(chatId: string | null, onCreated?: (id: string) => void)
     if (idRef.current) void api.chats.unqueue(idRef.current, id)
   }, [])
 
-  return { chat, busy: streaming || waiting || compacting, compacting, approval, send, compact, stop, retry, resume, error, queued, queue, steer, unqueue }
+  return { chat, busy: streaming || waiting || compacting, compacting, approval, send, compact, stop, retry, error, queued, queue, steer, unqueue }
 }
 
 export function useChatList(): ChatSummary[] | null {

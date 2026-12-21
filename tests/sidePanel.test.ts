@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ApprovalRequest, ChatMessage, ToolPart } from '../src/shared/types'
-import { activityOf, contextOf, planOf, planSteps, planTitle } from '../src/shared/planState'
+import { commandsOf, filesOf, planOf, planSteps, planTitle, previewsOf, tasksOf } from '../src/shared/planState'
 
 const tool = (id: string, name: string, args: Record<string, unknown>, server = 'Llama Run', status: ToolPart['status'] = 'done'): ToolPart => ({ type: 'tool', id, name, server, args, status })
 const reply = (...parts: ToolPart[]): ChatMessage => ({ id: `m${Math.random()}`, role: 'assistant', content: '', status: 'done', parts, createdAt: 0 })
@@ -45,17 +45,20 @@ describe('the side panel’s Plan tab', () => {
   })
 })
 
-describe('the side panel’s Activity and Context tabs', () => {
-  it('lists tool calls latest first, leaving out the to-do list updates', () => {
-    const items = activityOf([reply(tool('1', 'read_file', { path: 'a.ts' }), todo('t', 'done'), tool('2', 'run_command', { command: 'npm test' }, 'Llama Run', 'running'))])
-    expect(items.map((i) => [i.name, i.hint, i.status])).toEqual([
-      ['run_command', 'npm test', 'running'],
-      ['read_file', 'a.ts', 'done']
+describe('the side panel’s Files, Tasks, Terminal and Previews tabs', () => {
+  it('lists the files the tools touched, latest last, marking the changed ones', () => {
+    const files = filesOf([reply(tool('1', 'read_file', { path: 'src/a.ts' }), tool('2', 'linear_search', { query: 'bug' }, 'linear'), tool('3', 'write_file', { file_path: 'src/b.ts' }), tool('4', 'read_file', { path: 'src/a.ts' }))])
+    expect(files).toEqual([
+      { path: 'src/b.ts', changed: true },
+      { path: 'src/a.ts', changed: false }
     ])
   })
 
-  it('shows the chat’s folder, the files its tools touched and the MCP servers it used, not Llama Run’s own tools', () => {
-    const ctx = contextOf([reply(tool('1', 'read_file', { path: 'src/a.ts' }), tool('2', 'linear_search', { query: 'bug' }, 'linear'), tool('3', 'write_file', { file_path: 'src/b.ts' }))], 'E:\\code\\app')
-    expect(ctx).toEqual({ folder: 'E:\\code\\app', files: ['src/a.ts', 'src/b.ts'], servers: ['linear'] })
+  it('shows the latest to-do list, the commands run and the calls that returned pictures', () => {
+    const shot = { ...tool('5', 'screenshot', {}), images: [{ id: 'img', width: 10, height: 10 }] }
+    const messages = [reply(todo('t1', 'pending'), tool('2', 'run_command', { command: 'npm test' }, 'Llama Run', 'running'), todo('t2', 'done'), shot)]
+    expect(tasksOf(messages).map((t) => t.status)).toEqual(['done'])
+    expect(commandsOf(messages)).toEqual([{ id: '2', command: 'npm test', output: '', status: 'running' }])
+    expect(previewsOf(messages).map((p) => p.id)).toEqual(['5'])
   })
 })

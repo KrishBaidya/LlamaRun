@@ -1,4 +1,4 @@
-import { forwardRef, memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, forwardRef, memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AlarmClock,
   Blocks,
@@ -6,6 +6,7 @@ import {
   Download,
   Folder,
   FolderOpen,
+  GitFork,
   LoaderCircle,
   MoreHorizontal,
   Pause,
@@ -96,7 +97,8 @@ function FootButton({ icon, children, onClick }: { icon: ReactNode; children: Re
 
 // ------------------------------------------------------------------ chats
 
-function ChatRow({ chat, active, onSelect, onDelete }: { chat: ChatSummary; active: boolean; onSelect: () => void; onDelete: () => void }) {
+function ChatRow({ chat, active, depth = 0, onSelect, onDelete }: { chat: ChatSummary; active: boolean; depth?: number; onSelect: () => void; onDelete: () => void }) {
+  const nested = depth > 0
   const [editing, setEditing] = useState(false)
   const [title, setTitle] = useState(chat.title)
   if (editing) {
@@ -122,8 +124,9 @@ function ChatRow({ chat, active, onSelect, onDelete }: { chat: ChatSummary; acti
     )
   }
   return (
-    <div className={cn(ROW, active && ROW_ON)}>
-      <button onClick={onSelect} onDoubleClick={() => setEditing(true)} className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 text-left">
+    <div className={cn(ROW, active && ROW_ON)} style={nested ? { marginInlineStart: Math.min(depth, 4) * 16 } : undefined}>
+      <button onClick={onSelect} onDoubleClick={() => setEditing(true)} className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 text-left" title={nested ? 'Sub-session' : undefined}>
+        {nested && <GitFork className="size-3 shrink-0 text-muted-foreground" />}
         <span className="truncate">{chat.title}</span>
         {chat.generating && <LoaderCircle className="ms-auto size-3 shrink-0 animate-spin text-muted-foreground" />}
       </button>
@@ -156,17 +159,22 @@ function ChatRow({ chat, active, onSelect, onDelete }: { chat: ChatSummary; acti
 function ChatsView({ chats, activeId, onSelect, onNew, inputRef }: { chats: ChatSummary[] | null; activeId: string | null; onSelect: (id: string) => void; onNew: () => void; inputRef: React.RefObject<HTMLInputElement | null> }) {
   const [query, setQuery] = useState('')
   const [toDelete, setToDelete] = useState<ChatSummary | null>(null)
-  const groups = useMemo(() => {
+  const { groups, sessions } = useMemo(() => {
     const q = query.trim().toLowerCase()
     const filtered = (chats ?? []).filter((c) => !q || c.title.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q))
+    // Sub-sessions go under the chat that started them, when it's listed too.
+    const listed = new Set(filtered.map((c) => c.id))
+    const sessions = new Map<string, ChatSummary[]>()
+    for (const c of filtered) if (c.parent && listed.has(c.parent)) sessions.set(c.parent, [...(sessions.get(c.parent) ?? []), c])
     const out: { label: string; project?: string; chats: ChatSummary[] }[] = []
     for (const c of filtered) {
+      if (c.parent && listed.has(c.parent)) continue
       const label = c.project ? folderName(c.project) : relativeDay(c.updatedAt)
       const group = out.find((g) => (c.project ? g.project === c.project : !g.project && g.label === label))
       if (group) group.chats.push(c)
       else out.push({ label, project: c.project, chats: [c] })
     }
-    return [...out.filter((g) => g.project), ...out.filter((g) => !g.project)]
+    return { groups: [...out.filter((g) => g.project), ...out.filter((g) => !g.project)], sessions }
   }, [chats, query])
   return (
     <>
@@ -180,9 +188,16 @@ function ChatsView({ chats, activeId, onSelect, onNew, inputRef }: { chats: Chat
               {g.project && <span className="ms-auto font-medium">{g.chats.length}</span>}
             </div>
             <div className="flex flex-col gap-px">
-              {g.chats.map((c) => (
-                <ChatRow key={c.id} chat={c} active={c.id === activeId} onSelect={() => onSelect(c.id)} onDelete={() => setToDelete(c)} />
-              ))}
+              {g.chats.map((c) => {
+                // A chat, then its sub-sessions under it, theirs under them.
+                const rows = (chat: ChatSummary, depth: number, seen: Set<string>): ReactNode => (
+                  <Fragment key={chat.id}>
+                    <ChatRow chat={chat} depth={depth} active={chat.id === activeId} onSelect={() => onSelect(chat.id)} onDelete={() => setToDelete(chat)} />
+                    {sessions.get(chat.id)?.filter((s) => !seen.has(s.id)).map((s) => rows(s, depth + 1, new Set([...seen, s.id])))}
+                  </Fragment>
+                )
+                return rows(c, 0, new Set([c.id]))
+              })}
             </div>
           </div>
         ))}
@@ -256,7 +271,7 @@ function SearchView({ onSelect, inputRef }: { onSelect: (id: string) => void; in
     <>
       <SearchBox value={query} onChange={setQuery} placeholder="Search all messages" inputRef={inputRef} />
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {!query.trim() && <Empty>Finds words anywhere in your chats: what you asked, what came back, which tools ran.</Empty>}
+        {!query.trim() && <Empty>Search all your chats.</Empty>}
         {query.trim() && hits?.length === 0 && <Empty>Nothing matches “{query.trim()}”.</Empty>}
         {hits?.map((h) => (
           <button key={h.chatId} type="button" onClick={() => onSelect(h.chatId)} className="flex w-full flex-col gap-0.5 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-sidebar-row-hover">
@@ -288,7 +303,7 @@ function ProjectsView({ chats, activeId, onSelect, onNewInProject }: { chats: Ch
   return (
     <>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {projects.length === 0 && <Empty>Give a chat a folder (the + in the chat box) and it shows up here with its chats.</Empty>}
+        {projects.length === 0 && <Empty>Chats with a folder show up here.</Empty>}
         {projects.map(([folder, list]) => {
           const expanded = open[folder] ?? list.some((c) => c.id === activeId)
           return (
@@ -353,7 +368,7 @@ function RoutinesView({ onSelect }: { onSelect: (id: string) => void }) {
   return (
     <>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {routines?.length === 0 && <Empty>Routines run a prompt on a schedule. Ask in a chat, like “every weekday at 9, summarise my calendar”, or add one in Settings.</Empty>}
+        {routines?.length === 0 && <Empty>Prompts on a schedule. Ask in a chat to add one.</Empty>}
         {routines?.map((r) => (
           <div key={r.id} className="group/row flex items-start gap-2 rounded-[10px] px-2.5 py-2 transition-colors hover:bg-sidebar-row-hover">
             <AlarmClock className={cn('mt-0.5 size-4 shrink-0', r.paused ? 'text-muted-foreground' : 'text-primary')} />
@@ -403,7 +418,7 @@ function PluginsView() {
   return (
     <>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {plugins?.length === 0 && <Empty>Plugins add tools, chat box buttons, attach sources and panels. Browse or build one to start.</Empty>}
+        {plugins?.length === 0 && <Empty>Plugins add tools and panels.</Empty>}
         {plugins?.map((p) => (
           <div key={p.id} className="flex items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 transition-colors hover:bg-sidebar-row-hover">
             {p.icon ? <img src={p.icon} alt="" className="size-7 shrink-0 rounded-lg" /> : <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-(--accent-soft) text-primary"><Blocks className="size-4" /></span>}

@@ -78,6 +78,6 @@ export const routineStore = new RoutineStore()
 export function describeRoutine(r: Routine): string {
   const at = (t: number): string => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
   const state = r.paused ? 'paused' : r.next ? `next ${at(r.next)}` : 'done'
-  const last = r.lastRun ? `; last ran ${at(r.lastRun)} (${r.lastStatus ?? 'done'})` : ''
+  const last = r.runningSince ? `; running since ${at(r.runningSince)}` : r.lastRun ? `; last ran ${at(r.lastRun)} (${r.lastStatus ?? 'done'})` : ''
   return `${r.id}: "${r.prompt}" (${r.when}${r.quiet ? '; quiet' : ''}; ${state}${last})`
 }

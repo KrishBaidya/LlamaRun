@@ -1,14 +1,20 @@
 import { describe, expect, it, vi } from 'vitest'
 
 // Llama Run's own tools (memory, skills) are tested on their own below; here they're off unless a test turns them on.
-const ownTools = vi.hoisted(() => ({ list: [] as { name: string; server: string; description: string; inputSchema: object }[] }))
+const ownTools = vi.hoisted(() => ({
+  list: [] as { name: string; server: string; description: string; inputSchema: object }[],
+  calls: [] as { name: string; context: { messageId?: string } }[]
+}))
 vi.mock('../src/main/assistant/builtins', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/main/assistant/builtins')>()
   return {
     ...real,
     builtinTools: () => ownTools.list,
     isBuiltinTool: (name: string) => ownTools.list.some((t) => t.name === name),
-    callBuiltinTool: async (name: string) => ({ content: [{ type: 'text', text: `own ${name}` }] })
+    callBuiltinTool: async (name: string, _args: unknown, context: { messageId?: string }) => {
+      ownTools.calls.push({ name, context })
+      return { content: [{ type: 'text', text: `own ${name}` }] }
+    }
   }
 })
 
@@ -42,6 +48,19 @@ describe('chatTools', () => {
 
   it('never sends a call to another server when the one a tool was offered from is gone', async () => {
     await expect(mcp.callTool('search', { q: 1 }, { server: 'github', tool: 'search' })).rejects.toThrow(/isn't available anymore: github/)
+  })
+
+  it("records a background sub-agent's edits in its own change list, and the rest in the reply's", async () => {
+    ownTools.list = [tool('write_file', 'Llama Run')]
+    vi.spyOn(mcp, 'tools').mockReturnValue([])
+    vi.spyOn(pluginHost, 'modelTools').mockReturnValue([])
+    const bridge = chatTools({ chatId: 'c-undo', messageId: 'reply-1' })!
+    ownTools.calls = []
+    await bridge.call('write_file', { path: 'a.txt', content: 'x' })
+    await bridge.call('write_file', { path: 'a.txt', content: 'y' }, { changes: 'agent-turn-1' })
+    expect(ownTools.calls.map((c) => c.context.messageId)).toEqual(['reply-1', 'agent-turn-1'])
+    ownTools.list = []
+    vi.restoreAllMocks()
   })
 
   it("puts Llama Run's own tools first, keeps their names, and calls them itself", async () => {

@@ -3,7 +3,7 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import type { ApprovalAnswer, ApprovalRequest } from '../src/shared/types'
 
 
-const { runCode, toolsModule, pythonName, clip, MAX_TOOL_CALLS } = await import('../src/main/assistant/codeMode')
+const { runCode, toolsModule, pythonName, clip } = await import('../src/main/assistant/codeMode')
 const { approvals } = await import('../src/main/assistant/approval')
 const { pythonExecutable } = await import('../src/main/paths')
 import type { ToolBridge } from '../src/main/llm/types'
@@ -97,22 +97,24 @@ describe.skipIf(!hasPython)('run_code', () => {
     expect(text(r)).toContain('my-mcp_tool done')
   }, 30_000)
 
-  it(`stops a script after ${MAX_TOOL_CALLS} tool calls`, async () => {
+  it('lets a script make as many tool calls as it needs', async () => {
     answerWith('once')
     const code = [
       'from llamarun_tools import read_file, ToolError',
       'n = 0',
       'try:',
-      '    for i in range(80):',
+      '    for i in range(120):',
       '        read_file(path="x")',
       '        n += 1',
       'except ToolError as e:',
-      '    print(n, "calls, then:", e)'
+      '    print(n, "calls, then:", e)',
+      'print(n, "calls")'
     ].join('\n')
     const tools = bridge()
     const r = await runCode({ code }, tools, { chatId: 'c1' })
-    expect(text(r)).toContain(`${MAX_TOOL_CALLS} calls, then:`)
-    expect(tools.calls).toHaveLength(MAX_TOOL_CALLS)
+    expect(text(r)).toContain('120 calls')
+    expect(text(r)).not.toContain('calls, then:')
+    expect(tools.calls).toHaveLength(120)
   }, 30_000)
 
   it('reports errors and timeouts', async () => {
@@ -122,6 +124,33 @@ describe.skipIf(!hasPython)('run_code', () => {
     expect(text(failed)).toContain('ValueError: bad input')
     const slow = await runCode({ code: 'import time\ntime.sleep(30)', timeout: 5 }, bridge(), { chatId: 'c1' })
     expect(text(slow)).toContain('Stopped after 5 seconds')
+  }, 30_000)
+
+  it('runs with no time limit until it ends, and stopping the reply ends it', async () => {
+    answerWith('once')
+    const stop = new AbortController()
+    const started = Date.now()
+    setTimeout(() => stop.abort(), 1500)
+    const r = await runCode({ code: 'import time\nprint("working", flush=True)\ntime.sleep(60)' }, bridge(), { chatId: 'c1', signal: stop.signal })
+    expect(text(r)).toContain('Stopped.')
+    expect(text(r)).toContain('working')
+    expect(Date.now() - started).toBeLessThan(20_000)
+  }, 30_000)
+
+  it('does not start a script the reply was stopped while it was being set up', async () => {
+    const stop = new AbortController()
+    approvals.removeAllListeners('changed')
+    approvals.on('changed', (_chat, request) => {
+      if (!request) return
+      // Allowed, and stopped straight after: before the script's files and port are ready.
+      queueMicrotask(() => {
+        approvals.answer(request.id, 'once')
+        stop.abort()
+      })
+    })
+    const started = Date.now()
+    await expect(runCode({ code: 'import time\ntime.sleep(60)' }, bridge(), { chatId: 'c-setup-stop', signal: stop.signal })).rejects.toThrow('Stopped')
+    expect(Date.now() - started).toBeLessThan(10_000)
   }, 30_000)
 
   it('asks before running code, and "Allow code for this chat" lasts for the chat', async () => {

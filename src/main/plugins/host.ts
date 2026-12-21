@@ -4,7 +4,7 @@ import { isEvolved } from './versions'
 import { recordReach, writeWatchFile, type ReachEntry } from './reach'
 import { recordCall } from './minedTests'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { app, dialog, globalShortcut, Notification, shell } from 'electron'
 import type {
   PluginAppPermission,
@@ -29,7 +29,8 @@ import { installSkills } from '../skills/install'
 import { skillStore } from '../skills/store'
 import { availableModelIds, generate } from '../llm'
 import { mcp, type McpToolResult } from '../mcp/manager'
-import { iconPath, logsDir, pluginDataDir, pluginsDir, pythonExecutable } from '../paths'
+import { iconPath, logsDir, pluginDataKey, pluginDataPath, pluginsDir, pythonExecutable } from '../paths'
+import { moveAside, moveDataToIds } from './dataFolders'
 import { settings } from '../settings'
 import { openChatWindow } from '../windows/chat'
 import { Broker, type BrokerPeer } from './broker'
@@ -37,7 +38,7 @@ import { installPlugin, installRequirements, removePluginFolder } from './instal
 import { confirmPluginInstall, directoryServer, listServers, requestMcpServer, searchDirectory } from './installRequests'
 import { searchMarketplace } from './marketplace'
 import { orderPlugins, readManifest, type PluginManifest } from './manifest'
-import { allows, effectiveGrants, openablePath } from './permissions'
+import { allows, effectiveGrants, openablePath, openTarget } from './permissions'
 import { PluginProcess, type LoadInfo } from './process'
 import { closePluginDialogs, showPluginDialog } from './ui/dialogs'
 import { hudHost } from './ui/hud'
@@ -53,7 +54,8 @@ import {
   renderPanel,
   setPanelOnTop,
   setPanelState,
-  setPanelTitle
+  setPanelTitle,
+  showFile
 } from './ui/panels'
 import { APP_PERMISSIONS as APP_PERMISSION_LABELS, AppExtras, appSpec, pluginApps, realExtrasDeps, windowsOf, type AppPanelHint, type AppSpec } from './apps'
 import { openSettings } from '../windows/settings'
@@ -183,8 +185,7 @@ function turnResult(chatId: string, m: ChatMessage): Record<string, unknown> {
     status: m.status,
     error: m.error ?? null,
     model: m.model ?? null,
-    tools: m.tools ?? [],
-    paused: Boolean(m.toolLimit)
+    tools: m.tools ?? []
   }
 }
 
@@ -208,6 +209,8 @@ class PluginHost extends EventEmitter<{
   private records = new Map<string, PluginRecord>()
   private order: string[] = []
   private ready: Promise<void> | null = null
+  /** The one-time move of data folders to their ids was tried in this run (see moveDataFolders). */
+  private dataMoved = false
   private runtime: PluginRuntimeStatus = { state: 'stopped', pythonPath: pythonExecutable() }
   private changedTimer: NodeJS.Timeout | null = null
   private surfacesTimer: NodeJS.Timeout | null = null
@@ -326,10 +329,25 @@ class PluginHost extends EventEmitter<{
       this.records.set(id, record)
     }
 
-    const valid = [...this.records.values()].filter((r) => r.manifest)
-    // A module's data folder belongs to the plugin that had it first, not to whichever id sorts
-    // first: a plugin installed later with the same module can't take over its data.
-    // Case-blind, because Windows folder names are.
+    // A plugin's data folder is named after its id. Ids that would share one (Notes and notes, notes.pro
+    // and notes_pro) can't be installed together; of two installed before that was refused, the first
+    // keeps it, even while its plugin.json doesn't load, and the other doesn't run.
+    const byFolder = new Map<string, PluginRecord[]>()
+    for (const r of [...this.records.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+      const key = pluginDataKey(r.id)
+      byFolder.set(key, [...(byFolder.get(key) ?? []), r])
+    }
+    for (const [, [first, ...rest]] of byFolder)
+      for (const r of rest) {
+        if (!r.manifest) continue
+        r.problem = `its id would share a data folder with plugin "${first.id}" (ids that differ only in capitals or punctuation share one): uninstall one of them`
+        if (r.process?.running) void this.stopPlugin(r)
+      }
+
+    const valid = [...this.records.values()].filter((r) => r.manifest && !r.problem)
+    // A module belongs to the plugin that had it first, not to whichever id sorts first: a plugin
+    // installed later with the same module can't take over its services or shared data, not even
+    // while the owner's plugin.json doesn't load. Case-blind, because Windows folder names are.
     const owners = settings.get('pluginModules')
     const claims = new Map<string, PluginRecord[]>()
     for (const r of valid.sort((a, b) => a.id.localeCompare(b.id))) {
@@ -338,16 +356,21 @@ class PluginHost extends EventEmitter<{
     }
     const claimed: Record<string, string> = {}
     for (const [name, rs] of claims) {
-      const owner = rs.find((r) => r.id === owners[name]) ?? rs[0]
-      if (owners[name] !== owner.id) claimed[name] = owner.id
+      const recorded = owners[name]
+      const owner = rs.find((r) => r.id === recorded) ?? (recorded && this.records.has(recorded) ? undefined : rs[0])
+      if (owner && recorded !== owner.id) claimed[name] = owner.id
       for (const r of rs) {
         if (r === owner) continue
-        r.problem = `module "${r.manifest!.module}" is already used by plugin "${owner.id}"`
+        r.problem = `module "${r.manifest!.module}" is already used by plugin "${owner?.id ?? recorded}"`
         // It may have been running before the owner came back (an update renamed its module).
         if (r.process?.running) void this.stopPlugin(r)
       }
     }
     if (Object.keys(claimed).length) settings.set({ pluginModules: { ...owners, ...claimed } })
+    if (!this.dataMoved) {
+      this.dataMoved = true
+      this.moveDataFolders({ ...owners, ...claimed }, byFolder)
+    }
     const candidates = valid.filter((r) => !r.problem)
     const versions = Object.fromEntries(candidates.map((r) => [r.manifest!.module, r.manifest!.version]))
     const { order, problems } = orderPlugins(
@@ -358,6 +381,23 @@ class PluginHost extends EventEmitter<{
     const rest = [...this.records.values()].filter((r) => !order.some((o) => o.id === r.id)).map((r) => r.id).sort()
     this.order = [...order.map((o) => o.id), ...rest]
     this.emitChanged()
+  }
+
+  /**
+   * On the first start of this version, before any plugin runs: each installed plugin's data moves from
+   * PluginData/<module> to PluginData/<its id>. Only a module's owner takes its old folder, and only
+   * the first of two ids that share a folder.
+   */
+  private moveDataFolders(owners: Record<string, string>, byFolder: Map<string, PluginRecord[]>): void {
+    const moves: { id: string; module: string }[] = []
+    for (const [name, id] of Object.entries(owners)) {
+      const record = this.records.get(id)
+      if (!record || byFolder.get(pluginDataKey(id))?.[0] !== record) continue
+      // The module's own spelling where plugin.json loads (case matters outside Windows).
+      const module = record.manifest?.module.toLowerCase() === name ? record.manifest.module : name
+      moves.push({ id, module })
+    }
+    for (const problem of moveDataToIds(moves)) this.log('warning', `couldn't move its data to its new folder, will try again next start: ${problem}`)
   }
 
   private grantsOf(record: PluginRecord): PluginPermission[] | null {
@@ -401,7 +441,7 @@ class PluginHost extends EventEmitter<{
         id: record.id,
         name: manifest.name,
         folder: record.folder,
-        dataDir: join(pluginDataDir(), manifest.module),
+        dataDir: pluginDataPath(record.id),
         grants,
         debug: !app.isPackaged,
         watch: writeWatchFile(record.id, manifest.version),
@@ -810,7 +850,17 @@ class PluginHost extends EventEmitter<{
     const grants = { ...settings.get('pluginGrants') }
     delete enabled[id]
     delete grants[id]
-    // Its module is free again (its data folder stays, as it always has).
+    // Its data folder stays, as it always has, except where a plugin installed before such ids were refused
+    // shares its name: that one doesn't get this one's data.
+    const sharing = [...this.records.keys()].filter((other) => pluginDataKey(other) === pluginDataKey(id)).sort()
+    if (sharing.length > 1 && sharing[0] === id) {
+      try {
+        moveAside(pluginDataPath(id))
+      } catch (err) {
+        this.log('warning', `couldn't move the data of uninstalled plugin "${id}" aside: ${(err as Error).message}`)
+      }
+    }
+    // Its module is free again.
     const modules = Object.fromEntries(Object.entries(settings.get('pluginModules')).filter(([, owner]) => owner !== id))
     settings.set({ pluginsEnabled: enabled, pluginGrants: grants, pluginModules: modules })
     forgetStorePlugin(id)
@@ -1078,27 +1128,27 @@ class PluginHost extends EventEmitter<{
   settingsView(id: string) {
     const record = this.records.get(id)
     if (!record?.manifest) throw new Error(`Unknown plugin: ${id}`)
-    return pluginSettings.view(id, record.manifest.module, record.manifest.tunables)
+    return pluginSettings.view(id, record.manifest.tunables)
   }
 
   async saveSettings(id: string, values: Record<string, unknown>) {
     const record = this.records.get(id)
     if (!record?.manifest) throw new Error(`Unknown plugin: ${id}`)
-    const changed = pluginSettings.save(id, record.manifest.module, values, record.manifest.tunables)
+    const changed = pluginSettings.save(id, values, record.manifest.tunables)
     if (Object.keys(changed).length && record.process?.running) {
       await record.process.request('settings.changed', { values: changed }, 30_000).catch((err) => {
         this.log('warning', `settings.changed: ${(err as Error).message}`, record.manifest!.name)
       })
     }
-    return pluginSettings.view(id, record.manifest.module, record.manifest.tunables)
+    return pluginSettings.view(id, record.manifest.tunables)
   }
 
   /** Drops saved values so those declared settings follow their (new) defaults; tells the running plugin. */
   async unsetSettings(id: string, keys: string[]): Promise<void> {
     const record = this.records.get(id)
     if (!record?.manifest || !keys.length) return
-    pluginSettings.unset(id, record.manifest.module, keys)
-    const values = pluginSettings.effective(record.manifest.module, record.manifest.tunables)
+    pluginSettings.unset(id, keys)
+    const values = pluginSettings.effective(id, record.manifest.tunables)
     const changed = Object.fromEntries(keys.filter((k) => k in values).map((k) => [k, values[k]]))
     if (Object.keys(changed).length && record.process?.running)
       await record.process.request('settings.changed', { values: changed }, 30_000).catch(() => undefined)
@@ -1122,7 +1172,7 @@ class PluginHost extends EventEmitter<{
   tunableValue(id: string, key: string): number | boolean | undefined {
     const record = this.records.get(id)
     if (!record?.manifest?.tunables[key]) return undefined
-    return pluginSettings.effective(record.manifest.module, record.manifest.tunables)[key] as number | boolean
+    return pluginSettings.effective(id, record.manifest.tunables)[key] as number | boolean
   }
 
   /** Lets plugins subscribed to app.<topic> know something happened in the app. */
@@ -1196,7 +1246,7 @@ class PluginHost extends EventEmitter<{
     const id = String(p.path ?? '').split(/[\\/]/).filter(Boolean).pop() ?? ''
     const existing = this.records.get(id)
     const plan = await confirmPluginInstall(
-      { id: requester.id, name: manifest.name, dataDir: resolve(pluginDataDir(), manifest.module), mayReadAnywhere: allows(grants, 'filesystem') },
+      { id: requester.id, name: manifest.name, dataDir: pluginDataPath(requester.id), mayReadAnywhere: allows(grants, 'filesystem') },
       p,
       existing?.manifest ? { id, name: existing.manifest.name, version: existing.manifest.version, linked: existing.linked } : undefined
     )
@@ -1438,7 +1488,7 @@ class PluginHost extends EventEmitter<{
     const needAny = (...permissions: PluginPermission[]): void => {
       if (!permissions.some((p) => allows(grants, p))) need(permissions[0])
     }
-    const dataDir = resolve(pluginDataDir(), manifest.module)
+    const dataDir = pluginDataPath(record.id)
     const plugin = { id: record.id, name: manifest.name, icon: record.icon }
     return {
       'app.get_version': () => app.getVersion(),
@@ -1461,10 +1511,23 @@ class PluginHost extends EventEmitter<{
         return null
       },
       'app.open_path': async (p) => {
-        const target = openablePath(String(p.path ?? ''), dataDir, allows(grants, 'filesystem'), allows(grants, 'subprocess'))
-        if (typeof target !== 'string') throw new PermissionDenied(`${manifest.name} ${target.denied}`)
-        const error = await shell.openPath(target)
+        const target = openTarget(String(p.path ?? ''), dataDir, grants)
+        if ('denied' in target) throw new PermissionDenied(`${manifest.name} ${target.denied}`)
+        // Without "network": anything its app could fetch from the internet with (XML, a PDF, a page) opens offline.
+        if ('viewer' in target) {
+          showFile(plugin, target.viewer)
+          return null
+        }
+        const error = await shell.openPath(target.app)
         if (error) throw new Error(error)
+        return null
+      },
+      // LlamaRun's offline viewer: no permission needed, as nothing leaves the computer.
+      'app.show_file': (p) => {
+        const target = openablePath(String(p.path ?? ''), dataDir, allows(grants, 'filesystem'), true)
+        if (typeof target !== 'string') throw new PermissionDenied(`${manifest.name} ${target.denied}`)
+        if (statSync(target).isDirectory()) throw new Error('show_file shows a file: open a folder with open_path')
+        showFile(plugin, target)
         return null
       },
       'llm.get_selected_model': () => (need('llm'), settings.get('selectedModel')),
@@ -1488,13 +1551,6 @@ class PluginHost extends EventEmitter<{
           },
           ephemeral: p.save === false
         })
-        return this.followTurn(record, chatId, String(p.stream ?? ''), done)
-      },
-      'chats.continue': (p) => {
-        need('chats')
-        const chatId = String(p.chat_id ?? '')
-        const done = chatService.continue(chatId)
-        if (!done) throw new Error('That reply has nothing to continue')
         return this.followTurn(record, chatId, String(p.stream ?? ''), done)
       },
       'chats.cancel': (p) => (need('chats'), chatService.cancel(String(p.chat_id ?? '')), null),
@@ -1673,14 +1729,14 @@ class PluginHost extends EventEmitter<{
       'pages.unregister': (p) => this.unregistered(this.surfaceRegistry.removePage(record.id, p.id)),
       'ui.dialog': (p) => showPluginDialog(plugin, p),
       'settings.register': (p) => {
-        const values = pluginSettings.register(record.id, manifest.module, (p.schema as UiNode[]) ?? [])
+        const values = pluginSettings.register(record.id, (p.schema as UiNode[]) ?? [])
         this.emitChanged()
         return values
       },
       // SDK 1.8: declared settings' values at load.
-      'settings.values': () => pluginSettings.effective(manifest.module, manifest.tunables),
+      'settings.values': () => pluginSettings.effective(record.id, manifest.tunables),
       'settings.set': (p) => {
-        pluginSettings.setFromPlugin(record.id, manifest.module, (p.values as Record<string, unknown>) ?? {})
+        pluginSettings.setFromPlugin(record.id, (p.values as Record<string, unknown>) ?? {})
         return null
       }
     }

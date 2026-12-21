@@ -1,6 +1,6 @@
 import type { ChatMessage, MessagePart, ToolPart } from '@shared/types'
 import type { McpToolResult } from '../mcp/manager'
-import { toolResultToText } from '../llm/toolPayload'
+import { keptWhole, toolResultToText } from '../llm/toolPayload'
 
 /**
  * An assistant reply as it happened: the text the model wrote between tool
@@ -52,8 +52,11 @@ export function toolPart(id: string, name: string, server: string, args: Record<
 /** Records how a call ended: its result as text (images left out), or the error it threw. */
 export function finishTool(part: ToolPart, result: McpToolResult | null, error?: string): void {
   part.status = !result || result.isError ? 'error' : 'done'
-  part.result = cut(result ? toolResultToText(result, MAX_STORED_RESULT * 2) : `Tool error: ${error ?? 'failed'}`, MAX_STORED_RESULT)
+  // A sub-agent's answer is kept whole, and later turns read all of it (see replyForModel).
+  part.result = result && keptWhole(result) ? toolResultToText(result) : cut(result ? toolResultToText(result, MAX_STORED_RESULT * 2) : `Tool error: ${error ?? 'failed'}`, MAX_STORED_RESULT)
   if (result?.steps?.length) part.steps = result.steps.slice(0, 200)
+  if (result?.agent) part.agent = result.agent
+  if (result?.session) part.session = result.session
   if (result?.app) part.app = result.app
 }
 
@@ -64,6 +67,17 @@ export function textOf(parts: MessagePart[]): string {
     .map((p) => p.text.trim())
     .filter(Boolean)
     .join('\n\n')
+}
+
+/**
+ * What a reply ends with: its text after the last tool call (the summary a
+ * sub-agent or sub-session hands back), else its last text. A reply without
+ * tool calls is all answer.
+ */
+export function finalText(parts: MessagePart[]): string {
+  const tail = textOf(parts.slice(parts.findLastIndex((p) => p.type === 'tool') + 1))
+  if (tail) return tail
+  return parts.findLast((p): p is Extract<MessagePart, { type: 'text' }> => p.type === 'text' && Boolean(p.text.trim()))?.text.trim() ?? ''
 }
 
 /** A plugin's after-hook rewrote the reply: its text replaces the model's, after the tool calls. */
@@ -86,7 +100,7 @@ export function replyForModel(message: ChatMessage, recall: number | boolean): s
       if (p.type === 'thinking') return ''
       if (p.type === 'steer') return `[the user added while you worked: ${p.text}]`
       const args = p.args && Object.keys(p.args).length ? ` ${JSON.stringify(p.args)}` : ''
-      const outcome = p.result ? `: ${cut(p.result.trim(), limit)}` : ''
+      const outcome = p.result ? `: ${p.agent ? p.result.trim() : cut(p.result.trim(), limit)}` : ''
       return `[earlier tool call ${p.name}${args}${p.status === 'error' ? ' failed' : ''}${outcome}]`
     })
     .filter(Boolean)
@@ -97,4 +111,40 @@ export function replyForModel(message: ChatMessage, recall: number | boolean): s
 export function recallLimits(messages: ChatMessage[]): Map<string, number> {
   const withTools = messages.filter((m) => m.role === 'assistant' && m.parts?.some((p) => p.type === 'tool'))
   return new Map(withTools.map((m, i) => [m.id, i >= withTools.length - RECALL_FULL ? MAX_STORED_RESULT : MAX_RECALLED_RESULT]))
+}
+
+/**
+ * A model turn the server finished after the app was cut off from it, put in
+ * place of what the reply had saved of that turn. A tool call that had already
+ * run keeps its result; the others show as not run (or cut off while running),
+ * and Continue lets the model ask again.
+ */
+export function applySavedTurn(
+  message: ChatMessage,
+  turn: { text: string; thinking: string; toolCalls: { id: string; name: string; args: Record<string, unknown> }[] }
+): void {
+  const parts = (message.parts ??= [])
+  const at = message.round
+  // The calls of this turn the live reply showed, in order. Their ids are the app's own (see runToolCalls),
+  // never the model's, so a call is matched by its place among them, its name and its arguments.
+  const live = at && at.parts <= parts.length ? parts.slice(at.parts).filter((p): p is ToolPart => p.type === 'tool') : []
+  if (at && at.parts <= parts.length) {
+    parts.length = at.parts
+    const last = parts[parts.length - 1]
+    if (last && 'text' in last && last.type !== 'steer') last.text = last.text.slice(0, at.tail)
+  }
+  if (turn.thinking) appendThinking(parts, turn.thinking)
+  if (turn.text) appendText(parts, turn.text)
+  for (const [i, call] of turn.toolCalls.entries()) {
+    const shown = live[i]
+    const before = shown && shown.name === call.name && JSON.stringify(shown.args) === JSON.stringify(trimArgs(call.args)) ? shown : undefined
+    if (before && before.status !== 'running') {
+      parts.push(before)
+      continue
+    }
+    const part = before ?? toolPart(call.id, call.name, 'Llama Run', call.args)
+    finishTool(part, null, before ? 'Llama Run closed while this ran: it may not have finished.' : 'Not run: Llama Run closed first.')
+    parts.push(part)
+  }
+  message.content = textOf(parts)
 }

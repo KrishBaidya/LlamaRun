@@ -106,18 +106,23 @@ export interface InvokeChannels {
   'chats:steer': (chatId: string, id: string) => void
   'chats:unqueue': (chatId: string, id: string) => void
   'chats:queued': (chatId: string) => QueuedMessage[]
+  /** An image a tool returned, as a data: URL; null when it isn't on this PC. */
+  'chats:toolImage': (id: string) => string | null
+  'chats:stopAgent': (chatId: string, agentId: string) => boolean
+  'chats:revealFile': (chatId: string, path: string) => void
   /** Edit one of the user's messages: the chat forks there and replies again; the old branch is kept. */
   'chats:edit': (chatId: string, messageId: string, text: string, undoFiles?: boolean) => void
   /** Show another version of an edited message, with its replies. */
   'chats:switchVersion': (chatId: string, messageId: string, index: number) => void
-  /** Resumes a reply that stopped at the tool-round cap, from where it stopped. */
-  'chats:continue': (chatId: string) => void
   /** Answers the model's request to run a command or script in this chat. */
   'chats:answerApproval': (id: string, answer: ApprovalAnswer) => void
   /** The open run request for a chat, if any. */
   'chats:pendingApproval': (chatId: string) => ApprovalRequest | null
-  /** Puts back the files a reply changed with its file tools. */
-  'chats:undoFiles': (chatId: string, messageId: string) => void
+  /**
+   * Puts back the files a reply (or a background sub-agent's turn) changed with its file tools. When that would
+   * also lose later edits to the same files, nothing changes and they're returned; `confirmed` undoes anyway.
+   */
+  'chats:undoFiles': (chatId: string, messageId: string, confirmed?: boolean) => { later: { path: string; by: string }[] } | undefined
   /** Answers the model's question card with the option picked or the text typed. */
   'chats:answerQuestion': (id: string, text: string) => void
   /** Keeps a suggestion from the review after a task (the skill, or memory number n), or dismisses them all. */
@@ -158,7 +163,7 @@ export interface InvokeChannels {
   'routines:list': () => Routine[]
   'routines:add': (prompt: string, when: string, quiet?: boolean) => Routine[]
   'routines:setQuiet': (id: string, quiet: boolean) => Routine[]
-  'routines:act': (id: string, action: 'pause' | 'resume' | 'remove' | 'run') => Routine[]
+  'routines:act': (id: string, action: 'pause' | 'resume' | 'remove' | 'run' | 'stop') => Routine[]
   'memory:add': (text: string) => MemoryItem[]
   'memory:update': (id: string, text: string) => MemoryItem[]
   'memory:remove': (id: string) => MemoryItem[]
@@ -392,9 +397,11 @@ export const INVOKE_CHANNELS = [
   'chats:steer',
   'chats:unqueue',
   'chats:queued',
+  'chats:toolImage',
+  'chats:stopAgent',
+  'chats:revealFile',
   'chats:edit',
   'chats:switchVersion',
-  'chats:continue',
   'chats:compact',
   'chats:answerApproval',
   'chats:pendingApproval',

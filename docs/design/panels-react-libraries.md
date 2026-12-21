@@ -10,8 +10,8 @@ This design was revised after a Codex review of the first proposal. It is built 
 
 ## Phase 1 (this branch)
 1. **Plugin identity.**
-   - Two plugins never share browser storage. Ids that the old partition name would mangle (`notes.pro` and `notes_pro`) each get a partition named from a hash of the exact id. Plain ids keep their current partition, so existing panel storage is kept.
-   - Python module names are de-duplicated without regard to case, because `PluginData/Notes` and `PluginData/notes` are the same folder on Windows.
+   - Two plugins never share browser storage or a data folder. A plugin's data folder is named after its id (`PluginData/<id>`, lowercase, anything but letters and digits as `-`), as Claude Code names plugin data folders. An id that would share a folder with an installed plugin's (`notes.pro` and `notes_pro`, `Notes` and `notes`) isn't installed. Panels keep the partition name every release has used, so their storage stays; the ids that would share one are the ones refused.
+   - Python module names are de-duplicated without regard to case. A module stays with the plugin that had it first, even while that plugin's plugin.json doesn't load.
 2. **npm libraries in panels.**
    - Bare imports resolve from the plugin's own `node_modules` and nowhere else. No parent folders, no `NODE_PATH`, no tsconfig `paths`, no package `browser` remaps outside the plugin.
    - Every resolved file must be a real file inside the plugin folder after symlinks and junctions are resolved.

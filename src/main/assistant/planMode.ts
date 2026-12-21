@@ -22,7 +22,7 @@ const EXIT_PLAN = 'exit_plan'
  * What a chat in plan mode may still run: read, look up, plan out loud, ask, hand read-only tasks
  * to helpers, ask to leave plan mode, and MCP tools their server marks read-only (readOnlyHint).
  */
-const PLAN_TOOLS = new Set([...READ_ONLY_TOOLS, 'ask_user', 'agent_run', EXIT_PLAN])
+const PLAN_TOOLS = new Set([...READ_ONLY_TOOLS, 'ask_user', 'agent_run', 'agent_message', 'agent_stop', 'session_start', 'session_message', 'session_stop', EXIT_PLAN])
 
 type PlanTool = { name: string; readOnly?: boolean; readOnlyHint?: boolean }
 

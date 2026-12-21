@@ -41,5 +41,13 @@ export function pythonExecutable(): string {
 export const userDataPath = (...parts: string[]): string => join(app.getPath('userData'), ...parts)
 export const pluginsDir = (): string => userDataPath('Plugins')
 export const pluginDataDir = (): string => userDataPath('PluginData')
+/**
+ * The name of a plugin's data folder: its id in lowercase, with anything but letters and digits as
+ * "-" (Claude Code names plugin data folders after the plugin's id the same way). Never its module,
+ * which a plugin installed later could reuse. Ids that give the same name can't be installed together.
+ */
+export const pluginDataKey = (id: string): string => id.toLowerCase().replace(/[^a-z0-9]/g, '-')
+/** A plugin's own data folder (storage, settings, logs), which survives updates. */
+export const pluginDataPath = (id: string): string => join(pluginDataDir(), pluginDataKey(id))
 export const mcpConfigPath = (): string => userDataPath('mcp.json')
 export const logsDir = (): string => userDataPath('logs')

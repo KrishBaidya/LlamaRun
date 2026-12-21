@@ -244,6 +244,17 @@ describe('file tools', () => {
     expect(asked).toHaveLength(1)
   }, 30_000)
 
+  it('run a command as long as it takes, until the reply is stopped', async () => {
+    answerWith('once')
+    const stop = new AbortController()
+    const started = Date.now()
+    setTimeout(() => stop.abort(), 1500)
+    const command = process.platform === 'win32' ? 'Write-Output started; Start-Sleep -Seconds 60' : 'echo started; sleep 60'
+    const out = text(await callBuiltinTool('run_command', { command }, { chatId: 'r5', signal: stop.signal }))
+    expect(out).toContain('(stopped)')
+    expect(Date.now() - started).toBeLessThan(20_000)
+  }, 30_000)
+
   // OpenCode's snapshots and Hermes' /undo: the user's files go back to how they were before the reply.
   it("keep the user's original before a reply changes it, so undo puts it back and removes new files", async () => {
     answerWith('always')

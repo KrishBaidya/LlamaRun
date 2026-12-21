@@ -1,11 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { request, serverUrl, SessionChangedError } from '../server/client'
-import { partialArgs } from '@shared/toolDraft'
+import { DraftArgs, LABEL_KEYS } from '@shared/toolDraft'
 import { clearOldResults, fitRequestImages, keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
 import { JsonObjectStreamParser } from './streamParser'
 import { SupersededResults, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
-import { GenerationError, MAX_TOOL_ROUNDS, toHistory, type GenerateInput, type GenerateOptions, type ToolPause } from './types'
+import { GenerationError, toHistory, type GenerateInput, type GenerateOptions } from './types'
 
 const GENERATE_PATH = '/api/v1/llm/generate'
 export const GENERATE_URL = serverUrl(GENERATE_PATH)
@@ -38,13 +39,6 @@ async function responseError(res: Response): Promise<GenerationError> {
     return new GenerationError(detail || 'You have used all of this month’s cloud model requests.', 'QUOTA_EXCEEDED')
   }
   return new GenerationError(`LlamaRun server returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`)
-}
-
-/** What a cloud pause holds: the conversation so far and the tool calls not yet run. */
-interface CloudPauseState {
-  turns: Turn[]
-  pending: TurnToolCall[]
-  system?: string
 }
 
 /**
@@ -170,8 +164,8 @@ export function toolInputOf(part: CloudStreamPart): { id: string; name?: string;
 /** The request body for one round: structured turns for current servers, the JSON-encoded pairs in `prompt` for older ones. */
 export function cloudBody(turns: Turn[], system: string | undefined, structured: boolean): Record<string, unknown> {
   if (structured) {
-    // `cleared` is ours (see clearOldResults), not part of the wire format.
-    const messages = turns.map((t) => (t.role === 'tool' && t.cleared ? (({ cleared: _, ...rest }) => rest)(t) : t))
+    // `cleared` and `whole` are ours (see clearOldResults), not part of the wire format.
+    const messages = turns.map((t) => (t.role === 'tool' && (t.cleared || t.whole) ? (({ cleared: _c, whole: _w, ...rest }) => rest)(t) : t))
     return { messages, ...(system ? { system } : {}) }
   }
   const pairs = legacyPairs(turns, system)
@@ -197,11 +191,9 @@ export async function generateCloud(
     throw new GenerationError('Not Authenticated. Try Signing In Again!!', 'NOT_AUTHENTICATED')
   }
 
-  const resumed = opts.resume?.backend === 'cloud' ? (opts.resume.state as CloudPauseState) : undefined
-  const turns: Turn[] = resumed ? [...resumed.turns] : toHistory(input, opts.historyChars).map((m) => ({ ...m }))
-  const system = resumed ? resumed.system : opts.system
+  const turns: Turn[] = toHistory(input, opts.historyChars).map((m) => ({ ...m }))
+  const system = opts.system
   const bridge = opts.tools
-  const maxRounds = opts.maxToolRounds ?? MAX_TOOL_ROUNDS
   const superseded = new SupersededResults()
   const runTools = async (calls: TurnToolCall[]): Promise<void> => {
     if (!bridge) return
@@ -221,21 +213,27 @@ export async function generateCloud(
   }
 
   let output = ''
-  if (resumed) await runTools(resumed.pending)
-  if (opts.signal?.aborted) return output
 
   for (let round = 0; ; round++) {
     let structured = structuredSupported
+    // If the app closes mid-turn the server finishes this turn and keeps it under this id; Stop drops it.
+    // Only for a chat reply, which saves the id before the request (onRound) to collect the turn later:
+    // nothing would ever collect a sub-agent's, a summary's or a plugin's, so the server keeps none of those.
+    const requestId = opts.onRound ? randomUUID() : undefined
+    if (requestId) opts.onRound?.(requestId)
+    const dropOnStop = (): void => {
+      if (requestId) dropSavedTurn(requestId)
+    }
+    opts.signal?.addEventListener('abort', dropOnStop, { once: true })
     const bodyFor = (): Record<string, unknown> => {
-      const body: Record<string, unknown> = { ...cloudBody(fitRequestImages(turns), system, structured), model: opts.model }
+      const body: Record<string, unknown> = { ...cloudBody(fitRequestImages(turns), system, structured), model: opts.model, ...(requestId ? { requestId } : {}) }
       // A level only: off/on are Ollama's, and the server takes levels.
       if (opts.thinking && opts.thinking !== 'off' && opts.thinking !== 'on') body.thinking = opts.thinking
       if (opts.source) body.source = opts.source
       if (opts.cacheKey) body.cacheKey = opts.cacheKey
-      // Read each round: the tools can change mid-reply (leaving plan mode). Without a way to pause,
-      // the last round goes without tools so the model has to answer.
+      // Read each round: the tools can change mid-reply (leaving plan mode).
       const tools = bridge ? toolSpecs(bridge.tools) : undefined
-      if (tools?.length && (opts.onPause || round < maxRounds)) body.Tools = tools
+      if (tools?.length) body.Tools = tools
       return body
     }
 
@@ -267,8 +265,8 @@ export async function generateCloud(
 
     // A model can ask for several tools in one step; run them all.
     const toolCalls: CloudToolCall[] = []
-    // Calls still being written, by id: their name and the JSON arguments so far.
-    const drafts = new Map<string, { name?: string; text: string }>()
+    // Calls still being written, by id: their name and what their arguments say so far.
+    const drafts = new Map<string, { name?: string; args: DraftArgs }>()
     let roundText = ''
     const parser = new JsonObjectStreamParser()
     const decoder = new TextDecoder()
@@ -299,11 +297,13 @@ export async function generateCloud(
           }
           const input = toolInputOf(part)
           if (input) {
-            const draft = drafts.get(input.id) ?? { text: '' }
+            let draft = drafts.get(input.id)
+            if (!draft) drafts.set(input.id, (draft = { args: new DraftArgs(LABEL_KEYS) }))
+            const named = !draft.name && Boolean(input.name)
             draft.name ??= input.name
-            draft.text += input.delta
-            drafts.set(input.id, draft)
-            if (draft.name) opts.onToolDraft?.({ id: input.id, name: draft.name, args: partialArgs(draft.text) })
+            // Each piece is read once: a long argument (a whole file) is skipped over, never read again.
+            const changed = draft.args.push(input.delta)
+            if (draft.name && (named || changed)) opts.onToolDraft?.({ id: input.id, name: draft.name, args: { ...draft.args.values } })
             continue
           }
           const call = toolCallOf(part)
@@ -319,18 +319,14 @@ export async function generateCloud(
       throw err
     } finally {
       reader.releaseLock()
+      // Read to the end (or failed): there's nothing left on the server to drop.
+      opts.signal?.removeEventListener('abort', dropOnStop)
     }
 
     if (!toolCalls.length || !bridge) return output
     // What the model said before calling its tools ("Let me open Notepad") stays with the calls.
     const calls = toolCalls.map(withId)
     turns.push({ role: 'assistant', content: roundText, toolCalls: calls })
-    if (round >= maxRounds) {
-      // The turns end with the calls; continuing runs them and adds their results.
-      const state: CloudPauseState = { turns: [...turns], pending: calls, system }
-      opts.onPause?.({ backend: 'cloud', model: opts.model, state } satisfies ToolPause)
-      return output
-    }
     await runTools(calls)
     if (opts.signal?.aborted) return output
     const note = opts.steer?.()
@@ -342,4 +338,51 @@ let callSeq = 0
 /** Backends' call ids can be missing or repeat between rounds; a result must name exactly its call. */
 function withId(call: CloudToolCall): TurnToolCall {
   return { ...call, id: call.id && call.id.length <= 200 ? call.id : `call_${++callSeq}` }
+}
+
+/**
+ * A model turn the server finished after the app was cut off from it (GET /api/v1/llm/generate/:id), read as
+ * the live stream would be: up to the end, or to the model's error, which the live reply would have failed with.
+ */
+export function readSavedTurn(wire: string): { text: string; thinking: string; toolCalls: TurnToolCall[]; error?: string } {
+  let text = ''
+  let thinking = ''
+  const toolCalls: TurnToolCall[] = []
+  for (const part of new JsonObjectStreamParser().push(wire) as CloudStreamPart[]) {
+    if (part.error) return { text, thinking, toolCalls, error: String(part.error) }
+    if (part.done !== undefined && String(part.done).toLowerCase() === 'true') break
+    text += textOf(part)
+    thinking += thinkingOf(part)
+    const call = toolCallOf(part)
+    if (call) toolCalls.push(withId(call))
+  }
+  return { text, thinking, toolCalls }
+}
+
+/** Tells the server to keep nothing of a turn: the user stopped it, or the app has collected it. */
+export function dropSavedTurn(requestId: string): void {
+  void releaseSavedTurn(requestId)
+}
+
+/** The same, and whether the server let it go (false: it couldn't be reached, so try again later). */
+export async function releaseSavedTurn(requestId: string): Promise<boolean> {
+  try {
+    const res = await request(`${GENERATE_PATH}/${encodeURIComponent(requestId)}`, { method: 'DELETE', auth: 'optional', timeoutMs: 10_000 })
+    return res.ok || res.status === 404
+  } catch {
+    return false
+  }
+}
+
+/** Collects a turn the server kept (reading it changes nothing): done, still being finished (try again later), or gone. */
+export async function collectSavedTurn(requestId: string): Promise<{ status: 'done'; wire: string; cut: boolean } | { status: 'running' } | { status: 'gone' }> {
+  const res = await request(`${GENERATE_PATH}/${encodeURIComponent(requestId)}`, { auth: 'required', timeoutMs: 20_000 })
+  if (res.status === 202) return { status: 'running' }
+  // A server error is asked again later; only "not there" means it's gone. Anything else (signed out) waits for the next start.
+  if (res.status >= 500 || res.status === 429) return { status: 'running' }
+  if (res.status !== 404 && !res.ok) throw new Error(`Saved turn: HTTP ${res.status}`)
+  if (!res.ok) return { status: 'gone' }
+  const body = (await res.json().catch(() => null)) as { stream?: unknown; cut?: unknown } | null
+  // cut: the reply was longer than the server keeps, so this is only its start.
+  return typeof body?.stream === 'string' ? { status: 'done', wire: body.stream, cut: body.cut === true } : { status: 'gone' }
 }

@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FoldVertical, GitCompare, ListTodo, Loader2, MessageCircleQuestion, Mic, Pencil, Play, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
-import type { ApprovalAnswer, ApprovalRequest, ChatCompaction, ChatMessage, MessagePart, ToolPart } from '@shared/types'
+import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FoldVertical, GitCompare, GitFork, ListTodo, Loader2, MessageCircleQuestion, Mic, Pencil, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
+import type { AgentRef, ApprovalAnswer, ApprovalRequest, ChatCompaction, ChatMessage, MessagePart, ToolPart } from '@shared/types'
 import { Markdown } from '@/components/LazyMarkdown'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -11,8 +11,10 @@ import { cn } from '@/lib/utils'
 import { PluginButtons, PluginToolCardBody, usePluginToolCard } from '@/components/plugins/surfaces'
 import { AttachmentTile } from './attachments'
 import { McpAppInline } from './McpApp'
+import { ToolImages } from './ToolImages'
+import { SESSION_TOOLS, agentIdOf, agentNote, useAgentPanel, useOpenChat } from './agentPanel'
 import { modelName, useModelCatalog } from './ModelPicker'
-import { formatTokens } from '@shared/text'
+import { formatTokens, withoutImageMarks } from '@shared/text'
 import { BUILTIN_SERVER, argHint, planTitle } from '@shared/planState'
 
 function CopyButton({ text }: { text: string }) {
@@ -235,22 +237,6 @@ function ErrorCallout({ message, onRetry }: { message: ChatMessage; onRetry?: ()
   )
 }
 
-function ToolLimitCallout({ message, onContinue }: { message: ChatMessage; onContinue?: () => void }) {
-  return (
-    <div className="flex items-center gap-2.5 rounded-[12px] border border-border/70 bg-card px-3.5 py-2.5 text-sm">
-      <Wrench className="size-4 shrink-0 text-muted-foreground" />
-      <p className="min-w-0 flex-1 text-muted-foreground">
-        {message.note ?? 'Paused at the tool-call limit'}. Continue picks up where it stopped.
-      </p>
-      {onContinue && (
-        <Button size="sm" variant="outline" onClick={onContinue}>
-          <Play /> Continue
-        </Button>
-      )}
-    </div>
-  )
-}
-
 /** Latest heading from a thinking block (Gemini titles each thought section with **Heading**), falling back to the first line. */
 function thinkingTitle(text: string): string {
   const lines = text.trim().split('\n')
@@ -282,21 +268,35 @@ function ThinkingNote({ text }: { text: string }) {
   )
 }
 
-/** A finished tool call's result in a few words: "142 lines". */
+/** A finished tool call's result in a few words: "142 lines", "2 images". */
 function resultMeta(part: ToolPart): string {
-  if (part.status !== 'done' || !part.result) return ''
+  if (part.status !== 'done') return ''
+  if (part.images?.length) return part.images.length === 1 ? 'image' : `${part.images.length} images`
+  if (!part.result) return ''
   const lines = part.result.split('\n').length
   return lines > 1 ? `${lines} lines` : ''
 }
 
 /** One tool call in a reply, where it happened: a pill with its name and status; its input and result a click away. */
 function ToolCard({ part }: { part: ToolPart }) {
+  const panel = useAgentPanel()
+  const openChat = useOpenChat()
+  const session = openChat && SESSION_TOOLS.includes(part.name) && part.status !== 'error' ? (part.session ?? (typeof part.args?.id === 'string' ? part.args.id : undefined)) : undefined
+  if (session) return <SessionPill part={part} onOpen={() => openChat!(session)} />
+  const agent = panel && (part.name === 'agent_run' || part.name === 'agent_message') ? agentIdOf(part, panel.agents) : undefined
+  return agent ? <AgentPill part={part} onOpen={() => panel!.open(agent)} /> : <ToolPill part={part} />
+}
+
+function ToolPill({ part }: { part: ToolPart }) {
   const [open, setOpen] = useState(false)
   // The plugin that offers the tool may draw its card (SDK 1.6); the details stay a click away.
   const drawn = usePluginToolCard(part)
   const hint = part.name === 'exit_plan' && typeof part.args?.plan === 'string' ? planTitle(part.args.plan) : argHint(part.args)
   const hasArgs = part.args && Object.keys(part.args).length > 0
   const meta = resultMeta(part)
+  // A picture the tool made shows under its pill; computer use's screenshots, one per step, only when opened.
+  const images = part.status === 'done' && part.images?.length ? part.images : undefined
+  const result = part.result && images ? withoutImageMarks(part.result) : part.result
   return (
     <div className="flex max-w-full flex-col items-start gap-1.5">
       <button
@@ -329,6 +329,7 @@ function ToolCard({ part }: { part: ToolPart }) {
           <PluginToolCardBody html={drawn} />
         </div>
       )}
+      {images && !open && !drawn && !part.name.startsWith('computer_') && <ToolImages images={images} />}
       {open && (
         <div className="glass-card flex w-full flex-col gap-1.5 rounded-[12px] px-3 py-2 text-[11.5px]">
           {hasArgs && (
@@ -347,12 +348,92 @@ function ToolCard({ part }: { part: ToolPart }) {
               ))}
             </ol>
           )}
-          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono">{part.result ?? (part.status === 'running' ? 'Running…' : '')}</pre>
+          {images && <ToolImages images={images} large />}
+          {(result || !images) && (
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono">{result ?? (part.status === 'running' ? 'Running…' : '')}</pre>
+          )}
         </div>
       )}
       {part.app && part.status !== 'running' && (
         <div className="glass-card w-full rounded-[12px] p-1.5">
           <McpAppInline id={part.id} app={part.app} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** agent_run, agent_message in the chat window: the sub-agent's name and state; a click opens it in the side panel. */
+function AgentPill({ part, onOpen }: { part: ToolPart; onOpen: () => void }) {
+  const name = typeof part.args?.name === 'string' && part.args.name.trim() ? part.args.name.trim() : argHint(part.args)
+  const calls = part.steps?.length ?? 0
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      title="Open in the side panel"
+      className="glass-chip inline-flex max-w-full min-w-0 items-center gap-[7px] rounded-full py-1 ps-2.5 pe-3 text-left text-[12.5px] text-muted-foreground backdrop-blur-[18px] transition-colors hover:text-foreground"
+    >
+      {part.status === 'running' ? <Loader2 className="size-[13px] shrink-0 animate-spin" /> : part.status === 'error' ? <AlertCircle className="size-[13px] shrink-0 text-destructive" /> : <Bot className="size-[13px] shrink-0" />}
+      <b className="shrink-0 font-medium text-foreground">{part.name === 'agent_message' ? 'Message to agent' : 'Agent'}</b>
+      {name && <span className="min-w-0 truncate">{name}</span>}
+      {part.status === 'done' && calls > 0 && <span className="shrink-0">· {calls} tool call{calls === 1 ? '' : 's'}</span>}
+      <ChevronRight className="size-3 shrink-0" />
+    </button>
+  )
+}
+
+/** session_start, session_message, session_stop in the chat window: what went to the sub-session; a click opens that chat. */
+function SessionPill({ part, onOpen }: { part: ToolPart; onOpen: () => void }) {
+  const text = (key: string): string => (typeof part.args?.[key] === 'string' ? (part.args[key] as string).replace(/\s+/g, ' ').trim() : '')
+  const hint = part.name === 'session_start' ? text('title') || text('task') : part.name === 'session_message' ? text('message') : ''
+  const verb = part.name === 'session_start' ? 'Sub-session' : part.name === 'session_stop' ? 'Stopped sub-session' : 'Message to sub-session'
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      title="Open the sub-session"
+      className="glass-chip inline-flex max-w-full min-w-0 items-center gap-[7px] rounded-full py-1 ps-2.5 pe-3 text-left text-[12.5px] text-muted-foreground backdrop-blur-[18px] transition-colors hover:text-foreground"
+    >
+      {part.status === 'running' ? <Loader2 className="size-[13px] shrink-0 animate-spin" /> : <GitFork className="size-[13px] shrink-0" />}
+      <b className="shrink-0 font-medium text-foreground">{verb}</b>
+      {hint && <span className="min-w-0 truncate">{hint}</span>}
+      <ChevronRight className="size-3 shrink-0" />
+    </button>
+  )
+}
+
+/**
+ * A background sub-agent's or sub-session's answer, back in the main conversation, or (in a
+ * sub-session) what the chat that started it asked: one line, the text a click away.
+ */
+function AgentNote({ agent, text }: { agent: AgentRef; text: string }) {
+  // In a sub-session, what its parent asked is the point of the turn: shown open.
+  const [open, setOpen] = useState(agent.kind === 'parent')
+  const openAgent = useAgentPanel()?.open
+  const openChat = useOpenChat()
+  const isChat = agent.kind === 'session' || agent.kind === 'parent'
+  const openIt = isChat ? openChat && (() => openChat(agent.id)) : openAgent && (() => openAgent(agent.id))
+  const { verb, body } = agentNote(text)
+  return (
+    <div className="w-full max-w-full text-xs text-muted-foreground">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <button type="button" className="flex min-w-0 items-center gap-1.5 text-left hover:text-foreground" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+          {isChat ? <GitFork className="size-3 shrink-0" /> : <Bot className="size-3 shrink-0" />}
+          <span className="min-w-0 truncate">
+            <b className="font-medium text-foreground">{agent.name}</b> {verb}
+          </span>
+          <ChevronDown className={cn('size-3 shrink-0 transition-transform', open && 'rotate-180')} />
+        </button>
+        {openIt && (
+          <button type="button" className="shrink-0 underline-offset-2 hover:text-foreground hover:underline" onClick={openIt}>
+            Open
+          </button>
+        )}
+      </div>
+      {open && body && (
+        <div className="mt-1 border-s border-border ps-3 opacity-90">
+          <Markdown text={body} />
         </div>
       )}
     </div>
@@ -457,19 +538,19 @@ function WorkingNote({ parts, text, drafting }: { parts?: MessagePart[]; text?: 
 
 const AssistantMessage = memo(function AssistantMessage({
   chatId,
+  undoChatId,
   message,
   isLast,
   busy,
   onRetry,
-  onContinue,
   planInPanel
 }: {
   chatId?: string
+  undoChatId?: string
   message: ChatMessage
   isLast: boolean
   busy?: boolean
   onRetry?: () => void
-  onContinue?: () => void
   /** The side panel shows the plan and its to-do list, so the thread leaves them out. */
   planInPanel?: boolean
 }) {
@@ -513,6 +594,8 @@ const AssistantMessage = memo(function AssistantMessage({
               )
             ) : p.type === 'thinking' ? (
               <ThinkingNote key={i} text={p.text} />
+            ) : p.type === 'steer' && p.agent ? (
+              <AgentNote key={i} agent={p.agent} text={p.text} />
             ) : p.type === 'steer' ? (
               <div key={i} className="ms-auto max-w-[80%] rounded-2xl bg-message/70 px-3 py-1.5 text-xs whitespace-pre-wrap wrap-anywhere" title="Sent while the reply was working">
                 {p.text}
@@ -540,7 +623,7 @@ const AssistantMessage = memo(function AssistantMessage({
         </div>
       ) : null}
 
-      {chatId && message.changedFiles?.length && !streaming ? <ChangedFiles chatId={chatId} message={message} /> : null}
+      {(chatId ?? undoChatId) && message.changedFiles?.length && !streaming ? <ChangedFiles chatId={(chatId ?? undoChatId)!} message={message} /> : null}
       {message.undoneFiles ? (
         <p className="text-xs text-muted-foreground italic">
           Undid the changes to {message.undoneFiles} file{message.undoneFiles === 1 ? '' : 's'}.
@@ -549,10 +632,18 @@ const AssistantMessage = memo(function AssistantMessage({
       {chatId && message.suggestions && !streaming && <SuggestionsCard chatId={chatId} message={message} />}
 
       {message.status === 'error' && <ErrorCallout message={message} onRetry={isLast ? onRetry : undefined} />}
-      {message.toolLimit && isLast && <ToolLimitCallout message={message} onContinue={busy ? undefined : onContinue} />}
-      {message.status === 'cancelled' && (
+      {message.status === 'cancelled' && message.interrupted ? (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span className="italic">Interrupted when Llama Run closed</span>
+          {isLast && chatId && !busy && (
+            <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={() => void api.chats.send(chatId, 'Continue')}>
+              Continue
+            </Button>
+          )}
+        </div>
+      ) : message.status === 'cancelled' ? (
         <p className="text-xs text-muted-foreground italic">{message.note ?? 'Stopped'}</p>
-      )}
+      ) : null}
 
       {!streaming && (message.content || isLast) && (
         <div className="flex min-h-7 items-center gap-1 text-[12.5px] font-medium text-muted-foreground">
@@ -578,7 +669,19 @@ const AssistantMessage = memo(function AssistantMessage({
   )
 })
 
-/** The model wants to run something on this PC: allow it once, always, or not at all (like Claude Code). */
+/**
+ * Undoes the file edits of a reply or a background sub-agent's turn. When later edits to the same files
+ * (another reply's, a sub-agent's) would be lost too, it says so and asks first.
+ */
+export async function undoFileChanges(chatId: string, messageId: string): Promise<void> {
+  const asked = await api.chats.undoFiles(chatId, messageId)
+  if (!asked?.later.length) return
+  const name = (p: string): string => p.split(/[\\/]/).pop() ?? p
+  const lines = [...new Set(asked.later.map((l) => `${l.by} changed ${name(l.path)} after this.`))]
+  const ask = `${lines.join('\n')}\n\nUndo puts back each file as it was before, so those later changes are lost too. Undo anyway?`
+  if (window.confirm(ask)) await api.chats.undoFiles(chatId, messageId, true)
+}
+
 /** The user's files a reply changed with its file tools, and the way back. */
 function ChangedFiles({ chatId, message }: { chatId: string; message: ChatMessage }) {
   const [error, setError] = useState<string | null>(null)
@@ -594,8 +697,8 @@ function ChangedFiles({ chatId, message }: { chatId: string; message: ChatMessag
           size="sm"
           variant="ghost"
           className="h-6 px-2 text-xs"
-          title="Put the originals back and remove files this reply created. Changes made by commands or scripts aren't included."
-          onClick={() => api.chats.undoFiles(chatId, message.id).catch((e: unknown) => setError(String(e instanceof Error ? e.message : e)))}
+          title="Undo this reply's file edits."
+          onClick={() => undoFileChanges(chatId, message.id).catch((e: unknown) => setError(String(e instanceof Error ? e.message : e)))}
         >
           <RotateCcw className="size-3" /> Undo file changes
         </Button>
@@ -843,10 +946,10 @@ function CompactionDivider({ compaction }: { compaction: ChatCompaction }) {
  */
 export function MessageList({
   chatId,
+  undoChatId,
   messages,
   busy,
   onRetry,
-  onContinue,
   className,
   compact,
   compaction,
@@ -856,10 +959,14 @@ export function MessageList({
   planInPanel
 }: {
   chatId?: string
+  /**
+   * Without chatId (a sub-agent's transcript): the chat whose Undo file changes buttons these
+   * messages get, and nothing else of the chat's (no editing, no Continue).
+   */
+  undoChatId?: string
   messages: ChatMessage[]
   busy: boolean
   onRetry?: () => void
-  onContinue?: () => void
   className?: string
   compact?: boolean
   compaction?: ChatCompaction
@@ -918,10 +1025,12 @@ export function MessageList({
       <div className={cn('mx-auto flex w-full flex-col', compact ? 'max-w-3xl gap-4 py-3' : 'max-w-[680px] gap-6 pt-[18px] pb-6')}>
         {messages.map((m, i) => (
           <Fragment key={m.id}>
-            {m.role === 'user' ? (
+            {m.role === 'user' && m.agent ? (
+              <AgentNote agent={m.agent} text={m.content} />
+            ) : m.role === 'user' ? (
               <UserMessage message={m} chatId={chatId} busy={busy} changesAfter={changesAfter[i]} planStart={planStarts[i]} />
             ) : (
-              m.repair ? <RepairLine message={m} /> : <AssistantMessage chatId={chatId} message={m} isLast={i === messages.length - 1} busy={busy} onRetry={onRetry} onContinue={onContinue} planInPanel={planInPanel} />
+              m.repair ? <RepairLine message={m} /> : <AssistantMessage chatId={chatId} undoChatId={undoChatId} message={m} isLast={i === messages.length - 1} busy={busy} onRetry={onRetry} planInPanel={planInPanel} />
             )}
             {compaction?.throughMessageId === m.id && <CompactionDivider compaction={compaction} />}
           </Fragment>

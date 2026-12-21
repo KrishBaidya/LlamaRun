@@ -94,7 +94,7 @@ Why a utility process and not the main process: a native crash or hang in the dr
 | `src/main/mcp/manager.ts` (`McpToolResult`) | Keep `image` content parts instead of only text. |
 | `src/main/llm/toolPayload.ts` | New `toolResultParts()` that returns text plus at most one image; `toolResultToText` stays for models without vision. |
 | `src/main/llm/ollama.ts`, `src/main/llm/cloud.ts` | Send tool-result images to vision models (§3). |
-| `src/main/llm/types.ts` | `MAX_TOOL_ROUNDS` becomes per-generation (`maxToolRounds` option); keep 8 for normal chat. |
+| `src/main/llm/types.ts` | No cap on tool rounds (removed later for every chat). |
 | `src/main/settings.ts`, `src/shared/types.ts` | `computerUse` settings. |
 | `src/main/plugins/ui/hud.ts` | Reuse the HUD for a "Llama Run is using Notepad · Stop" pill while a computer turn runs. |
 | `sdk/python/llamarun/` | Later: `llamarun.computer` for plugins behind a new `computer` permission. |
@@ -104,7 +104,7 @@ Why a utility process and not the main process: a native crash or hang in the dr
 These block a good experience with any driver, MCP or SDK:
 
 1. **Screenshots never reach the model.** `toolResultToText()` replaces image parts with `[image image/png]`. For vision models, pass the newest screenshot through: Ollama accepts `images` on messages; the cloud backend needs the tool-result `content` array to carry an `image` part (server change in the cloud service, which is not in this repo). Non-vision models get the text tree only, which is enough for most UIA-accessible apps.
-2. **8 tool rounds is far too few.** A real task ("rename these 5 files in Explorer") takes 20–60 actions. Add `maxToolRounds` per generation: 8 for chat, a setting (default 50) for computer turns. Keep the existing pause/continue for when it's reached.
+2. **8 tool rounds is far too few.** A real task ("rename these 5 files in Explorer") takes 20–60 actions. (The cap is now gone entirely: a reply runs until the model answers or the user stops it.)
 3. **Old observations bloat every request.** Every round resends all earlier tool results. Replace each superseded snapshot in history with a one-line stub (`[window state of Notepad, superseded]`) and keep only the latest full tree and latest image. This keeps request size flat instead of growing with every step, which is the biggest latency factor after step count.
 4. **Tool list size.** Today every MCP tool goes out on every round. The computer tools are offered only when Computer use is on and the turn needs it (setting + a `/computer` command or an intent check like `wantsShell`), so normal chats stay as light as now.
 

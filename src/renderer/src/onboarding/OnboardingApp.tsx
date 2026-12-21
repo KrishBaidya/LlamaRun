@@ -86,7 +86,7 @@ function SignIn({ onDone, onBack }: { onDone: (mode: 'signin' | 'skip') => void;
         <LogIn className="size-7" />
       </span>
       <h2 className="text-[26px] font-bold tracking-[-0.025em]">Sign in for cloud models</h2>
-      <p className="max-w-[40ch] text-muted-foreground">Gemini and OpenAI models run through your Llama Run account. The free plan is included; local models keep working without it.</p>
+      <p className="max-w-[40ch] text-muted-foreground">Cloud models need an account (free plan included). Local models don't.</p>
       {waiting ? (
         <div className="flex flex-col items-center gap-2">
           <span className="flex items-center gap-2 text-sm">
@@ -154,7 +154,7 @@ export function OnboardingApp() {
             </span>
             <h2 className="text-[26px] font-bold tracking-[-0.025em]">It grows with plugins</h2>
             <p className="max-w-[42ch] text-muted-foreground">
-              Plugins add tools, attach sources and panels. Python comes bundled and each plugin’s packages install on their own, so there is nothing else to set up.
+              Plugins add tools and panels. Nothing else to install.
             </p>
             <div className="flex items-center gap-2">
               <button type="button" className={QUIET} onClick={() => setStep(0)}>
@@ -168,7 +168,7 @@ export function OnboardingApp() {
         )}
         {step === 2 && <SignIn onDone={finish} onBack={() => setStep(1)} />}
         <Dots step={step} count={where === 'cloud' ? 3 : 2} />
-        {step === 0 && <p className="text-xs text-muted-foreground">Llama Run shares anonymous usage counts, never your messages or files. You can turn this off in Settings.</p>}
+        {step === 0 && <p className="text-xs text-muted-foreground">Anonymous usage counts only, never your messages or files. Turn off in Settings.</p>}
       </Card>
     </div>
   )

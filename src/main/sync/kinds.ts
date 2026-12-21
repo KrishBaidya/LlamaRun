@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { wentToCloud } from '@shared/chatSync'
-import type { Chat, ChatAttachment, ChatMessage, McpServerConfig, Settings } from '@shared/types'
+import type { Chat, ChatAttachment, ChatMessage, McpServerConfig, Settings, ToolImage } from '@shared/types'
 import { chatService } from '../chats/service'
 import { chatStore } from '../chats/store'
 import { isCloudModel } from '../llm/models'
@@ -45,7 +45,6 @@ export const SYNCED_SETTINGS = [
   'autoCompactPercent',
   'modelContext',
   'computerScreenshots',
-  'computerMaxSteps',
   'tintedGlass'
 ] as const satisfies readonly (keyof Settings)[]
 
@@ -444,9 +443,11 @@ const CHAT_ID = /^[A-Za-z0-9_-]{1,64}$/
 
 /** A message as it syncs: without this device's file paths, edited versions included. */
 function syncedMessage(message: ChatMessage): ChatMessage {
-  const { toolLimit: _t, changedFiles: _c, ...m } = message
+  const { changedFiles: _c, ...m } = message
   return {
     ...m,
+    // Tool images are files on this PC.
+    ...(m.parts?.some((p) => p.type === 'tool' && p.images) ? { parts: m.parts.map((p) => (p.type === 'tool' && p.images ? (({ images: _i, ...rest }) => rest)(p) : p)) } : {}),
     ...(m.attachments ? { attachments: m.attachments.map(({ path: _p, ...a }) => a) } : {}),
     ...(m.versions
       ? { versions: m.versions.map((v) => ({ ...v, ...(v.attachments ? { attachments: v.attachments.map(({ path: _p, ...a }) => a) } : {}), tail: (v.tail ?? []).map(syncedMessage) })) }
@@ -457,7 +458,11 @@ function syncedMessage(message: ChatMessage): ChatMessage {
 /** A chat as it syncs: without what only means something on this device (its folder, kept files, changed files). */
 export function syncedChat(chat: Chat): Chat {
   const { ephemeral: _e, project: _p, ...rest } = chat
-  return { ...rest, messages: chat.messages.map(syncedMessage) }
+  return {
+    ...rest,
+    messages: chat.messages.map(syncedMessage),
+    ...(chat.agents ? { agents: chat.agents.map((a) => ({ ...a, messages: a.messages.map(syncedMessage) })) } : {})
+  }
 }
 
 /** Every message of a chat, edited versions' replies included. */
@@ -489,6 +494,11 @@ export function boundChat(incoming: Chat, local: Chat | undefined): Chat {
   if (local) {
     const changed = new Map(everyMessage(local.messages).filter((m) => m.changedFiles).map((m) => [m.id, m.changedFiles!] as const))
     for (const m of everyMessage(chat.messages)) if (changed.has(m.id)) m.changedFiles = changed.get(m.id)
+    // Tool images this device keeps, relinked by message and call.
+    const images = new Map<string, ToolImage[]>()
+    const withAgents = (c: Chat): ChatMessage[] => [...everyMessage(c.messages), ...(c.agents ?? []).flatMap((a) => a.messages)]
+    for (const m of withAgents(local)) for (const p of m.parts ?? []) if (p.type === 'tool' && p.images) images.set(`${m.id}/${p.id}`, p.images)
+    if (images.size) for (const m of withAgents(chat)) for (const p of m.parts ?? []) if (p.type === 'tool' && images.has(`${m.id}/${p.id}`)) p.images = images.get(`${m.id}/${p.id}`)
   }
   return chat
 }

@@ -50,19 +50,19 @@ export function ComputerPage() {
     <Page>
       <PageHeader
         title="Computer use"
-        description="Let the AI open apps, click, type and press keys on this PC to get things done. It works in the background, so you can keep using your mouse and keyboard."
+        description="The AI can open apps, click and type on this PC, in the background."
       />
       <Card>
         <CardContent className="divide-y py-0">
           <SettingRow
             title="Let the AI use this computer"
-            description="Only in messages you type. It asks before controlling each app, and a card at the top of the screen shows what it's using."
+            description="Only in messages you type. It asks before each app."
           >
             <Switch checked={on} onCheckedChange={(v) => void update({ computerUse: v })} />
           </SettingRow>
           <SettingRow
             title="Send screenshots to the model"
-            description="Local models that can see images also get a screenshot of the window. Slower, but works in apps that don't describe their buttons."
+            description="Slower, but works in more apps."
           >
             <Switch
               checked={settings?.computerScreenshots !== false}
@@ -70,26 +70,7 @@ export function ComputerPage() {
               onCheckedChange={(v) => void update({ computerScreenshots: v })}
             />
           </SettingRow>
-          <SettingRow title="Steps per reply" description="Most actions in one reply before it pauses and asks you to continue.">
-            <Input
-              type="number"
-              min={10}
-              max={500}
-              className="w-20"
-              disabled={!on}
-              key={settings?.computerMaxSteps ?? 50}
-              defaultValue={settings?.computerMaxSteps ?? 50}
-              // Saved on blur: clamping while typing would turn "5" (of "50") into 10.
-              onBlur={(e) => {
-                const n = Math.round(Number(e.target.value))
-                const next = Number.isFinite(n) && n > 0 ? Math.min(500, Math.max(10, n)) : 50
-                if (next !== settings?.computerMaxSteps) void update({ computerMaxSteps: next })
-                else e.target.value = String(next)
-              }}
-              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-            />
-          </SettingRow>
-          <SettingRow title="Stop it" description="Click the card at the top of the screen, press Ctrl+Alt+Esc, or press stop in the chat.">
+          <SettingRow title="Stop it" description="Ctrl+Alt+Esc, or click the card at the top.">
             <kbd className="rounded border px-1.5 py-0.5 font-mono text-2xs">Ctrl+Alt+Esc</kbd>
           </SettingRow>
         </CardContent>
@@ -100,7 +81,7 @@ export function ComputerPage() {
           <CardTitle className="flex items-center gap-2">
             <ShieldCheck className="size-4" /> Always allowed
           </CardTitle>
-          <CardDescription>Apps you chose “Always allow” for. The AI controls these without asking first.</CardDescription>
+          <CardDescription>The AI uses these without asking.</CardDescription>
         </CardHeader>
         <CardContent>
           <AppList
@@ -116,7 +97,7 @@ export function ComputerPage() {
           <CardTitle className="flex items-center gap-2">
             <Ban className="size-4" /> Never control
           </CardTitle>
-          <CardDescription>The AI refuses to touch these apps, for example your password manager or banking app.</CardDescription>
+          <CardDescription>The AI never touches these apps.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           <div className="flex gap-2">

@@ -1,7 +1,7 @@
 import type { GenerationErrorCode, McpToolInfo, ThinkingChoice } from '@shared/types'
 import type { McpToolResult } from '../mcp/manager'
 
-export { toolResultToText } from './toolPayload'
+export { keptWhole, toolResultToText } from './toolPayload'
 
 export class GenerationError extends Error {
   constructor(
@@ -14,7 +14,12 @@ export class GenerationError extends Error {
 
 export interface ToolBridge {
   tools: McpToolInfo[]
-  call(name: string, args: Record<string, unknown>): Promise<McpToolResult>
+  /**
+   * `scope.signal` stops this call (a sub-agent's own stop); otherwise the turn's signal does. `scope.changes`
+   * is the message whose change list (Undo) the call's file edits go in: a background sub-agent's turn has its
+   * own; otherwise they go in the reply's.
+   */
+  call(name: string, args: Record<string, unknown>, scope?: { signal?: AbortSignal; changes?: string }): Promise<McpToolResult>
   /** Tools that must not run at the same time as others (they act on the user's desktop). */
   sequential?(name: string): boolean
 }
@@ -98,20 +103,15 @@ export interface GenerateOptions {
   onTool?: (call: ToolCallInfo) => void
   /** A tool call finished (`result`), or threw (`error`). */
   onToolResult?: (id: string, result: McpToolResult | null, error?: string) => void
+  /** Cloud models: the id of the model turn being asked for, which the server keeps if the app is cut off from it. */
+  onRound?: (requestId: string) => void
   /** MCP tools the model may call. Omit for a plain text completion. */
   tools?: ToolBridge
-  /**
-   * Called when the model still wants tools after MAX_TOOL_ROUNDS. Without it,
-   * the last round is sent with no tools so the model has to answer.
-   */
-  onPause?: (pause: ToolPause) => void
   /**
    * Extra instructions for this generation only (e.g. "replies are read aloud").
    * Not part of the chat history.
    */
   system?: string
-  /** Carries on from a pause: runs the tool calls it was holding, then continues. `input` is ignored. */
-  resume?: ToolPause
   /**
    * Cloud models: the same for every request of one chat (its id), so the
    * provider can route them to the same prompt cache. Not sent when absent.
@@ -121,8 +121,6 @@ export interface GenerateOptions {
   historyChars?: number
   /** Ollama: context window for this request (`num_ctx`), from the model's own size or the user's override. */
   contextTokens?: number
-  /** Most model -> tool -> model rounds before pausing (defaults to MAX_TOOL_ROUNDS). */
-  maxToolRounds?: number
   /** The model can see images: tool results' images (screenshots) are sent along. */
   vision?: boolean
   /** Ollama: token counts for each request of the turn (one per tool round), as Ollama reports them. */
@@ -137,18 +135,4 @@ export interface GenerateOptions {
    * added to the conversation as their message before the next request.
    */
   steer?: () => string | undefined
-}
-
-/** Maximum model -> tool -> model round trips before pausing (or forcing an answer). */
-export const MAX_TOOL_ROUNDS = 8
-
-/**
- * Where a generation stopped at the tool-round cap: the whole conversation so
- * far, including tool results, plus the calls the model asked for next.
- * Continuing from it costs one request, not a rebuild of the context.
- */
-export interface ToolPause {
-  backend: 'cloud' | 'ollama'
-  model: string
-  state: unknown
 }
