@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
@@ -161,15 +161,17 @@ describe('openTarget', () => {
     for (const name of ['report.xml', 'page.html', 'notes.md', 'table.csv', 'doc.pdf', 'photo.png', 'song.mp3', 'clip.mp4', 'readme.txt', 'list.m3u', 'tool.py', 'thing.exe'])
       write(join(data, name), 'x')
     const at = (name: string) => join(data, name)
+    // What opens is the real path (8.3 names expanded, links followed), whatever form it was given in.
+    const real = (path: string) => realpathSync.native(path)
     // Without network: a browser opening XML fetches its stylesheet; Excel can fetch from a CSV; a page loads what it likes.
     for (const name of ['report.xml', 'page.html', 'notes.md', 'table.csv', 'doc.pdf', 'list.m3u', 'tool.py', 'thing.exe'])
-      expect(openTarget(at(name), data, [])).toEqual({ viewer: at(name) })
-    for (const name of ['photo.png', 'song.mp3', 'clip.mp4', 'readme.txt']) expect(openTarget(at(name), data, [])).toEqual({ app: at(name) })
-    expect(openTarget(data, data, [])).toEqual({ app: data })
+      expect(openTarget(at(name), data, [])).toEqual({ viewer: real(at(name)) })
+    for (const name of ['photo.png', 'song.mp3', 'clip.mp4', 'readme.txt']) expect(openTarget(at(name), data, [])).toEqual({ app: real(at(name)) })
+    expect(openTarget(data, data, [])).toEqual({ app: real(data) })
     // With network, as before: documents open in their apps, and what runs needs subprocess.
-    expect(openTarget(at('report.xml'), data, ['network'])).toEqual({ app: at('report.xml') })
+    expect(openTarget(at('report.xml'), data, ['network'])).toEqual({ app: real(at('report.xml')) })
     expect(openTarget(at('page.html'), data, ['network'])).toEqual({ denied: expect.stringMatching(/subprocess/) })
-    expect(openTarget(at('page.html'), data, ['subprocess'])).toEqual({ app: at('page.html') })
+    expect(openTarget(at('page.html'), data, ['subprocess'])).toEqual({ app: real(at('page.html')) })
     // Still only inside its data folder, and never a network path.
     expect(openTarget(join(tmp, 'elsewhere.xml'), data, [])).toEqual({ denied: expect.any(String) })
     expect(openTarget('\\\\server\\share\\a.xml', data, ['filesystem'])).toEqual({ denied: expect.stringMatching(/network/) })
