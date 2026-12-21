@@ -47,19 +47,26 @@ class ToolError(Exception):
 def tool(fn: F) -> F: ...
 @overload
 def tool(
-    *, name: Optional[str] = None, description: Optional[str] = None, parameters: Optional[Dict[str, Any]] = None
+    *, name: Optional[str] = None, description: Optional[str] = None, parameters: Optional[Dict[str, Any]] = None,
+    always_ask: bool = False,
 ) -> Callable[[F], F]: ...
 
 
 def tool(fn: Optional[F] = None, *, name: Optional[str] = None, description: Optional[str] = None,
-         parameters: Optional[Dict[str, Any]] = None):
-    """Offer a plugin method to your models as a tool. Needs the ``tools`` permission."""
+         parameters: Optional[Dict[str, Any]] = None, always_ask: bool = False):
+    """Offer a plugin method to your models as a tool. Needs the ``tools`` permission.
+
+    Like an MCP tool, the model's first call asks the user, who can allow it once or always.
+    ``always_ask=True`` (SDK 1.11) makes it ask on every call, with no "always": for tools that share
+    something private or can't be undone. Nothing a plugin declares makes a tool ask less.
+    """
 
     def mark(f: F) -> F:
         tool_name = name or f.__name__
         if not NAME_PATTERN.match(tool_name):
             raise ValueError(f"tool name {tool_name!r} must be 1-64 letters, digits, '_' or '-'")
-        f.__llamarun_tool__ = {"name": tool_name, "description": description, "parameters": parameters}  # type: ignore[attr-defined]
+        f.__llamarun_tool__ = {"name": tool_name, "description": description, "parameters": parameters,  # type: ignore[attr-defined]
+                               "always_ask": bool(always_ask)}
         return f
 
     return mark(fn) if fn is not None else mark
@@ -157,7 +164,10 @@ def spec(method: Callable[..., Any]) -> Dict[str, Any]:
         schema = {"type": "object", "properties": properties}
         if required:
             schema["required"] = required
-    return {"name": meta["name"], "description": description, "inputSchema": schema}
+    out = {"name": meta["name"], "description": description, "inputSchema": schema}
+    if meta.get("always_ask"):
+        out["alwaysAsk"] = True
+    return out
 
 
 # ------------------------------------------------------------------- calling

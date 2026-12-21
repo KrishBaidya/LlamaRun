@@ -36,26 +36,42 @@ def notify(title: str, message: str) -> None:
     _rpc.call("app.notify", {"title": str(title), "message": str(message)})
 
 
+# ------------------------------------------------------------------ opening and running things
+#
+# Llama Run opens and runs things itself (SDK 1.11): files, links, apps, terminal commands, power actions
+# and Settings pages. Who started the work your code is doing decides what happens, not your plugin:
+#
+# * the user picked your overlay result or typed your /command: it runs (restart, shut down and sign out
+#   still confirm);
+# * the model called your tool: documents, media, folders, http(s)/mailto links and Start-menu apps
+#   without arguments open (without ``network``, links are refused and documents whose apps could
+#   reach the internet show in LlamaRun's viewer); programs, scripts, macro-enabled Office files, other shortcuts, unknown file
+#   types, other links and network paths ask the user every time; terminal commands are approved like
+#   the model's own; lock runs and the other power actions ask;
+# * your plugin on its own (a timer, a thread you started): your permissions decide, as before.
+#
+# Each raises PluginError when it is refused or the user says no.
+
+
 def open_url(url: str) -> None:
-    """Open an ``http(s)`` or ``mailto`` link, with the ``network`` permission (a link carries
-    what's in it off the computer: to a website, or to a webmail site that handles mailto)."""
+    """Open an ``http(s)`` or ``mailto`` link in the user's browser. A link carries what's in it off
+    the computer (to a website, or to a webmail site that handles mailto), so your plugin's own calls
+    and the model's through your tools need the ``network`` permission; the user's pick doesn't."""
     _rpc.call("app.open_url", {"url": str(url)})
 
 
 def open_path(path) -> None:
     """Open a file or folder with its default app (e.g. show your data folder).
 
-    Without the ``filesystem`` permission, only the plugin's data folder and what's
-    in it can be opened (checked after links and junctions).
-
-    With ``network``: folders, documents, images and media (.txt, .md, .csv, .json,
-    .pdf, .png, .mp4…) open in their apps; any other file could run as a program
+    Your plugin's own calls: without the ``filesystem`` permission, only its data folder and what's
+    in it (checked after links and junctions). Folders, documents, images and media (.txt, .md,
+    .csv, .json, .pdf, .png, .mp4…) open in their apps; any other file could run as a program
     (.exe, .py, .ps1, shortcuts, .html…), so it also needs ``subprocess``.
 
-    Without ``network``: folders, images, audio, video and plain text open in their
-    apps. Anything else (.xml, .pdf, .md, .csv, .html…) opens in LlamaRun's viewer
-    (see :func:`show_file`), since its app could reach the internet. The user can
-    open it in its own app from there.
+    Without ``network`` (your own calls and the model's through your tools): folders, images,
+    audio, video and plain text open in their apps. Other documents (.xml, .pdf, .md, .csv,
+    .html…) open in LlamaRun's viewer (see :func:`show_file`), since their apps could reach the
+    internet. The user can open them in their own app from there.
     """
     _rpc.call("app.open_path", {"path": str(Path(path).resolve())})
 
@@ -70,6 +86,85 @@ def show_file(path) -> None:
     plugin's data folder.
     """
     _rpc.call("app.show_file", {"path": str(Path(path).resolve())})
+
+
+def list_apps(refresh: bool = False) -> list:
+    """The Start menu's apps as ``[{"name": ..., "app_id": ...}]`` (cached; ``refresh`` reads them again)."""
+    return list(_rpc.call("app.list_apps", {"refresh": bool(refresh)}) or [])
+
+
+def launch_app(app_id: str, args: str = "") -> None:
+    """Start an app by its Start menu id (from :func:`list_apps`), or a program by path with ``args``."""
+    _rpc.call("app.launch_app", {"app_id": str(app_id), "args": str(args or "")})
+
+
+def run_in_terminal(command: str, shell: str = "powershell") -> None:
+    """Open a terminal window running ``command`` (``shell`` is ``"powershell"`` or ``"cmd"``), so the user sees it."""
+    _rpc.call("app.run_in_terminal", {"command": str(command), "shell": "cmd" if shell == "cmd" else "powershell"})
+
+
+def system_action(action: str) -> None:
+    """``"lock"``, ``"sleep"``, ``"hibernate"``, ``"signout"``, ``"restart"`` or ``"shutdown"`` this PC."""
+    _rpc.call("app.system_action", {"action": str(action)})
+
+
+def open_settings(page: str = "") -> None:
+    """Open a page of Windows Settings by its ``ms-settings:`` name (``"bluetooth"``; empty: Settings' home)."""
+    _rpc.call("app.open_settings", {"page": str(page or "")})
+
+
+def list_windows() -> list:
+    """Open windows, front-most first: ``{"hwnd", "title", "process", "path"}`` each (Llama Run's own aren't listed).
+
+    The plugin's own calls need the "windows" permission; the model may list windows.
+    """
+    return list(_rpc.call("app.list_windows") or [])
+
+
+def focus_window(hwnd: int, title: str = "") -> None:
+    """Bring a window (an ``hwnd`` from :func:`list_windows`) to the front. A model's call asks the user first."""
+    _rpc.call("app.focus_window", {"hwnd": int(hwnd), "title": str(title or "")})
+
+
+def clipboard_sequence() -> int:
+    """A number that changes whenever anything is copied: poll it, then read when it changed. Needs "clipboard"."""
+    return int(_rpc.call("app.clipboard_sequence") or 0)
+
+
+def read_clipboard():
+    """The clipboard's text, or None (no text, or a password manager marked it private).
+
+    The plugin's own calls need "clipboard"; a model's call asks the user every time.
+    """
+    return _rpc.call("app.read_clipboard")
+
+
+def write_clipboard(text: str) -> bool:
+    """Put text on the clipboard. False: another app held it. A model's call asks the user every time."""
+    return _rpc.call("app.write_clipboard", {"text": str(text)}) is not False
+
+
+def paste(text: str) -> None:
+    """Copy ``text`` and press Ctrl+V a moment later, in the window that has focus once your call returns
+    (picking an overlay result hides the overlay first). A model's call asks the user every time."""
+    _rpc.call("app.paste", {"text": str(text)})
+
+
+def empty_recycle_bin() -> None:
+    """Empty the Recycle Bin; Windows asks the user first. The plugin's own calls need "filesystem"."""
+    _rpc.call("app.empty_recycle_bin")
+
+
+def shell_icon(target, size: int = 48):
+    """The icon Explorer shows for a path or ``shell:AppsFolder\\<app id>``, as PNG bytes (None: it has none).
+
+    Only draws a picture, so nothing asks; a path outside the plugin's data folder needs "filesystem".
+    """
+    data = _rpc.call("app.shell_icon", {"target": str(target), "size": int(size)})
+    if not data:
+        return None
+    import base64
+    return base64.b64decode(data)
 
 
 def report_failure(kind: str, detail: str = "") -> None:

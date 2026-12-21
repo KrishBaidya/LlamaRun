@@ -312,10 +312,14 @@ export function repin(requirements: string, name: string, version: string): stri
 }
 
 /** Whether the failure can be tried again to prove an upgrade (a read-only tool with its arguments kept). */
-export async function canRetry(p: Pick<PluginInfo, 'folder'>, failure: Pick<PluginHealthEvent, 'part' | 'args'>): Promise<{ tool: string; args: Record<string, unknown> } | null> {
+export async function canRetry(
+  p: Pick<PluginInfo, 'folder'>,
+  failure: Pick<PluginHealthEvent, 'part' | 'args' | 'caller' | 'allowed'>
+): Promise<{ tool: string; args: Record<string, unknown>; caller?: 'user' | 'model'; allowed?: string[] } | null> {
   const tool = failure.part?.startsWith('tool ') ? failure.part.slice(5) : null
   if (!tool || !failure.args) return null
-  return (await isReadOnlyTool(p.folder, tool)) ? { tool, args: failure.args } : null
+  // Tried again as the call it was: the model's (or the user's), with what the user allowed for it.
+  return (await isReadOnlyTool(p.folder, tool)) ? { tool, args: failure.args, caller: failure.caller, allowed: failure.allowed } : null
 }
 
 // ---------------------------------------------------------------- PyPI

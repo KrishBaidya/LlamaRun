@@ -5,7 +5,7 @@ import type { PluginAppPermission, PluginPermission } from '@shared/types'
 import { isPermission } from './permissions'
 
 /** SDK version this app provides. Keep in sync with llamarun.__version__ and sdk/python/pyproject.toml. */
-export const SDK_VERSION = '1.10'
+export const SDK_VERSION = '1.11'
 
 export const APP_PERMISSION_IDS = ['always_on_top', 'shortcut', 'notifications', 'tray'] as const satisfies readonly PluginAppPermission[]
 

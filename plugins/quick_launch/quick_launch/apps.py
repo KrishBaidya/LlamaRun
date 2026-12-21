@@ -1,24 +1,24 @@
 """Installed apps: what the Start menu lists, desktop programs and Store apps alike.
 
-Windows' ``Get-StartApps`` lists every Start menu entry with an app id that
-``shell:AppsFolder`` can open, which launches both kinds the same way. The
-list is read in the background and cached, so searching never waits on it.
+Llama Run reads the Start menu (``app.list_apps``) and starts its apps
+(``app.launch_app``): every entry has an app id that ``shell:AppsFolder`` can
+open, which launches both kinds the same way. The list is read in the
+background and cached, so searching never waits on it.
 """
 
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
+from llamarun import app as _app
+
 from . import fuzzy
 
 REFRESH_SECONDS = 15 * 60
-_NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
 
 # Entries that are noise in a launcher.
 _SKIP = ("uninstall", "readme", "release notes", "documentation", "help and support", "website")
@@ -57,22 +57,14 @@ def parse_start_apps(raw: str) -> List[App]:
 
 
 def read_start_apps() -> List[App]:
-    """Ask Windows for the Start menu's apps (takes a second or two)."""
-    out = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-         "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress"],
-        capture_output=True, timeout=60, creationflags=_NO_WINDOW,
-    )
-    return parse_start_apps(out.stdout.decode("utf-8", "replace"))
+    """The Start menu's apps, as Llama Run reads them (takes a second or two the first time)."""
+    listed = _app.list_apps(refresh=True)
+    return parse_start_apps(json.dumps([{"Name": a.get("name"), "AppID": a.get("app_id")} for a in listed if isinstance(a, dict)]))
 
 
-def launch(app: App, *, admin: bool = False) -> None:
-    """Open an app by its Start menu id."""
-    target = f"shell:AppsFolder\\{app.app_id}"
-    if admin and not app.is_store_app:
-        os.startfile(target, "runas")
-    else:
-        os.startfile(target)
+def launch(app: App) -> None:
+    """Start an app by its Start menu id. Llama Run starts it: who asked (the user, the model) decides whether it asks first."""
+    _app.launch_app(app.app_id)
 
 
 class AppIndex:

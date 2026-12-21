@@ -299,7 +299,7 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
       : options.computer && isComputerTool(name)
         ? computer.call(name, args, { chatId: options.chatId, screenshots: options.computer.screenshots })
         : fromPlugins.has(name)
-          ? pluginHost.callModelTool(name, args)
+          ? pluginHost.callModelTool(name, args, { chatId: options.chatId, signal: options.signal })
           : name === RUN_CODE
             ? runCode(args, { tools: reachable().filter((t) => t.name !== RUN_CODE), call: inScope }, { chatId: options.chatId, project: options.project, signal })
             : name === BUNDLE_INSTALL

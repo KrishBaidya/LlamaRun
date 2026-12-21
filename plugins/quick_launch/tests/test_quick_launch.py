@@ -1,3 +1,4 @@
+import base64
 import json
 import math
 import sys
@@ -14,7 +15,6 @@ from quick_launch import calc, fuzzy, icons, system, web  # noqa: E402
 from quick_launch.apps import App, AppIndex, parse_start_apps  # noqa: E402
 from quick_launch.clipboard import ClipboardHistory  # noqa: E402
 from quick_launch.files import FileIndex, icon_for, walk  # noqa: E402
-from quick_launch.winapi import Window  # noqa: E402
 
 
 # --------------------------------------------------------------------- fuzzy
@@ -182,12 +182,38 @@ def test_system_commands_and_settings_pages_are_found_by_name():
 # --------------------------------------------------------------------- the plugin
 
 class FakeApp:
+    """Llama Run's side: records calls; ``refuse`` makes a core action fail as when the user says no."""
+
     def __init__(self):
         self.calls = []
+        self.refuse = set()
+        #: What Llama Run's clipboard holds, and what was written to it.
+        self.clipboard = {"seq": 1, "text": None, "written": []}
+        self.windows = [{"hwnd": 1, "title": "Inbox - Outlook", "process": "olk.exe", "path": "C:/Apps/olk.exe"},
+                        {"hwnd": 2, "title": "README.md - Notepad", "process": "notepad.exe", "path": ""}]
 
     def transport(self, method, params):
         self.calls.append((method, params))
-        return {"permissions.granted": ["search", "tools", "commands", "subprocess", "native", "filesystem", "clipboard"]}.get(method)
+        if method in self.refuse:
+            raise RuntimeError("The user didn't allow it. Ask them how to continue.")
+        clip = self.clipboard
+        if method in ("app.write_clipboard", "app.paste"):
+            clip["written"].append(params["text"])
+            clip.update(seq=clip["seq"] + 1, text=params["text"])
+            return True
+        return {"permissions.granted": ["search", "tools", "commands", "filesystem", "clipboard", "windows"],
+                "app.list_apps": [{"name": "Notepad", "app_id": "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"}],
+                "app.list_windows": self.windows, "app.clipboard_sequence": clip["seq"], "app.read_clipboard": clip["text"],
+                "app.shell_icon": base64.b64encode(TINY_PNG).decode("ascii")}.get(method)
+
+    def made(self, method):
+        """The params (without the origin) of each call to ``method``."""
+        return [{k: v for k, v in p.items() if k != "origin"} for m, p in self.calls if m == method]
+
+    def core(self):
+        """The core actions asked for, in order: (method, params without the origin)."""
+        return [(m, {k: v for k, v in p.items() if k != "origin"}) for m, p in self.calls
+                if m in ("app.open_path", "app.open_url", "app.launch_app", "app.run_in_terminal", "app.system_action", "app.open_settings")]
 
 
 @pytest.fixture
@@ -200,30 +226,16 @@ def plugin(monkeypatch, tmp_path):
     monkeypatch.setattr(storage, "set", lambda k, v: store.__setitem__(k, v))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     from quick_launch import plugin as P
-    from quick_launch import winapi
-
-    clipboard = {"seq": 1, "text": None, "written": []}
-    monkeypatch.setattr(winapi, "read_clipboard_text", lambda: clipboard["text"])
-    monkeypatch.setattr(winapi, "clipboard_sequence", lambda: clipboard["seq"])
-
-    def write(text):
-        clipboard["written"].append(text)
-        clipboard.update(seq=clipboard["seq"] + 1, text=text)
-        return True
-
-    monkeypatch.setattr(winapi, "write_clipboard_text", write)
-    monkeypatch.setattr(winapi, "list_windows", lambda skip_pid=None: [Window(1, "Inbox - Outlook", "olk.exe", "C:/Apps/olk.exe"),
-                                                                        Window(2, "README.md - Notepad", "notepad.exe")])
     extracted = []
-    monkeypatch.setattr(P, "IconCache", lambda folder: icons.IconCache(tmp_path / "icons", extract=lambda src: extracted.append(src) or TINY_PNG,
-                                                                         init=lambda: None))
-    focused = []
-    monkeypatch.setattr(winapi, "focus_window", lambda h: focused.append(h) or True)
+    monkeypatch.setattr(P, "IconCache", lambda folder: icons.IconCache(tmp_path / "icons", extract=lambda src: extracted.append(src) or TINY_PNG))
     launched = []
-    monkeypatch.setattr(P, "launch", lambda a, **k: launched.append(a.name))
+    from quick_launch import apps as A
+    real_launch = A.launch
+    monkeypatch.setattr(P, "launch", lambda a: (launched.append(a.name), real_launch(a)))
     opened = []
-    monkeypatch.setattr(P.app, "open_url", lambda url: opened.append(url))
-    monkeypatch.setattr(P.app, "open_path", lambda path: opened.append(path))
+    real_open_url, real_open_path = P.app.open_url, P.app.open_path
+    monkeypatch.setattr(P.app, "open_url", lambda url: (opened.append(url), real_open_url(url)))
+    monkeypatch.setattr(P.app, "open_path", lambda path: (opened.append(path), real_open_path(path)))
     monkeypatch.setattr(P.AppIndex, "refresh", lambda self, wait=False: None)
     monkeypatch.setattr(P.ClipboardHistory, "start", lambda self, interval=0.7: None)
     (tmp_path / "Documents").mkdir()
@@ -236,7 +248,7 @@ def plugin(monkeypatch, tmp_path):
                     App("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")]
     p.apps._loaded_at = 1e18
     p.extracted = extracted
-    p.fake, p.clipboard, p.launched, p.opened, p.focused = fake, clipboard, launched, opened, focused
+    p.fake, p.clipboard, p.launched, p.opened = fake, fake.clipboard, launched, opened
     yield p
     _rpc.set_transport(None)
     ui._reset()
@@ -300,7 +312,7 @@ def test_windows_files_clipboard_and_shell_prefixes(plugin, monkeypatch):
     wins = plugin.search("<")
     assert [r.title for r in wins] == ["Inbox - Outlook", "README.md - Notepad"]
     pick(plugin.search("outlook"), "Inbox")
-    assert plugin.focused == [1]
+    assert [c["hwnd"] for c in plugin.fake.made("app.focus_window")] == [1]
 
     files = plugin.search("f quarterly")
     assert files[0].title == "Quarterly report.docx" and files[0].primary
@@ -317,22 +329,22 @@ def test_windows_files_clipboard_and_shell_prefixes(plugin, monkeypatch):
     top.on_select()
     assert pastes == ["hello there"]
 
-    ran = []
-    monkeypatch.setattr(plugin.__class__, "run_in_terminal", lambda self, cmd: ran.append(cmd))
     top = plugin.search("> git status")[0]
     assert top.title == "git status" and top.primary and "PowerShell" in top.subtitle
     top.on_select()
-    assert ran == ["git status"]
+    assert plugin.fake.core()[-1] == ("app.run_in_terminal", {"command": "git status", "shell": "powershell"})
 
 
-def test_system_commands_ask_before_restarting(plugin, monkeypatch):
-    asked, ran = [], []
+def test_system_commands_and_settings_are_done_by_llama_run(plugin, monkeypatch):
+    asked = []
     monkeypatch.setattr(ui, "confirm", lambda *a, **k: asked.append(a[0]) or False)
-    restart = system.command("restart")
-    monkeypatch.setattr(system, "COMMANDS", [c if c.id != "restart" else system.Command(
-        "restart", "Restart", restart.description, "rotate-cw", lambda: ran.append("restart"), restart.aliases, True) for c in system.COMMANDS])
     pick(plugin.search("restart"), "Restart")
-    assert asked == ["Restart?"] and ran == []
+    pick(plugin.search("lock"), "Lock")
+    pick(plugin.search("bluetooth"), "Bluetooth")
+    # Llama Run confirms a restart itself (the plugin no longer asks, or runs shutdown.exe).
+    assert asked == []
+    assert plugin.fake.core() == [("app.system_action", {"action": "restart"}), ("app.system_action", {"action": "lock"}),
+                                  ("app.open_settings", {"page": "bluetooth"})]
 
 
 def test_features_can_be_turned_off(plugin):
@@ -341,6 +353,14 @@ def test_features_can_be_turned_off(plugin):
     assert all(r.title != "Notepad" or "Switch" in r.subtitle for r in results)
     assert not any(r.title.startswith("Search Google") for r in results)
     assert not any(r.primary for r in plugin.search("2+2"))
+    # Off means off for the prefixes too: Enter asks the model rather than running a command or pasting.
+    plugin.clips.add("hello there")
+    for text in ("> git status", "<", "f quarterly", "clip", "clip hel"):
+        assert not any(r.primary for r in plugin.search(text)), text
+
+
+def test_enter_opens_the_top_match_still_applies_to_prefixes_when_on(plugin):
+    assert plugin.search("> dir")[0].primary and plugin.search("<")[0].primary and plugin.search("f quarterly")[0].primary
 
 
 def test_model_tools(plugin, monkeypatch):
@@ -356,28 +376,102 @@ def test_model_tools(plugin, monkeypatch):
     assert plugin.web_search("cats", site="yt").endswith("search_query=cats")
     with pytest.raises(llamarun.ToolError):
         plugin.web_search("cats", site="altavista")
-    with pytest.raises(llamarun.ToolError):
-        plugin.open_url("not a url")
     assert plugin.list_windows()[0] == {"title": "Inbox - Outlook", "program": "olk.exe"}
-    assert plugin.switch_to_window("notepad") == "Switched to “README.md - Notepad”." and plugin.focused == [2]
-
-    answers = iter([False, True])
-    monkeypatch.setattr(ui, "confirm", lambda *a, **k: next(answers))
-    plugin.clips.add("secret-ish")
-    with pytest.raises(llamarun.ToolError, match="not to share"):
-        plugin.clipboard_history()
-    assert plugin.clipboard_history() == ["secret-ish"]
-
-    ran = []
-    monkeypatch.setattr(plugin.__class__, "run_in_terminal", lambda self, cmd: ran.append(cmd))
-    monkeypatch.setattr(ui, "confirm", lambda *a, **k: False)
-    with pytest.raises(llamarun.ToolError, match="said no"):
-        plugin.run_in_terminal_window("rm -rf /")
-    assert ran == []
-    with pytest.raises(llamarun.ToolError, match="said no"):
-        plugin.system_command("shutdown")
+    assert plugin.switch_to_window("notepad") == "Switched to “README.md - Notepad”." and [c["hwnd"] for c in plugin.fake.made("app.focus_window")] == [2]
+    assert plugin.open_windows_settings("wifi") == "Opened Wi-Fi settings."
+    assert plugin.run_in_terminal_window("git log") == "Started it in a terminal window; its output shows there."
+    assert plugin.system_command("lock") == "Done: Lock."
     with pytest.raises(llamarun.ToolError, match="lock"):
         plugin.system_command("explode")
+    # Every one of them went to Llama Run, which decides whether to ask.
+    assert plugin.fake.core() == [
+        ("app.launch_app", {"app_id": "Spotify.exe", "args": ""}),
+        ("app.open_url", {"url": "https://www.youtube.com/results?search_query=cats"}),
+        ("app.open_settings", {"page": "network-wifi"}),
+        ("app.run_in_terminal", {"command": "git log", "shell": "powershell"}),
+        ("app.system_action", {"action": "lock"}),
+    ]
+
+
+def test_opening_files_and_links_is_left_to_llama_run(plugin):
+    # Llama Run's own open_file and open_url tools do it, deciding by what the file is (a .pif asks).
+    tools = {t["name"]: t for t in (llamarun.tools.spec(getattr(plugin, n)) for n in dir(plugin)
+                                    if getattr(getattr(plugin, n, None), "__llamarun_tool__", None))}
+    assert "open_file" not in tools and "open_url" not in tools
+    assert tools["clipboard_history"].get("alwaysAsk") is True
+    assert not any(t.get("alwaysAsk") for name, t in tools.items() if name != "clipboard_history")
+    manifest = json.loads((HERE.parent / "plugin.json").read_text(encoding="utf-8"))
+    assert "subprocess" not in manifest["permissions"]
+    assert set(manifest["contributes"]["tools"]) == set(tools)
+
+
+def test_the_plugin_never_starts_programs_itself():
+    source = "\n".join(p.read_text(encoding="utf-8") for p in (HERE.parent / "quick_launch").glob("*.py"))
+    for banned in ("subprocess", "os.startfile", "Popen", "_RISKY_EXTENSIONS", "ShellExecute"):
+        assert banned not in source, banned
+
+
+def test_the_plugin_runs_no_native_code():
+    # Windows, the clipboard, pasting, the Recycle Bin and icons are Llama Run's calls (llamarun.app).
+    manifest = json.loads((HERE.parent / "plugin.json").read_text(encoding="utf-8"))
+    assert "native" not in manifest["permissions"]
+    assert {"clipboard", "windows"} <= set(manifest["permissions"])
+    source = "\n".join(p.read_text(encoding="utf-8") for p in (HERE.parent / "quick_launch").glob("*.py"))
+    for banned in ("ctypes", "WinDLL", "keybd_event"):
+        assert banned not in source, banned
+
+
+def test_clipboard_history_reads_through_llama_run(plugin):
+    plugin.clipboard.update(seq=7, text="copied elsewhere")
+    assert plugin.clips.poll() is True
+    assert plugin.clips.items[0].text == "copied elsewhere"
+    called = [m for m, _ in plugin.fake.calls]
+    assert "app.clipboard_sequence" in called and "app.read_clipboard" in called
+
+
+def test_picking_a_clip_has_llama_run_paste_it(plugin):
+    plugin.clips.add("hello there")
+    plugin.search("clip hello")[0].on_select()
+    assert plugin.fake.made("app.paste") == [{"text": "hello there"}]
+
+
+def test_window_list_and_icons_come_from_llama_run(plugin):
+    assert [w.title for w in plugin.windows()] == ["Inbox - Outlook", "README.md - Notepad"]
+    assert ("app.list_windows", {}) in [(m, {k: v for k, v in p.items() if k != "origin"}) for m, p in plugin.fake.calls]
+    # The plugin's own icon cache asks Llama Run to draw them (no prompt: it only draws a picture).
+    assert icons.shell_icon("shell:AppsFolder\\x!App") == TINY_PNG
+    assert plugin.fake.made("app.shell_icon") == [{"target": "shell:AppsFolder\\x!App", "size": icons.SIZE}]
+
+
+def test_model_clipboard_and_window_tools_go_through_llama_run(plugin):
+    plugin.copy_to_clipboard("from the model")
+    assert plugin.fake.made("app.write_clipboard") == [{"text": "from the model"}]
+    plugin.fake.refuse = {"app.write_clipboard", "app.focus_window"}
+    with pytest.raises(llamarun.ToolError, match="didn't allow"):
+        plugin.copy_to_clipboard("again")
+    with pytest.raises(llamarun.ToolError, match="didn't allow"):
+        plugin.switch_to_window("outlook")
+
+
+def test_a_refusal_from_llama_run_goes_back_to_the_model(plugin):
+    plugin.fake.refuse = {"app.system_action", "app.run_in_terminal"}
+    with pytest.raises(llamarun.ToolError, match="didn't allow"):
+        plugin.system_command("shutdown")
+    with pytest.raises(llamarun.ToolError, match="didn't allow"):
+        plugin.run_in_terminal_window("rm -rf /")
+
+
+def test_clipboard_history_is_shared_without_a_prompt_of_its_own(plugin, monkeypatch):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: pytest.fail("Llama Run asks for this tool every time"))
+    assert plugin.clipboard_history() == []
+    plugin.clips.add("secret-ish")
+    assert plugin.clipboard_history() == ["secret-ish"]
+
+
+def test_apps_come_from_llama_run(plugin):
+    from quick_launch.apps import read_start_apps
+    assert read_start_apps() == [App("Notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App")]
+    assert ("app.list_apps", {"refresh": True}) in plugin.fake.calls
 
 
 def test_commands_answer_in_markdown(plugin):
@@ -403,14 +497,9 @@ def test_png_encoder_writes_a_valid_rgba_image():
     assert icons.data_url(data).startswith("data:image/png;base64,")
 
 
-def test_unpremultiply_restores_colour_and_makes_alphaless_icons_opaque():
-    assert icons.unpremultiply(bytes([50, 50, 50, 128])) == bytes([99, 99, 99, 128])
-    assert icons.unpremultiply(bytes([10, 20, 30, 0])) == bytes([10, 20, 30, 255])
-
-
 def test_icon_cache_extracts_once_in_the_background_and_keeps_icons_on_disk(tmp_path):
     asked = []
-    cache = icons.IconCache(tmp_path, extract=lambda src: asked.append(src) or (None if "broken" in src else TINY_PNG), init=lambda: None)
+    cache = icons.IconCache(tmp_path, extract=lambda src: asked.append(src) or (None if "broken" in src else TINY_PNG))
     assert cache.get("app:x", "shell:x") is None  # not ready yet: the result shows its Lucide icon
     cache.get("app:x", "shell:x")
     cache.get("app:broken", "broken")
@@ -418,7 +507,7 @@ def test_icon_cache_extracts_once_in_the_background_and_keeps_icons_on_disk(tmp_
     assert cache.get("app:x").startswith("data:image/png;base64,")
     assert cache.get("app:broken") is None
     assert asked == ["shell:x", "broken"]
-    again = icons.IconCache(tmp_path, extract=lambda src: pytest.fail("should come from disk"), init=lambda: None)
+    again = icons.IconCache(tmp_path, extract=lambda src: pytest.fail("should come from disk"))
     assert again.get("app:x") == cache.get("app:x")
 
 

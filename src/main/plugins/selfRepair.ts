@@ -598,7 +598,7 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
     const { readFileSync } = await import('node:fs')
     const files = filesFromReply(p.folder, context.views, reply, (f) => readFileSync(f, 'utf8'))
     const tool = failure.part?.startsWith('tool ') ? failure.part.slice(5) : undefined
-    const rerun = tool && failure.args && (await isReadOnlyTool(p.folder, tool)) ? { tool, args: failure.args } : undefined
+    const rerun = tool && failure.args && (await isReadOnlyTool(p.folder, tool)) ? { tool, args: failure.args, caller: failure.caller, allowed: failure.allowed } : undefined
     const { evolvePlugin } = await import('./evolve')
     const result = await evolvePlugin({
       plugin: id,
@@ -900,7 +900,7 @@ export async function upgradeLibrary(id: string, module: string, failure?: Plugi
       info = pluginHost.list.find((x) => x.id === id)
     }
     const works = !broken(info) && (!retry || (await pluginHost
-      .callModelTool(retry.tool, retry.args)
+      .callModelTool(retry.tool, retry.args, undefined, retry)
       .then((r) => !r.isError && (r.content as { type?: string; text?: string }[]).some((c) => c.type !== 'text' || (!!c.text?.trim() && !/^(null|None|\{\}|\[\]|""|'')$/.test(c.text.trim()))))
       .catch(() => false)))
     if (!works) {

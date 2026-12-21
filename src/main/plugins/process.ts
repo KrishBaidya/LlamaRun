@@ -18,7 +18,7 @@ export interface LoadInfo {
   hooks: string[]
   services: string[]
   /** Tools for models (@llamarun.tool), offered when the plugin has the "tools" permission. */
-  tools: { name: string; description: string; inputSchema: Record<string, unknown> }[]
+  tools: { name: string; description: string; inputSchema: Record<string, unknown>; alwaysAsk?: boolean }[]
   subscriptions: string[]
   pythonVersion: string
   sdkVersion: string

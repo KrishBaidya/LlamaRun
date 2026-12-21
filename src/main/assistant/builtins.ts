@@ -23,6 +23,8 @@ import { cut, skillsDir, skillStore, skillWorkspace } from '../skills/store'
 import { approvals, askApproval } from './approval'
 import { recordChange } from './fileChanges'
 import { decide, proposeRules } from './commandRules'
+import { performAction, type CoreAction } from '../coreActions'
+import { approveToolCall, builtinToolKey } from '../plugins/toolPermissions'
 
 /**
  * Tools Llama Run itself gives the model, next to the MCP servers' and plugins':
@@ -358,6 +360,22 @@ const PLUGIN_TOOLS: McpToolInfo[] = [
   )
 ]
 
+/** Opening things on the PC goes through Llama Run's core actions (coreActions): each tool asks on first use, like a plugin tool. */
+const OPEN_TOOLS: McpToolInfo[] = [
+  tool(
+    'open_file',
+    'Open a file or folder on the user\'s PC with its default app (a folder opens in File Explorer). Documents, media and folders open; a program, script, macro-enabled Office file, shortcut outside the Start menu or a file of an unknown type asks the user every time.',
+    { path: { type: 'string', description: 'The full path.' } },
+    ['path']
+  ),
+  tool(
+    'open_url',
+    'Open a link in the user\'s browser (http, https or mailto). Other kinds of links ask the user every time.',
+    { url: { type: 'string', description: 'The address, such as https://example.com.' } },
+    ['url']
+  )
+]
+
 const INSTALL_TOOLS: McpToolInfo[] = [
   tool('skills_refresh', 'Rescan the Skills folder after installing or changing a skill, and list what is installed.', {}, [])
 ]
@@ -379,7 +397,7 @@ export function builtinTools(options: BuiltinOptions = {}): McpToolInfo[] {
     ...(memoryOn() ? MEMORY_TOOLS : []),
     ...(skillsOn() && skillStore.active().length ? SKILL_TOOLS : []),
     ...(skillsOn() && options.shell ? SKILL_WRITE_TOOLS : []),
-    ...(options.shell ? [...SHELL_TOOLS, ...FILE_TOOLS, ...CHAT_TOOLS, ...TASK_TOOLS] : []),
+    ...(options.shell ? [...SHELL_TOOLS, ...FILE_TOOLS, ...OPEN_TOOLS, ...CHAT_TOOLS, ...TASK_TOOLS] : []),
     ...(options.shell && auth.profile().signedIn ? SEARCH_TOOLS : []),
     ...(options.shell && !options.routine ? ROUTINE_TOOLS : []),
     ...(options.routine ? NOTIFY_TOOLS : []),
@@ -388,7 +406,7 @@ export function builtinTools(options: BuiltinOptions = {}): McpToolInfo[] {
   ]
 }
 
-const NAMES = new Set([...NOTIFY_TOOLS, ...SEARCH_TOOLS, ...MEMORY_TOOLS, ...SKILL_TOOLS, ...SKILL_WRITE_TOOLS, ...SHELL_TOOLS, ...FILE_TOOLS, ...CHAT_TOOLS, ...TASK_TOOLS, ...ROUTINE_TOOLS, ...INSTALL_TOOLS, ...PLUGIN_TOOLS].map((t) => t.name))
+const NAMES = new Set([...NOTIFY_TOOLS, ...SEARCH_TOOLS, ...MEMORY_TOOLS, ...SKILL_TOOLS, ...SKILL_WRITE_TOOLS, ...SHELL_TOOLS, ...FILE_TOOLS, ...OPEN_TOOLS, ...CHAT_TOOLS, ...TASK_TOOLS, ...ROUTINE_TOOLS, ...INSTALL_TOOLS, ...PLUGIN_TOOLS].map((t) => t.name))
 
 export function isBuiltinTool(name: string): boolean {
   return NAMES.has(name)
@@ -688,7 +706,7 @@ function cutTail(text: string): string {
 }
 
 /** Asks for a command unless the user's rules allow it; throws when it may not run. */
-async function approveCommand(command: string, cwd: string, chatId: string | undefined, background: boolean, writable?: string[], signal?: AbortSignal): Promise<void> {
+export async function approveCommand(command: string, cwd: string, chatId: string | undefined, background: boolean, writable?: string[], signal?: AbortSignal): Promise<void> {
   const rules = commandRules()
   const decision = decide(command, rules, chatId ? (chatRules.get(chatId) ?? []) : [])
   if (decision.effect === 'deny') throw new Error(`Not run: the user's rule "${decision.rule}" blocks it. Ask them how to continue.`)
@@ -878,6 +896,12 @@ export async function callBuiltinTool(name: string, args: Record<string, unknown
       case 'file_glob':
       case 'file_grep':
         return await searchTool(name, args, context)
+      case 'open_file':
+      case 'open_url': {
+        const action: CoreAction = name === 'open_file' ? { kind: 'open_path', path: resolve(baseOf(context), str(args, 'path').trim()) } : { kind: 'open_url', url: str(args, 'url').trim() }
+        await approveToolCall({ key: builtinToolKey(name), tool: name, owner: 'Llama Run' }, args, context)
+        return result(String(await performAction(action, { caller: 'model', chatId: context.chatId, signal: context.signal })))
+      }
       case 'run_command':
         return result(await runCommand(str(args, 'command'), typeof args.cwd === 'string' ? args.cwd : undefined, context.chatId, args.background === true, baseOf(context), context.signal))
       case 'process_output':
