@@ -213,7 +213,10 @@ export function startApp(): RunningApp {
   // Kept server replies whose chat was deleted offline or signed out: let go once the account can be read
   // again (sign-in, or the server reachable after being offline).
   auth.on('changed', (profile) => {
-    if (profile.signedIn) void chatService.releaseKeptTurns()
+    if (profile.signedIn) {
+      void chatService.releaseKeptTurns()
+      void chatService.confirmKeptTurns()
+    }
   })
   void auth.refreshProfile({ maxAgeMs: PROFILE_FRESH_MS })
   const launchUrl = protocolUrlIn(process.argv)

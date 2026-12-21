@@ -52,7 +52,7 @@ import { closeChatTerminals } from '../terminal'
 import { COMPACT_SYSTEM, splitForCompaction, summariseInParts, SUMMARY_INTRO, visibleMessages } from './compact'
 import { compactThreshold, contextWindowFor, estimateParts, estimateTokens, usageOf } from './context'
 import { appendText, appendThinking, applySavedTurn, finishTool, recallLimits, replaceText, replyForModel, roundsForModel, textOf, toolPart } from './parts'
-import { collectSavedTurn, dropSavedTurn, readSavedTurn, releaseSavedTurn } from '../llm/cloud'
+import { collectSavedTurn, confirmSavedTurns, dropSavedTurn, readSavedTurn, releaseSavedTurn } from '../llm/cloud'
 import { keepToolImages } from './toolImages'
 import { chatStore, titleFrom } from './store'
 import { draftLabel } from '@shared/toolDraft'
@@ -419,6 +419,17 @@ const toRelease = (): string[] => {
   const list = readJson<unknown>(TO_RELEASE(), [])
   return Array.isArray(list) ? list.filter((r): r is string => typeof r === 'string') : []
 }
+
+/**
+ * Cloud turns stored here that the server still keeps (it keeps each until told): sent once a reply ends, and on a
+ * later start or sign-in for any that couldn't be. On disk, so a crash mid-reply loses none of the earlier turns.
+ */
+const TO_CONFIRM = (): string => userDataPath('KeptTurnsToConfirm.json')
+const toConfirm = (): string[] => {
+  const list = readJson<unknown>(TO_CONFIRM(), [])
+  return Array.isArray(list) ? list.filter((r): r is string => typeof r === 'string') : []
+}
+const confirmLater = (round: string): void => writeJson(TO_CONFIRM(), [...new Set([...toConfirm(), round])])
 
 const promptSnapshots = new Map<string, PromptSnapshot>()
 
@@ -870,6 +881,7 @@ class ChatService extends EventEmitter<{
     if (attempt === 0) {
       void this.releaseFailedTurns()
       void this.releaseKeptTurns()
+      void this.confirmKeptTurns()
     }
     let waiting = false
     const pending: { chatId: string; messageId: string; round: string }[] = []
@@ -974,6 +986,24 @@ class ChatService extends EventEmitter<{
       if (this.releasing === done) this.releasing = null
     })
     this.releasing = done
+    return done
+  }
+
+  private confirming: Promise<void> | null = null
+
+  /** Tells the server which turns are stored here (see TO_CONFIRM); each id stays listed until the server has it. */
+  confirmKeptTurns(): Promise<void> {
+    if (this.confirming) return this.confirming.then(() => this.confirmKeptTurns())
+    const run = (async () => {
+      const sent = toConfirm()
+      if (!sent.length || !(await confirmSavedTurns(sent))) return
+      // Read again: turns of a reply still running were added meanwhile.
+      writeJson(TO_CONFIRM(), toConfirm().filter((r) => !sent.includes(r)))
+    })()
+    const done: Promise<void> = run.finally(() => {
+      if (this.confirming === done) this.confirming = null
+    })
+    this.confirming = done
     return done
   }
 
@@ -1530,6 +1560,8 @@ class ChatService extends EventEmitter<{
     const startedAt = Date.now()
     let firstTokenAt = 0
     let toolCalls = 0
+    /** The reply's latest cloud turn, confirmed to the server once it's on disk (TO_CONFIRM). */
+    let lastRound: string | undefined
     const usage = { inputTokens: 0, outputTokens: 0 }
     const emitUpdate = (): void => {
       this.emit('event', { type: 'update', chatId: chat.id, message: { ...assistant } })
@@ -1719,6 +1751,9 @@ class ChatService extends EventEmitter<{
           assistant.round = { id: requestId, parts: parts.length, tail: last && 'text' in last ? last.text.length : 0 }
           // On disk at once: a crash before the first token can still collect the turn.
           chatStore.save(chat, false)
+          // The turn before is on disk now too, so the server's copy of it can go.
+          if (lastRound) confirmLater(lastRound)
+          lastRound = requestId
         },
         onToolResult: (id, result, error) => {
           const part = parts.find((p) => p.type === 'tool' && p.id === id)
@@ -1774,6 +1809,10 @@ class ChatService extends EventEmitter<{
       if (assistant.status === 'done') assistant.durationMs = Date.now() - startedAt
       emitUpdate()
       chatStore.save(chat)
+      // Its last turn is stored now. A failed one is let go above; a stopped reply's last turn was dropped if the Stop
+      // came mid-turn, and is confirmed here if it came after (while its tools ran), so the server keeps neither.
+      if (lastRound && (assistant.status === 'done' || assistant.status === 'cancelled')) confirmLater(lastRound)
+      if (lastRound) void this.confirmKeptTurns()
       // A sub-session's answer to its parent goes back to it.
       if (chat.parent) reportBack(chat, user, assistant, limits)
       // Told only when they're elsewhere; routines notify on their own.
