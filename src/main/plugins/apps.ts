@@ -13,19 +13,16 @@ import type { PluginAppInfo, PluginAppPermission } from '@shared/types'
 import { iconPath, userDataPath } from '../paths'
 import { monogramBitmap, monogramColour, monogramLetter } from './monogram'
 import { APP_PERMISSION_IDS, type PluginAppManifest } from './manifest'
+import { ACTION_ARG, APP_ARG, isTaskAction, pluginAppArg, PROFILE_ARG, profileArg } from '../launchArgs'
 
-export const APP_ARG = '--plugin-app'
-/** With --plugin-app: run this action of the app (a task on its taskbar button's jump list) instead of opening it. */
-export const ACTION_ARG = '--plugin-action'
+// The launch arguments are read before the app is ready, so they live in their own small module.
+export { ACTION_ARG, APP_ARG, isTaskAction, pluginActionArg, pluginAppArg, PROFILE_ARG, profileArg, UNINSTALL_SHORTCUTS_ARG } from '../launchArgs'
+
 /** At most this many of a plugin's actions go on its jump list. */
 export const MAX_JUMP_TASKS = 10
-/** Shortcuts made from a separate profile (LLAMARUN_USER_DATA) open that profile, not the user's own. */
-export const PROFILE_ARG = '--llamarun-user-data'
 /** Llama Run's own AppUserModelID (its taskbar button). */
 export const LLAMARUN_AUMID = 'com.krishbaidya.llamarun'
 const AUMID_PREFIX = `${LLAMARUN_AUMID}.app.`
-/** Plugin ids are folder names made of these (see install.ts idFor). */
-const PLUGIN_ID = /^[A-Za-z0-9_.-]{1,100}$/
 
 export const APP_PERMISSIONS: Record<PluginAppPermission, { label: string; description: string }> = {
   always_on_top: { label: 'Stay on top', description: 'It can keep its window above other windows.' },
@@ -79,8 +76,6 @@ export function parseCommandLine(line: string): string[] {
   return args
 }
 
-/** The argument Llama Run's uninstaller runs it with to delete every plugin app shortcut it wrote (resources/installer.nsh). */
-export const UNINSTALL_SHORTCUTS_ARG = '--uninstall-app-shortcuts'
 
 /** What finding app shortcuts reads. Faked in tests. */
 export interface ShortcutScan {
@@ -150,29 +145,6 @@ export function removeAllAppShortcuts(): number {
   return removed
 }
 
-/** The plugin id in `--plugin-app=<id>`, or null when there is none (or it isn't a plugin id). */
-export function pluginAppArg(argv: readonly string[]): string | null {
-  for (const arg of argv) {
-    if (!arg.startsWith(`${APP_ARG}=`)) continue
-    const id = arg.slice(APP_ARG.length + 1).replace(/^"(.*)"$/, '$1')
-    if (PLUGIN_ID.test(id) && id !== '.' && id !== '..') return id
-  }
-  return null
-}
-
-/** The action in `--plugin-action=<action>` (a jump-list task), or null. Its name is checked against the plugin's actions later. */
-export function pluginActionArg(argv: readonly string[]): string | null {
-  const arg = argv.find((a) => a.startsWith(`${ACTION_ARG}=`) || a.startsWith(`"${ACTION_ARG}=`))
-  const action = arg?.replace(/^"(.*)"$/, '$1').slice(ACTION_ARG.length + 1)
-  return action && isTaskAction(action) ? action : null
-}
-
-/** An action that can be a jump-list task: short, one line, no quotes (it must survive a command line; see quote()). */
-export function isTaskAction(action: string): boolean {
-  // eslint-disable-next-line no-control-regex
-  return action.length > 0 && action.length <= 100 && !/[\u0000-\u001f\u007f"]/.test(action) && action.trim() === action
-}
-
 /** A task on an app's jump list (Electron's JumpListItem of type "task"). */
 export interface JumpTask {
   type: 'task'
@@ -198,13 +170,6 @@ export function jumpTasksFor(record: { id: string; name: string; icon: string },
       iconPath: record.icon,
       iconIndex: 0
     }))
-}
-
-/** The profile folder in `--llamarun-user-data=<path>`, or null. */
-export function profileArg(argv: readonly string[]): string | null {
-  const arg = argv.find((a) => a.startsWith(`${PROFILE_ARG}=`))
-  const path = arg?.slice(PROFILE_ARG.length + 1).replace(/^"(.*)"$/, '$1')
-  return path ? path : null
 }
 
 /**

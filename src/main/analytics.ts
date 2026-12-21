@@ -1,7 +1,8 @@
 import { app } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { release } from 'node:os'
-import { PostHog } from 'posthog-node'
+import { setImmediate as nextTask } from 'node:timers/promises'
+import type { PostHog } from 'posthog-node'
 import { ANALYTICS_DEBUG, ANALYTICS_ENABLED_BUILD, POSTHOG_HOST, POSTHOG_KEY } from '@shared/constants'
 import { readJson, writeJson } from './jsonFile'
 import { userDataPath } from './paths'
@@ -47,10 +48,27 @@ function consoleClient(): AnalyticsClient {
   }
 }
 
+/**
+ * PostHog, loaded on the task after its first use rather than during it, since the first event is sent
+ * while Llama Run starts. Calls made while it loads are sent once it's ready, in order.
+ */
+function postHogClient(key: string): AnalyticsClient {
+  const loading = nextTask().then(() => import('posthog-node')).then(({ PostHog }) => new PostHog(key, { host: POSTHOG_HOST, flushAt: 20, flushInterval: 30_000 }))
+  const send = (use: (client: PostHog) => void): void => {
+    loading.then(use).catch((e) => console.warn('analytics: send failed', e))
+  }
+  return {
+    capture: (m) => send((client) => client.capture(m)),
+    alias: (m) => send((client) => client.alias(m)),
+    identify: (m) => send((client) => client.identify(m)),
+    shutdown: () => loading.then((client) => client.shutdown(), () => undefined)
+  }
+}
+
 function defaultClient(): AnalyticsClient | null {
   if (ANALYTICS_DEBUG) return consoleClient()
   if (!ANALYTICS_ENABLED_BUILD || !POSTHOG_KEY) return null
-  return new PostHog(POSTHOG_KEY, { host: POSTHOG_HOST, flushAt: 20, flushInterval: 30_000 })
+  return postHogClient(POSTHOG_KEY)
 }
 
 export class Analytics {

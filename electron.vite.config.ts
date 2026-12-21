@@ -7,10 +7,14 @@ const shared = { '@shared': resolve('src/shared') }
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()],
+    // zod is read at launch (plugin manifests) and is ~100 small files: bundled, it loads in a third of the time.
+    plugins: [externalizeDepsPlugin({ exclude: ['zod'] })],
     resolve: { alias: shared },
     build: {
       rollupOptions: {
+        // Chunks sit beside index.js, so __dirname (used to find renderer pages, preloads and the
+        // computer-use worker) is the same folder whichever chunk the code ends up in.
+        output: { chunkFileNames: '[name]-[hash].js' },
         input: {
           index: resolve('src/main/index.ts'),
           // Utility process that runs Cua Driver for computer use (see src/main/computer/driver.ts).

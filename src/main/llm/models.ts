@@ -167,7 +167,13 @@ export function parseCatalog(body: unknown, origin = 'server'): CloudCatalog | n
   return { version: parsed.data.version ?? 'unknown', groups }
 }
 
-const SNAPSHOT: CloudCatalog = parseCatalog(snapshotJson, 'snapshot') ?? { version: 'snapshot', groups: [] }
+let snapshot: CloudCatalog | undefined
+
+/** The catalog bundled with this build, checked the first time it's needed rather than at launch. */
+function bundledCatalog(): CloudCatalog {
+  snapshot ??= parseCatalog(snapshotJson, 'snapshot') ?? { version: 'snapshot', groups: [] }
+  return snapshot
+}
 
 function visibleGroups(catalog: CloudCatalog): ModelGroup[] {
   if (!app.isPackaged) return catalog.groups
@@ -203,7 +209,8 @@ function fromCache(entry: CacheFile): LoadedCatalog {
 function fallback(): LoadedCatalog {
   const entry = cached()
   if (entry) return fromCache(entry)
-  return { version: SNAPSHOT.version, groups: visibleGroups(SNAPSHOT), source: 'snapshot' }
+  const bundled = bundledCatalog()
+  return { version: bundled.version, groups: visibleGroups(bundled), source: 'snapshot' }
 }
 
 async function fetchCatalog(): Promise<CloudCatalog> {
@@ -262,7 +269,7 @@ export function cloudModelGroups(): ModelGroup[] {
 export function isCloudModel(id: string): boolean {
   const has = (groups: ModelGroup[]): boolean => groups.some((g) => g.models.some((m) => m.id === id))
   const entry = cached()
-  return (entry !== null && has(entry.catalog.groups)) || has(SNAPSHOT.groups)
+  return (entry !== null && has(entry.catalog.groups)) || has(bundledCatalog().groups)
 }
 
 /** Test hook: forget in-memory state so the next call re-reads the disk cache. */
