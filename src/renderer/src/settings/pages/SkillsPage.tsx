@@ -2,6 +2,7 @@ import { useEffect, useState, type DragEvent } from 'react'
 import { AlertTriangle, Bot, ChevronDown, Download, FileArchive, FolderOpen, Layers, Loader2, ShieldCheck, Sparkles, Trash2, Wand2 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { CommandRule, SkillInfo } from '@shared/types'
+import { ruleWarning } from '@shared/commandRuleWarnings'
 import { groupSkills, type SkillGroup } from '@shared/skillGroups'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -39,14 +40,21 @@ function CommandRules({ rules, onChange }: { rules: CommandRule[]; onChange: (ru
         {rules.map((r) => (
           <div key={r.pattern} className="flex items-center gap-2 text-sm">
             <Badge variant={r.effect === 'allow' ? 'secondary' : 'destructive'}>{r.effect === 'allow' ? 'Allow' : 'Block'}</Badge>
-            <code className="min-w-0 flex-1 truncate">{r.pattern}</code>
+            <code className="min-w-0 flex-1 truncate" title={r.effect === 'allow' ? (ruleWarning(r.pattern) ?? undefined) : undefined}>
+              {r.pattern}
+            </code>
+            {r.effect === 'allow' && ruleWarning(r.pattern) && (
+              <Badge variant="outline" className="text-amber-600" title={ruleWarning(r.pattern) ?? undefined}>
+                Runs anything
+              </Badge>
+            )}
             <Button variant="ghost" size="icon-sm" title="Remove" onClick={() => onChange(rules.filter((x) => x.pattern !== r.pattern))}>
               <Trash2 className="size-3.5" />
             </Button>
           </div>
         ))}
         <div className="flex gap-2">
-          <Input value={pattern} placeholder="e.g. python * or git push *" onChange={(e) => setPattern(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add('allow')} />
+          <Input value={pattern} placeholder="e.g. git status * or npm run *" onChange={(e) => setPattern(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add('allow')} />
           <Button variant="outline" size="sm" onClick={() => add('allow')}>
             Allow
           </Button>
@@ -54,6 +62,7 @@ function CommandRules({ rules, onChange }: { rules: CommandRule[]; onChange: (ru
             Block
           </Button>
         </div>
+        {ruleWarning(pattern) && <p className="text-xs text-amber-600">Allowing this: {ruleWarning(pattern)}</p>}
       </CardContent>
     </Card>
   )

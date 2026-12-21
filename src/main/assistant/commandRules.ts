@@ -1,4 +1,3 @@
-import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import type { CommandRule } from '@shared/types'
 
@@ -7,7 +6,8 @@ import type { CommandRule } from '@shared/types'
  * wildcards that the user made ("Always allow `python *`"), checked against
  * every command in a command line, as PowerShell's own parser reads it
  * (shellParse.ts). Nothing here judges a command on its own: without a
- * matching rule, the user is asked.
+ * matching rule, the user is asked. It fails closed: a line the checker can't
+ * fully read asks, even when a rule matches part of it.
  */
 
 /** One command in a command line. */
@@ -36,6 +36,8 @@ export type ShellParse =
       writes: string[]
       /** It runs something no rule can name: a command named by a variable (& $x), a drive variable (${C:\x.txt}), `using module`. */
       opaque: boolean
+      /** Why it is opaque, for the card: "sets $env:PATH, …", "defines a function, …". */
+      reasons?: string[]
     }
   /** PowerShell can't read it, so running it would only fail with this. */
   | { ok: false; error: string }
@@ -50,6 +52,9 @@ const MOVES = new Set(['set-location', 'push-location', 'pop-location'])
  * Commands that are never run without asking, whatever the rules say: they can
  * wipe a disk, the system, or a whole folder tree (Hermes keeps a list like this).
  */
+/** Any prefix of -Recurse PowerShell accepts: -r, -Rec, -Recurse. */
+const RECURSE = String.raw`\s-r(e(c(u(r(s(e)?)?)?)?)?)?\b`
+
 const HARDLINE: { pattern: RegExp; why: string }[] = [
   { pattern: /(^|[\s;&|])(format|format\.com)\s+[a-z]:/i, why: 'formats a drive' },
   { pattern: /(^|[\s;&|])diskpart\b/i, why: 'partitions disks' },
@@ -58,7 +63,7 @@ const HARDLINE: { pattern: RegExp; why: string }[] = [
   { pattern: /(^|[\s;&|])(bcdedit|vssadmin\s+delete|cipher\s+\/w)/i, why: 'changes boot settings or wipes data' },
   { pattern: /(^|[\s;&|])rm\s+-[a-z]*r[a-z]*\s+(\/|~|\$home)(\s|$)/i, why: 'deletes a whole drive or home folder' },
   {
-    pattern: /(^|[\s;&|])(remove-item|rm|ri|del|erase|rd|rmdir)\b(?=.*(-recurse|\s-r\b|\/s\b)).*\s("|')?([a-z]:\\?|~|\$home|\$env:userprofile|%userprofile%)("|')?(\s|$)/i,
+    pattern: new RegExp(String.raw`(^|[\s;&|])(remove-item|rm|ri|del|erase|rd|rmdir)\b(?=.*(${RECURSE}|\/s\b)).*\s("|')?([a-z]:\\?|~|\$home|\$env:userprofile|%userprofile%)("|')?(\s|$)`, 'i'),
     why: 'deletes a whole drive or home folder'
   }
 ]
@@ -110,11 +115,18 @@ export function matchesPattern(pattern: string, command: string): boolean {
   return pattern.trim().endsWith(' *') && command.trim().toLowerCase() === pattern.trim().slice(0, -2).toLowerCase()
 }
 
-/** Why a command is never run without asking, if it is one of those. */
+/** Why a command is never run without asking, if it is one of those. PowerShell reads en, em and horizontal-bar dashes as "-". */
 export function hardline(command: string): string | null {
-  for (const { pattern, why } of HARDLINE) if (pattern.test(command)) return why
+  const plain = command.replace(/[\u2013\u2014\u2015]/g, '-')
+  for (const { pattern, why } of HARDLINE) if (pattern.test(plain)) return why
   return null
 }
+
+/** A network (UNC) path in a command line: \\server\share or //server/share, not a URL's "://". */
+const NETWORK_PATH = /(^|[\s'"(=,;|>])(\\\\|\/\/)[^\\/\s'"]/
+
+/** Whether a path is a network (UNC) path, \\?\ and \\.\ paths included. */
+export const isNetworkPath = (path: string): boolean => /^[\\/]{2}/.test(path.trim().replace(/^["']/, ''))
 
 /**
  * Whether the command uses shell syntax the splitter can't see through: command substitution ($(…), `…`,
@@ -123,6 +135,8 @@ export function hardline(command: string): string | null {
  */
 export function beyondRules(command: string): boolean {
   if (/\$\(|`|\$\{|@\(|<\(|>\(/.test(command)) return true
+  // Quotes the splitter doesn't know: PowerShell reads curly quotes as quotes.
+  if (/[\u2018-\u201f]/.test(command)) return true
   // Outside quotes: & that isn't && and isn't a leading call operator, and > or < that writes or reads a file.
   let quote: string | null = null
   for (let i = 0; i < command.length; i++) {
@@ -189,12 +203,16 @@ function ruleFor(c: ShellCommand): string {
   return SUBCOMMAND_PROGRAMS.has(program) && c.sub ? `${name} ${c.sub} *` : `${name} *`
 }
 
-/** Where a redirect writes: a full path, or "" when that's only known as it runs. */
+/**
+ * Where a redirect writes: a full path, or "" when that's only known as it runs. Nothing is filled in: a variable,
+ * a leading `~` or a wildcard names the file only as it runs. PowerShell expands `~` only at the start: inside a
+ * path it's part of an 8.3 name (C:\PROGRA~1, C:\Users\RUNNER~1), and the write check judges where that leads.
+ */
 function target(written: string, cwd: string | undefined, moved: boolean): string | null {
   const t = written.trim().replace(/^["']|["']$/g, '')
   if (/^(nul|\$null|\/dev\/null)$/i.test(t)) return null
-  if (!t) return ''
-  if (/^~([\\/]|$)/.test(t)) return resolve(homedir(), t.slice(2))
+  if (!t || t.startsWith('~') || /[$`*?[]/.test(t)) return ''
+  if (isNetworkPath(t)) return t
   if (isAbsolute(t)) return resolve(t)
   // After a cd, a relative path starts somewhere else.
   return cwd && !moved ? resolve(cwd, t) : ''
@@ -203,7 +221,7 @@ function target(written: string, cwd: string | undefined, moved: boolean): strin
 export interface DecideOptions {
   /** Rules allowed for this chat only ("Allow for this chat"). */
   chatAllowed?: string[]
-  /** Whether a redirect may write this file without asking (the chat's folder, the workspace, Accept edits). */
+  /** Whether a redirect may write this file without asking: as for the file tools (the workspace and allowed folders; the chat's folder only in Accept edits). */
   canWrite?: (path: string) => boolean
   /** Where the command starts: relative redirects land here. */
   cwd?: string
@@ -217,8 +235,10 @@ export type Decision =
       effect: 'ask'
       /** One of the commands that always ask, and why. */
       hardline?: string
-      /** Part of it is named only as it runs, so no rule can cover it. */
+      /** Part of it is named only as it runs, or the checker can't fully read it, so no rule can cover it. */
       opaque?: boolean
+      /** Why, for the card (with opaque). */
+      reasons?: string[]
       /** The rules that would let it run from now on, for "Always allow" and "Allow for this chat". */
       rules: string[]
       /** Files it writes where writes aren't free ("" for one named only as it runs). */
@@ -228,7 +248,9 @@ export type Decision =
 /**
  * Allow when every command and method in the line matches an allow rule and it
  * writes files only where writes are free; deny when any matches a deny rule
- * (deny wins); ask otherwise, and always for the hardline list.
+ * (deny wins); ask otherwise, and always for the hardline list, a line the
+ * checker can't fully read, a line with no command a rule can name, and a
+ * network path (looking one up can send the user's Windows sign-in there).
  */
 export function decide(command: string, parsed: ShellParse, rules: CommandRule[], options: DecideOptions = {}): Decision {
   if (!parsed.ok) return { effect: 'invalid', error: parsed.error }
@@ -255,9 +277,14 @@ export function decide(command: string, parsed: ShellParse, rules: CommandRule[]
       parsed.writes
         .map((w) => target(w, options.cwd, moved))
         .filter((p): p is string => p !== null)
-        .filter((p) => !p || !options.canWrite?.(p))
+        .filter((p) => !p || isNetworkPath(p) || !options.canWrite?.(p))
     )
   ]
-  if (!parsed.opaque && !needed.length && !writes.length) return { effect: 'allow' }
-  return { effect: 'ask', ...(parsed.opaque ? { opaque: true } : {}), rules: parsed.opaque ? [] : needed, writes }
+  const reasons = [...(parsed.reasons ?? [])]
+  if (parsed.opaque && !reasons.length) reasons.push('part of it is a command named only as it runs')
+  if (NETWORK_PATH.test(command) || writes.some(isNetworkPath)) reasons.push('it names a network path, and looking one up can send your Windows sign-in to that computer')
+  if (!parsed.commands.length && !parsed.methods.length) reasons.push('it runs no command a rule can name')
+  if (reasons.length) return { effect: 'ask', opaque: true, reasons, rules: [], writes }
+  if (!needed.length && !writes.length) return { effect: 'allow' }
+  return { effect: 'ask', rules: needed, writes }
 }
