@@ -69,7 +69,9 @@ export function parseSuggestions(reply: string): TaskSuggestions | null {
 
 /** Runs the review; null when there is nothing to propose. */
 export async function reviewTask(chat: Chat, assistant: ChatMessage, chatModel: string): Promise<TaskSuggestions | null> {
-  const skills = skillStore.list().map((s) => `- ${s.name}: ${s.description.slice(0, 120)}`)
+  // Only skills that are on, and none while Skills is off: a skill turned off isn't offered to any model.
+  const skillsOn = settings.get('skillsEnabled') !== false
+  const skills = (skillsOn ? skillStore.active() : []).map((s) => `- ${s.name}: ${s.description.slice(0, 120)}`)
   // Memory off: what's saved is never read, and nothing is proposed to remember.
   const memory = settings.get('memoryEnabled') !== false
   const memories = memory ? memoryStore.list().map((m) => `- ${m.text}`) : []

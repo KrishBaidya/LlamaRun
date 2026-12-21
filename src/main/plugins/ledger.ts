@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
@@ -28,6 +28,8 @@ export interface Requirement {
   at: number
   text: string
   source: 'prompt' | 'ask' | 'failure' | 'words'
+  /** The chats the user's words came from (asks and remarks), so a rebuild knows where they may go and deleting a chat deletes them. */
+  chatIds?: string[]
 }
 
 export interface Ledger {
@@ -92,14 +94,17 @@ export function recordAsk(id: string, text: string, chatId?: string, now = Date.
   if (!words) return
   update(id, (l) => {
     l.asks.push({ at: now, text: words, chatId })
-    if (!l.requirements.some((r) => r.source === 'ask' && same(r.text, words))) l.requirements.push({ at: now, text: words, source: 'ask' })
+    const kept = l.requirements.find((r) => r.source === 'ask' && same(r.text, words))
+    if (!kept) l.requirements.push({ at: now, text: words, source: 'ask', ...(chatId ? { chatIds: [chatId] } : {}) })
+    else if (chatId && !kept.chatIds?.includes(chatId)) kept.chatIds = [...(kept.chatIds ?? []), chatId]
   })
 }
 
 /** A requirement in plain words (a failure restated, or remarks that passed the threshold). */
-export function recordRequirement(id: string, text: string, source: Requirement['source'], now = Date.now()): void {
+export function recordRequirement(id: string, text: string, source: Requirement['source'], now = Date.now(), chatIds?: (string | undefined)[]): void {
+  const chats = [...new Set((chatIds ?? []).filter((c): c is string => !!c))]
   update(id, (l) => {
-    if (!l.requirements.some((r) => same(r.text, text))) l.requirements.push({ at: now, text: text.slice(0, 500), source })
+    if (!l.requirements.some((r) => same(r.text, text))) l.requirements.push({ at: now, text: text.slice(0, 500), source, ...(chats.length ? { chatIds: chats } : {}) })
   })
 }
 
@@ -130,6 +135,35 @@ export function recordRegenerated(id: string, lines: number): void {
     l.gateFailures = {}
     l.regeneratedAt = Date.now()
   })
+}
+
+/**
+ * A chat was deleted: the user's words from it (asks, remarks, and requirements kept only from it) and its
+ * signals go from every plugin's ledger. A requirement other chats also asked for stays, without this chat.
+ */
+export function forgetChatWords(chatId: string): void {
+  let files: string[]
+  try {
+    files = readdirSync(userDataPath('PluginLedger')).filter((f) => f.endsWith('.json'))
+  } catch {
+    return
+  }
+  for (const file of files) {
+    const id = file.slice(0, -'.json'.length)
+    const l = ledgerOf(id)
+    const mentions = (r: Requirement): boolean => !!r.chatIds?.includes(chatId)
+    if (!l.asks.some((a) => a.chatId === chatId) && !l.remarks.some((r) => r.chatId === chatId) && !l.signals.some((s) => s.chatId === chatId) && !l.requirements.some(mentions)) continue
+    update(id, (x) => {
+      x.asks = x.asks.filter((a) => a.chatId !== chatId)
+      x.remarks = x.remarks.filter((r) => r.chatId !== chatId)
+      x.signals = x.signals.filter((s) => s.chatId !== chatId)
+      x.requirements = x.requirements.flatMap((r) => {
+        if (!mentions(r)) return [r]
+        const rest = r.chatIds!.filter((c) => c !== chatId)
+        return rest.length ? [{ ...r, chatIds: rest }] : []
+      })
+    })
+  }
 }
 
 /** Patch no more: more than 5 patches, more than 30% of the lines changed, or a patch that failed the gates twice. */

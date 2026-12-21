@@ -168,7 +168,7 @@ export function OnboardingApp() {
         )}
         {step === 2 && <SignIn onDone={finish} onBack={() => setStep(1)} />}
         <Dots step={step} count={where === 'cloud' ? 3 : 2} />
-        {step === 0 && <p className="text-xs text-muted-foreground">Anonymous usage counts only, never your messages or files. Turn off in Settings.</p>}
+        {step === 0 && <p className="text-xs text-muted-foreground">Llama Run counts which features you use, linked to your account when you're signed in. Never your messages or files. Turn it all off in Settings.</p>}
       </Card>
     </div>
   )

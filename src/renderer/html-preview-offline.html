@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!--
+      html-preview.html for a message that must not reach the internet: one a plugin without the
+      "network" permission posted (see src/shared/offlineMessage.ts). Its own scripts,
+      styles, pictures and fonts run inline or from data, but nothing connects or loads from
+      anywhere; the iframe has no popups or forms, and the window stops it navigating away
+      (hardenNavigation). WebRTC, which no CSP covers, is taken away before the page is written.
+    -->
+    <meta http-equiv="x-dns-prefetch-control" content="off" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data: blob:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; object-src 'none'; form-action 'none'"
+    />
+    <title>Preview (offline)</title>
+    <script>
+      ;(function () {
+        // Peer connections reach servers no CSP names (STUN/TURN): gone before the page is written.
+        ;['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCSessionDescription', 'RTCIceCandidate'].forEach(function (name) {
+          try {
+            Object.defineProperty(window, name, { value: undefined, configurable: false, writable: false })
+          } catch (e) {}
+        })
+        // The parent sends { type: 'render', id, html }; the page then reports its height, and
+        // whether it is sized to the window (100vh, a full-screen canvas) so any height fits it.
+        window.addEventListener('message', function (e) {
+          var data = e.data
+          if (!data || data.type !== 'render' || typeof data.html !== 'string') return
+          var report =
+            '<script>(function(){var id=' +
+            JSON.stringify(String(data.id)) +
+            ';function fills(){var b=document.body;if(!b)return false;var els=b.querySelectorAll(":scope>*,:scope>*>*");for(var i=0;i<els.length;i++){var r=els[i].getBoundingClientRect();if(r.height>=innerHeight-1&&r.width>=innerWidth*0.9)return true}return false}' +
+            ';function send(){var d=document.documentElement,b=document.body,h=Math.ceil(Math.max(d.scrollHeight,b?b.scrollHeight:0));parent.postMessage({llamarunPreview:id,height:h,fillsViewport:h<=innerHeight+1&&fills()},"*")}' +
+            'new ResizeObserver(send).observe(document.documentElement);addEventListener("load",send);send()})()<\/script>'
+          var base = '<base target="_blank">'
+          var html = /<html[\s>]/i.test(data.html) ? data.html : '<!doctype html><html><head><meta charset="utf-8"></head><body>' + data.html + '</body></html>'
+          html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, function (m) { return m + base }) : base + html
+          document.open()
+          document.write(html + report)
+          document.close()
+        })
+        parent.postMessage({ llamarunPreview: 'ready' }, '*')
+      })()
+    </script>
+  </head>
+  <body></body>
+</html>

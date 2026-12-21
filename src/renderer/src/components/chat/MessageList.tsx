@@ -2,6 +2,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FoldVertical, GitCompare, GitFork, ListTodo, Loader2, MessageCircleQuestion, Mic, Pencil, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
 import type { AgentRef, ApprovalAnswer, ApprovalRequest, ChatCompaction, ChatMessage, MessagePart, ToolPart } from '@shared/types'
 import { Markdown } from '@/components/LazyMarkdown'
+import { shownOffline } from '@shared/offlineMessage'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Textarea } from '@/components/ui/textarea'
@@ -601,14 +602,14 @@ const AssistantMessage = memo(function AssistantMessage({
                 {p.text}
               </div>
             ) : p.text.trim() ? (
-              <Markdown key={i} text={p.text} streaming={streaming && i === parts.length - 1} />
+              <Markdown key={i} text={p.text} streaming={streaming && i === parts.length - 1} offline={shownOffline(message)} />
             ) : null
           )}
           {streaming && <WorkingNote parts={parts} drafting={message.drafting} />}
         </>
       ) : message.content ? (
         <>
-          <Markdown text={message.content} streaming={streaming} />
+          <Markdown text={message.content} streaming={streaming} offline={shownOffline(message)} />
           {streaming && <WorkingNote text={message.content} drafting={message.drafting} />}
         </>
       ) : streaming ? (
