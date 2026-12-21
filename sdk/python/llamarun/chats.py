@@ -155,7 +155,8 @@ def _deliver(params: dict) -> None:
         stream.push(params)
 
 
-def _run(method: str, params: dict, on_token, on_tool, on_start) -> ChatReply:
+def _call_streaming(method: str, params: dict, on_token=None, on_tool=None, on_start=None):
+    """Calls the host, delivering what it streams for this call (``chats.stream`` notifications) to the callbacks."""
     stream_id = ""
     stream: Optional[_Stream] = None
     if on_token or on_tool or on_start:
@@ -169,14 +170,18 @@ def _run(method: str, params: dict, on_token, on_tool, on_start) -> ChatReply:
         if stream is not None and reply is not None:
             # The callbacks run here as the reply streams, and the last tokens arrive before it returns.
             stream.serve(reply)
-            result = _rpc.result(method, reply) or {}
-        else:
-            result = _rpc.call(method, params) or {}
-            if stream is not None:
-                stream.serve(None)
+            return _rpc.result(method, reply)
+        result = _rpc.call(method, params)
+        if stream is not None:
+            stream.serve(None)
+        return result
     finally:
         with _streams_lock:
             _streams.pop(stream_id, None)
+
+
+def _run(method: str, params: dict, on_token, on_tool, on_start) -> ChatReply:
+    result = _call_streaming(method, params, on_token, on_tool, on_start) or {}
     return ChatReply(
         chat_id=str(result.get("chat_id", "")),
         message_id=str(result.get("message_id", "")),
