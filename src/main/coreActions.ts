@@ -295,7 +295,8 @@ export interface ActionDeps {
   startApps(refresh?: boolean): Promise<StartApp[]>
   ask(chatId: string | undefined, request: Omit<ApprovalRequest, 'id'>, signal?: AbortSignal): Promise<Approval>
   confirm(title: string, detail: string, label: string): Promise<boolean>
-  approveCommand(command: string, cwd: string, chatId: string | undefined): Promise<void>
+  /** `signal`: the caller stopped waiting (a sub-agent's Stop), so the question goes away. */
+  approveCommand(command: string, cwd: string, chatId: string | undefined, signal?: AbortSignal): Promise<void>
   openPath(path: string): Promise<string>
   openExternal(url: string): Promise<void>
   spawn(file: string, args: string[], options: SpawnOptions): void
@@ -354,7 +355,7 @@ export const defaultDeps: ActionDeps = {
     const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
     return response === 0
   },
-  approveCommand: async (command, cwd, chatId) => (await import('./assistant/builtins')).approveCommand(command, cwd, chatId, false),
+  approveCommand: async (command, cwd, chatId, signal) => (await import('./assistant/builtins')).approveCommand(command, cwd, chatId, false, undefined, signal),
   openPath: (path) => shell.openPath(path),
   openExternal: (url) => shell.openExternal(url),
   spawn: (file, args, options) => {
@@ -430,10 +431,16 @@ export async function performAction(action: CoreAction, ctx: ActionContext, deps
   const facts: ActionFacts = { grants: ctx.grants }
   if (action.kind === 'open_path') {
     action = { ...action, path: resolve(action.path) }
-    const isDir = deps.isDir(action.path)
-    if (isDir === null) throw new Error(`${action.path} doesn't exist`)
-    facts.pathKind = classifyPath(action.path, isDir, deps.startMenuRoots())
-    if (reachesOtherShare(action.path, deps.realPath)) facts.pathKind = 'network'
+    if (UNC.test(action.path)) {
+      // \\server\share and device paths are looked up only once allowed: a look-up already reaches that server
+      // (Windows can send it the user's sign-in), and one that doesn't answer holds the app until it gives up.
+      facts.pathKind = 'network'
+    } else {
+      const isDir = deps.isDir(action.path)
+      if (isDir === null) throw new Error(`${action.path} doesn't exist`)
+      facts.pathKind = classifyPath(action.path, isDir, deps.startMenuRoots())
+      if (reachesOtherShare(action.path, deps.realPath)) facts.pathKind = 'network'
+    }
     facts.insideData = !!ctx.dataDir && (resolve(ctx.dataDir) === action.path || inside(action.path, resolve(ctx.dataDir)))
   } else if (action.kind === 'open_url') {
     if (!/^[a-z][a-z0-9+.-]*:/i.test(action.url.trim())) throw new Error(`${action.url} isn't a link`)
@@ -478,9 +485,11 @@ export async function performAction(action: CoreAction, ctx: ActionContext, deps
       break
     }
     case 'command':
-      await deps.approveCommand(describe(action), deps.home(), ctx.chatId)
+      await deps.approveCommand(describe(action), deps.home(), ctx.chatId, ctx.signal)
       break
   }
+  // Whoever asked was stopped while the question waited: an answer given after that starts nothing.
+  if (ctx.signal?.aborted) throw new Error(`Stopped, so it wasn't done (${describe(action)}).`)
   if (verdict.effect !== 'run') ctx.onAllowed?.(key)
   return run(action, deps)
 }

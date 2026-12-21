@@ -10,7 +10,7 @@ const { classifyPath, decide, performAction, parseStartApps, actionFromParams } 
 const START = join('C:', 'Users', 'u', 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu')
 const DESKTOP = join('C:', 'Users', 'u', 'Desktop')
 
-function fakes(over: { desktop?: Record<string, unknown>; real?: Record<string, string>; dirs?: string[]; missing?: string[]; apps?: StartApp[]; answer?: 'once' | 'always' | 'deny'; confirm?: boolean; commandOk?: boolean } = {}) {
+function fakes(over: { desktop?: Record<string, unknown>; real?: Record<string, string>; dirs?: string[]; missing?: string[]; apps?: StartApp[]; answer?: 'once' | 'always' | 'deny'; confirm?: boolean; commandOk?: boolean; duringCommand?: (signal?: AbortSignal) => void } = {}) {
   const asked: { title: string; command: string; alwaysLabel: string; chatId?: string }[] = []
   const confirmed: string[] = []
   const commands: string[] = []
@@ -25,8 +25,9 @@ function fakes(over: { desktop?: Record<string, unknown>; real?: Record<string, 
     startApps: async () => over.apps ?? [{ name: 'Notepad', appId: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe!App' }],
     ask: vi.fn(async (chatId, request) => (asked.push({ ...request, chatId }), over.answer ?? 'once')),
     confirm: vi.fn(async (title) => (confirmed.push(title), over.confirm ?? true)),
-    approveCommand: vi.fn(async (command) => {
+    approveCommand: vi.fn(async (command, _cwd, _chatId, signal) => {
       commands.push(command)
+      over.duringCommand?.(signal)
       if (over.commandOk === false) throw new Error('The user denied this command. Ask them how to continue.')
     }),
     openPath: vi.fn(async (p) => (opened.push(p), '')),
@@ -155,6 +156,23 @@ describe('doing it', () => {
     expect(h.asked).toHaveLength(1)
   })
 
+  it('asks before looking up a \\\\server\\share path the model picked, and touches nothing when the user says no', async () => {
+    const f = fakes({ answer: 'deny' })
+    const isDir = vi.spyOn(f.deps, 'isDir')
+    const realPath = vi.spyOn(f.deps, 'realPath')
+    for (const path of ['\\\\evil\\share\\report.pdf', '//evil/share/notes.txt', '\\\\?\\UNC\\evil\\share\\x.pdf'])
+      await expect(performAction({ kind: 'open_path', path }, { caller: 'model', chatId: 'c1' }, f.deps)).rejects.toThrow(/didn't allow/)
+    expect(f.asked).toHaveLength(3)
+    expect(isDir).not.toHaveBeenCalled()
+    expect(realPath).not.toHaveBeenCalled()
+    expect(f.opened).toEqual([])
+    // Allowed: it opens, and a missing file is the opener's error.
+    const g = fakes()
+    await performAction({ kind: 'open_path', path: '\\\\nas\\share\\report.pdf' }, { caller: 'model', chatId: 'c1' }, g.deps)
+    expect(g.asked).toHaveLength(1)
+    expect(g.opened).toEqual(['\\\\nas\\share\\report.pdf'])
+  })
+
   it('opens documents for the model, and anything for the user, without asking', async () => {
     const f = fakes()
     await performAction({ kind: 'open_path', path: file('report.pdf') }, { caller: 'model', chatId: 'c1' }, f.deps)
@@ -183,6 +201,16 @@ describe('doing it', () => {
     await performAction({ kind: 'terminal', command: 'git status', shell: 'cmd' }, { caller: 'user' }, g.deps)
     expect(g.commands).toEqual([])
     expect(g.spawned).toEqual([{ file: 'cmd.exe', args: ['/k', 'git status'] }])
+  })
+
+  it("takes a terminal command's question down when whoever asked is stopped, and starts nothing after", async () => {
+    const stop = new AbortController()
+    let passed: AbortSignal | undefined
+    // The question waits; the sub-agent's Stop comes in, then an "allow" that is too late.
+    const f = fakes({ duringCommand: (signal) => ((passed = signal), stop.abort()) })
+    await expect(performAction({ kind: 'terminal', command: 'git push --force' }, { caller: 'model', chatId: 'c1', signal: stop.signal }, f.deps)).rejects.toThrow(/Stopped/)
+    expect(passed).toBe(stop.signal)
+    expect(f.spawned).toEqual([])
   })
 
   it('confirms a restart the user picked, and asks before the model shuts down', async () => {
