@@ -1,0 +1,11 @@
+{
+  "name": "3D Studio",
+  "description": "Build a little 3D scene, or describe one and let your model lay it out. A TSX panel using three.js, react-three-fiber and drei from npm.",
+  "version": "1.0.0",
+  "author": "LlamaRun",
+  "sdk_version": "1.10",
+  "entry": { "module": "studio_3d", "class": "Studio3D" },
+  "permissions": ["llm"],
+  "ui": { "panels": { "Studio": "ui/Studio.tsx" } },
+  "actions": { "Open 3D Studio": "open" }
+}

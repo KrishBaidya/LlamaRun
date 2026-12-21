@@ -8,10 +8,10 @@ files:
   - out/**
   - package.json
   - '!**/*.map'
+  # esbuild's executable ships per architecture from resources/esbuild (below), not from node_modules.
+  - '!node_modules/@esbuild/**'
 asar: true
-# esbuild-wasm (compiles plugin TSX panels) loads its .wasm and worker from real files.
 asarUnpack:
-  - node_modules/esbuild-wasm/**
   # Cua Driver (computer use) and its runtime: the worker loads them from app.asar.unpacked so the native library is a real file.
   - node_modules/@trycua/**
   - node_modules/@ubjs/**
@@ -20,10 +20,17 @@ extraResources:
   - from: resources/python/${os}-${arch}
     to: python/${os}-${arch}
     filter: ['**/*', '!**/__pycache__/**', '!**/test/**', '!**/tests/**', '!**/idlelib/**', '!**/tkinter/**', '!**/turtledemo/**']
+  # esbuild's executable (compiles plugin TSX panels): scripts/fetch-esbuild.mjs puts each architecture's here.
+  - from: resources/esbuild/${os}-${arch}
+    to: esbuild
+    filter: ['esbuild', 'esbuild.exe']
   - from: sdk/python
     to: sdk
     # changecheck.py: the static check plugin self-repair runs (src/main/plugins/changeCheck.ts).
     filter: ['llamarun/**', 'plugin_host.py', 'changecheck.py', '!**/__pycache__/**']
+  # Panel types and tsconfig preset, for Plugin Creator to copy into TSX plugins (sdk/ts/README.md).
+  - from: sdk/ts
+    to: sdk/ts
   - from: resources
     to: .
     filter: ['icon.png', 'icon.ico', 'tray.png']

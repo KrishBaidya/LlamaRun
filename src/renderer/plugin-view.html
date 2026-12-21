@@ -2,10 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' llamarun-plugin:; style-src 'self' 'unsafe-inline' llamarun-plugin:; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://localhost:*; frame-src 'none'; object-src 'none'"
-    />
+    <!-- Its Content-Security-Policy comes from the main process (src/main/plugins/ui/csp.ts), in every build. -->
     <title>Plugin</title>
   </head>
   <body>

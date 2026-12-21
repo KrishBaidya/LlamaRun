@@ -1,3 +1,5 @@
+import { realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { PermissionInfo, PluginPermission } from '@shared/types'
 
 /** Everything a plugin can ask for in plugin.json "permissions". Keep in sync with llamarun/_sandbox.py. */
@@ -193,4 +195,49 @@ export function effectiveGrants(requested: PluginPermission[], granted: PluginPe
 export function allows(grants: Iterable<PluginPermission>, permission: PluginPermission): boolean {
   const set = new Set(grants)
   return set.has('unrestricted') || set.has(permission)
+}
+
+/**
+ * Files Windows shows rather than runs: documents, images and media that open in a viewer.
+ * Anything else (scripts, programs, shortcuts, and whatever an installed app runs, such as .py
+ * with the Python Launcher) is running a program, so it needs "subprocess". HTML, SVG and Office
+ * files aren't here either: they can load things from the internet when opened.
+ */
+const SHOWN_WHEN_OPENED =
+  /\.(txt|md|markdown|log|csv|tsv|json|xml|yaml|yml|pdf|png|jpe?g|gif|webp|bmp|ico|tiff?|heic|avif|mp3|wav|flac|ogg|oga|m4a|aac|opus|mp4|m4v|mov|webm|mkv|avi|wmv)$/i
+
+/**
+ * Whether a plugin may open `path` in its default app: inside its data folder (checked on the
+ * real path, after links and junctions), or anywhere with "filesystem". A folder opens in
+ * Explorer and a document in its viewer; anything else would run, so it also needs
+ * "subprocess". Returns the real path to open, or why not.
+ */
+export function openablePath(path: string, dataDir: string, filesystem: boolean, subprocess: boolean): string | { denied: string } {
+  const target = resolve(path)
+  // UNC and device paths (\\server\share, \\?\, \\.\) and alternate data streams (file.txt:hidden).
+  if (/^[\\/]{2}/.test(target) || target.slice(2).includes(':')) {
+    return { denied: "can't open network or device paths, or alternate data streams" }
+  }
+  let real: string
+  let folder: boolean
+  try {
+    real = realpathSync.native(target)
+    folder = statSync(real).isDirectory()
+  } catch {
+    return { denied: `can't open ${path}: it doesn't exist` }
+  }
+  let root: string
+  try {
+    root = realpathSync.native(dataDir)
+  } catch {
+    root = resolve(dataDir)
+  }
+  const rel = relative(root.toLowerCase(), real.toLowerCase())
+  // The data folder itself, or anything under it ("..drafts" is a name, not a way out).
+  const inside = rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  if (!inside && !filesystem) return { denied: 'can only open files in its data folder without the "filesystem" permission' }
+  if (!folder && !SHOWN_WHEN_OPENED.test(real) && !subprocess) {
+    return { denied: 'needs the "subprocess" permission to open programs, scripts and other files that run' }
+  }
+  return real
 }

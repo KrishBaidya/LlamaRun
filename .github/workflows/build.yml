@@ -23,6 +23,10 @@ jobs:
       - name: Fetch bundled Python for arm64
         run: node scripts/fetch-python.mjs --arch arm64
 
+      # npm installed only the x64 panel compiler.
+      - name: Fetch esbuild for arm64
+        run: node scripts/fetch-esbuild.mjs --arch arm64
+
       - name: Unit tests
         run: npm test
 

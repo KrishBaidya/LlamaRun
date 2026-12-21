@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join, normalize, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -8,24 +9,10 @@ import { appearance, chromeOptions, materialOptions, trackThemeForTitlebar } fro
 import { aumidFor, commandLine, driftOf, fitBounds, pluginApps, withoutDrift, type AppBounds, type AppPanelHint } from '../apps'
 import { compilePanel, PanelCompileError, type CompiledPanel } from './compile'
 import { badgeBitmap, badgeText } from '../monogram'
+import { panelCsp } from './csp'
 
 export const PANEL_SCHEME = 'llamarun-plugin'
 const ORIGIN = `${PANEL_SCHEME}://view`
-
-/** Content-Security-Policy for panel pages: nothing leaves the machine. */
-const CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
-  "font-src 'self' data:",
-  "media-src 'self' data: blob:",
-  "connect-src 'self'",
-  "frame-src 'none'",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'"
-].join('; ')
 
 /** Must run before the app is ready. */
 export function registerPanelScheme(): void {
@@ -84,12 +71,23 @@ const panels = new Map<string, PanelEntry>()
 const byContents = new Map<number, PanelEntry>()
 const compiled = new Map<string, Map<string, CompiledPanel>>()
 const sessionsReady = new Set<string>()
+/** Bumped whenever a plugin's files change, so a compile that started before is thrown away. */
+const generation = new Map<string, number>()
 /** Windows showing plugin content: app-wide broadcasts skip them. */
 export const pluginWindows = new WeakSet<BrowserWindow>()
 let sendEvent: EventSender = async () => null
 
 const key = (pluginId: string, viewId: string): string => `${pluginId}\u0000${viewId}`
-const partitionFor = (pluginId: string): string => `persist:llamarun-plugin-${pluginId.replace(/[^A-Za-z0-9_-]/g, '_')}`
+/**
+ * Each plugin's own browser storage. Plain lowercase ids keep their original partition (so
+ * existing storage stays); any other id is named by a hash of the exact id, so two ids never
+ * share one: not `notes.pro` and `notes_pro`, and not `Notes` and `notes` (Electron lowercases
+ * the folder a partition is stored in). The `~` can't appear in a plain name.
+ */
+export const partitionFor = (pluginId: string): string =>
+  /^[a-z0-9_-]+$/.test(pluginId)
+    ? `persist:llamarun-plugin-${pluginId}`
+    : `persist:llamarun-plugin~${createHash('sha256').update(pluginId).digest('hex').slice(0, 32)}`
 
 function devServer(): string | undefined {
   return !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
@@ -125,7 +123,7 @@ function pluginSession(pluginId: string): Electron.Session {
     if (rel.startsWith('..') || rel.startsWith(sep) || !existsSync(file)) return new Response('not found', { status: 404 })
     const response = await net.fetch(pathToFileURL(file).toString())
     const headers = new Headers(response.headers)
-    if (file.endsWith('.html')) headers.set('content-security-policy', CSP)
+    if (file.endsWith('.html')) headers.set('content-security-policy', panelCsp(false))
     return new Response(response.body, { status: response.status, headers })
   })
 
@@ -141,8 +139,26 @@ function pluginSession(pluginId: string): Electron.Session {
       (devOrigin !== null && /^(https?|wss?):/.test(url) && new URL(url).host === devOrigin)
     callback({ cancel: !ok })
   })
-  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
-  ses.setPermissionCheckHandler(() => false)
+  // In development Vite serves the page: it gets the same policy the packaged app sends.
+  if (devOrigin !== null) {
+    ses.webRequest.onHeadersReceived((details, callback) => {
+      const headers = { ...details.responseHeaders }
+      if (details.resourceType === 'mainFrame') headers['Content-Security-Policy'] = [panelCsp(true)]
+      callback({ responseHeaders: headers })
+    })
+  }
+  // Everything that bypasses the request filter (WebRTC's TCP fallback, DNS prefetch and
+  // preconnect) meets a proxy that isn't there. Our scheme doesn't use a proxy, and in
+  // development the Vite server is on loopback, which Chromium doesn't proxy unless told to.
+  void ses.setProxy({
+    mode: 'fixed_servers',
+    proxyRules: 'http://127.0.0.1:9',
+    proxyBypassRules: devOrigin !== null ? '' : '<-loopback>'
+  })
+  // Only pointer lock (games and 3D views capture the mouse; it needs a click and Esc always
+  // releases it). Nothing that reaches devices, files, notifications or the clipboard.
+  ses.setPermissionRequestHandler((_wc, permission, callback) => callback(permission === 'pointerLock'))
+  ses.setPermissionCheckHandler((_wc, permission) => permission === 'pointerLock')
   return ses
 }
 
@@ -155,7 +171,10 @@ async function compileFor(entry: PanelEntry): Promise<void> {
       `No panel named "${name}". Register it in plugin.json: "ui": {"panels": {"${name}": "ui/${name}.tsx"}}${known.length ? ` (known: ${known.join(', ')})` : ''}`
     )
   }
-  const result = await compilePanel(entry.plugin.folder, file, userDataPath('PluginUi', entry.plugin.id))
+  const started = generation.get(entry.plugin.id) ?? 0
+  const result = await compilePanel(entry.plugin.folder, file, userDataPath('PluginUi', entry.plugin.id), { dev: !app.isPackaged, revision: started })
+  // The plugin changed while this compiled: the newer compile's bundle is the one to serve.
+  if ((generation.get(entry.plugin.id) ?? 0) !== started) return
   const forPlugin = compiled.get(entry.plugin.id) ?? new Map<string, CompiledPanel>()
   forPlugin.set(name, result)
   compiled.set(entry.plugin.id, forPlugin)
@@ -381,6 +400,9 @@ export async function openPanel(plugin: PanelPlugin, params: Record<string, unkn
   })
   pluginWindows.add(win)
   trackThemeForTitlebar(win)
+  // WebRTC doesn't go through the request filter or the CSP: no UDP of its own, and any TCP
+  // goes through the session's dead proxy.
+  win.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   win.webContents.on('will-attach-webview', (e) => e.preventDefault())
@@ -473,12 +495,14 @@ export function closePanel(pluginId: string, viewId: string): void {
 }
 
 export function closePluginPanels(pluginId: string): void {
+  generation.set(pluginId, (generation.get(pluginId) ?? 0) + 1)
   for (const entry of [...panels.values()]) if (entry.plugin.id === pluginId) closePanel(pluginId, entry.viewId)
 }
 
 /** Recompile a plugin's open TSX panels and reload them (dev-linked plugins, on file change). */
 export async function reloadPluginPanels(pluginId: string, plugin?: PanelPlugin): Promise<void> {
   compiled.delete(pluginId)
+  generation.set(pluginId, (generation.get(pluginId) ?? 0) + 1)
   for (const entry of panels.values()) {
     if (entry.plugin.id !== pluginId || !entry.tsx) continue
     if (plugin) entry.plugin = plugin

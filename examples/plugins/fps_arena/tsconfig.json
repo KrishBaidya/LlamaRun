@@ -1,0 +1,4 @@
+{
+  "extends": "../../../sdk/ts/tsconfig.panels.json",
+  "include": ["ui"]
+}

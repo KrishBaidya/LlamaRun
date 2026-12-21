@@ -1,0 +1,11 @@
+{
+  "name": "SQL Playground",
+  "description": "SQLite running in WebAssembly inside a panel, with a CodeMirror editor. Ask your model for a query in plain words. Uses sql.js and CodeMirror from npm.",
+  "version": "1.0.0",
+  "author": "LlamaRun",
+  "sdk_version": "1.10",
+  "entry": { "module": "sql_playground", "class": "SqlPlayground" },
+  "permissions": ["llm"],
+  "ui": { "panels": { "Playground": "ui/Playground.tsx" } },
+  "actions": { "Open SQL Playground": "open" }
+}

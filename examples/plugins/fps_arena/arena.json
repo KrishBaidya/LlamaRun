@@ -1,0 +1,32 @@
+{
+  "title": "The Silt Exchange",
+  "brief": "The signal is still live beneath the salt flats. Hold the exchange until the last kite goes dark.",
+  "palette": {
+    "sky": "#1b3437",
+    "floor": "#314448",
+    "structure": "#405857",
+    "accent": "#90f6d1",
+    "light": "#ffcf9e"
+  },
+  "fog": 0.029,
+  "lighting": 1.6,
+  "blocks": [
+    { "kind": "wall", "x": -12, "z": -4, "width": 2.2, "depth": 5.6, "height": 4.3 },
+    { "kind": "wall", "x": 12, "z": 4, "width": 2.2, "depth": 5.6, "height": 4.3 },
+    { "kind": "wall", "x": 4, "z": -4, "width": 5.4, "depth": 1.4, "height": 3.7 },
+    { "kind": "cover", "x": -4, "z": 4, "width": 4.1, "depth": 2.4, "height": 1.75 },
+    { "kind": "cover", "x": 4, "z": 4, "width": 2.2, "depth": 3.8, "height": 1.6 },
+    { "kind": "cover", "x": -4, "z": -12, "width": 4.1, "depth": 2.4, "height": 1.8 },
+    { "kind": "cover", "x": 12, "z": -12, "width": 3.8, "depth": 2.4, "height": 1.8 },
+    { "kind": "cover", "x": -12, "z": 12, "width": 4.1, "depth": 2.4, "height": 1.7 },
+    { "kind": "platform", "x": -4, "z": -4, "width": 4.6, "depth": 4.6, "height": 0.85 },
+    { "kind": "platform", "x": 4, "z": 12, "width": 4.5, "depth": 4.5, "height": 1.0 }
+  ],
+  "waves": [
+    { "roster": ["needle", "needle"], "tactic": "press" },
+    { "roster": ["needle", "vane", "needle"], "tactic": "crossfire" },
+    { "roster": ["ballast", "needle", "vane", "needle"], "tactic": "hold" },
+    { "roster": ["vane", "needle", "ballast", "vane", "needle"], "tactic": "crossfire" },
+    { "roster": ["ballast", "vane", "needle", "ballast", "needle", "vane"], "tactic": "press" }
+  ]
+}

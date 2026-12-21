@@ -1,0 +1,14 @@
+{
+  "name": "studio-3d",
+  "private": true,
+  "description": "npm packages the 3D Studio panel bundles. Run npm install here before loading the plugin.",
+  "dependencies": {
+    "@react-three/drei": "^10.7.6",
+    "@react-three/fiber": "^9.4.0",
+    "three": "^0.181.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.2",
+    "@types/three": "^0.181.0"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  // Editor support only: Llama Run compiles panels itself. See sdk/ts/README.md.
+  "extends": "../../../sdk/ts/tsconfig.panels.json",
+  "include": ["ui"]
+}

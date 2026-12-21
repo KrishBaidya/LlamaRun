@@ -9,7 +9,7 @@
   "homepage": "https://github.com/krishbaidya/LlamaRun",
   "private": true,
   "scripts": {
-    "postinstall": "install-electron && node scripts/fetch-python.mjs",
+    "postinstall": "install-electron && node scripts/fetch-python.mjs && node scripts/fetch-esbuild.mjs",
     "fetch-python": "node scripts/fetch-python.mjs",
     "sync-models": "node scripts/sync-models.mjs",
     "dev": "electron-vite dev",
@@ -61,7 +61,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@trycua/cua-driver": "0.73.1",
     "electron-updater": "^6.8.12",
-    "esbuild-wasm": "^0.28.2",
+    "esbuild": "^0.28.2",
     "mammoth": "^1.13.0",
     "micromark": "^4.0.3",
     "micromark-extension-gfm": "^3.0.0",

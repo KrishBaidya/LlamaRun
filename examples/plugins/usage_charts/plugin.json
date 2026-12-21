@@ -1,0 +1,11 @@
+{
+  "name": "Usage Charts",
+  "description": "Charts of the tokens your chats used, per day and model. A TSX panel drawn with recharts from npm.",
+  "version": "1.0.0",
+  "author": "LlamaRun",
+  "sdk_version": "1.10",
+  "entry": { "module": "usage_charts", "class": "UsageCharts" },
+  "permissions": ["usage"],
+  "ui": { "panels": { "Dashboard": "ui/Dashboard.tsx" } },
+  "actions": { "Open usage charts": "open" }
+}

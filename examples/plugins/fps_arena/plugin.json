@@ -1,0 +1,11 @@
+{
+  "name": "Stillglass Relay",
+  "description": "Defend a signal relay in a 3D arena shaped by your model. A TSX panel with three.js and Rapier WebAssembly physics.",
+  "version": "1.0.0",
+  "author": "LlamaRun",
+  "sdk_version": "1.10",
+  "entry": { "module": "fps_arena", "class": "StillglassRelay" },
+  "permissions": ["llm"],
+  "ui": { "panels": { "Arena": "ui/Arena.tsx" } },
+  "actions": { "Open Stillglass Relay": "open" }
+}
