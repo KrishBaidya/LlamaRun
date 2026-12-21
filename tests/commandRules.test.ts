@@ -156,6 +156,9 @@ describe.runIf(onWindows)('command rules, with PowerShell reading the command', 
     }
     // A plain file in the working folder is still free.
     expect(await check("Write-Output x > 'C:\\work\\a.txt'", allow('Write-Output *'), options)).toEqual({ effect: 'allow' })
+    // A ~ inside a path is part of an 8.3 name, not the home folder (PowerShell expands ~ only at the start): it's a plain path.
+    expect(await check("Write-Output x > 'C:\\work\\LONGFO~1\\a.txt'", allow('Write-Output *'), options)).toEqual({ effect: 'allow' })
+    expect(await check("Write-Output x > 'C:\\PROGRA~1\\a.txt'", allow('Write-Output *'), options)).toEqual({ effect: 'ask', rules: [], writes: ['C:\\PROGRA~1\\a.txt'] })
   }, 30_000)
 
   it('lets an allow rule match after setting only a known-safe environment variable', async () => {

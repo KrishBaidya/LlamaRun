@@ -205,12 +205,13 @@ function ruleFor(c: ShellCommand): string {
 
 /**
  * Where a redirect writes: a full path, or "" when that's only known as it runs. Nothing is filled in: a variable,
- * `~` or a wildcard names the file only as it runs.
+ * a leading `~` or a wildcard names the file only as it runs. PowerShell expands `~` only at the start: inside a
+ * path it's part of an 8.3 name (C:\PROGRA~1, C:\Users\RUNNER~1), and the write check judges where that leads.
  */
 function target(written: string, cwd: string | undefined, moved: boolean): string | null {
   const t = written.trim().replace(/^["']|["']$/g, '')
   if (/^(nul|\$null|\/dev\/null)$/i.test(t)) return null
-  if (!t || /[$`~*?[]/.test(t)) return ''
+  if (!t || t.startsWith('~') || /[$`*?[]/.test(t)) return ''
   if (isNetworkPath(t)) return t
   if (isAbsolute(t)) return resolve(t)
   // After a cd, a relative path starts somewhere else.
