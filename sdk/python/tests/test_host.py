@@ -671,6 +671,56 @@ def test_sandbox_enforces_permissions(tmp_path):
     assert blocked == {"filesystem", "network", "subprocess", "native"}
 
 
+LINK_PROBE = """
+import os
+import llamarun
+
+
+def attempt(fn):
+    try:
+        fn()
+        return "ok"
+    except PermissionError as exc:
+        return "blocked" if "LlamaRun blocked" in str(exc) else f"other: {exc}"
+
+
+class P(llamarun.Plugin):
+    @llamarun.expose
+    def probe(self, inside, elsewhere):
+        def read(path):
+            with open(path, encoding="utf-8") as fh:
+                fh.read()
+
+        return {
+            "read_own": attempt(lambda: read(os.path.join(inside, "note.txt"))),
+            "write_own": attempt(lambda: open(os.path.join(inside, "new.txt"), "w").close()),
+            "read_elsewhere": attempt(lambda: read(os.path.join(elsewhere, "secret.txt"))),
+        }
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+def test_sandbox_judges_a_path_by_where_it_really_is(tmp_path):
+    # A plugin's own files reached by another name (a junction here, an 8.3 short name like C:\Users\RUNNER~1
+    # on GitHub's runners) are its own, and a name that leads somewhere else is still somewhere else.
+    import _winapi
+
+    folder = write_plugin(tmp_path / "Plugins", "probe", "mod_probe", LINK_PROBE)
+    data = tmp_path / "Data" / "mod_probe"
+    data.mkdir(parents=True)
+    (data / "note.txt").write_text("mine", encoding="utf-8")
+    private = tmp_path / "Private"
+    private.mkdir()
+    (private / "secret.txt").write_text("not mine", encoding="utf-8")
+    inside, elsewhere = tmp_path / "into-data", tmp_path / "into-private"
+    _winapi.CreateJunction(str(data), str(inside))
+    _winapi.CreateJunction(str(private), str(elsewhere))
+    host = HostSession(spawn_host(folder, data, "hooks"))
+    assert host.request("plugin.load")["loaded"]
+    result = host.request("services.call", {"method": "probe", "kwargs": {"inside": str(inside), "elsewhere": str(elsewhere)}})
+    host.close()
+    assert result == {"read_own": "ok", "write_own": "ok", "read_elsewhere": "blocked"}
+
 def test_granted_permissions_are_allowed(tmp_path):
     folder = write_plugin(tmp_path / "Plugins", "probe", "mod_probe", SANDBOX_PROBE)
     host = HostSession(spawn_host(folder, tmp_path / "Data" / "mod_probe", "filesystem,subprocess,native"))

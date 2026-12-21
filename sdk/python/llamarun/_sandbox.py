@@ -92,12 +92,27 @@ def _norm(path) -> Optional[str]:
         return None
 
 
+def _real(path: str) -> Optional[str]:
+    """Where ``path`` really is (8.3 short names expanded, links followed), or None. Never for a network
+    path: looking one up can send the user's Windows sign-in to that computer."""
+    if path.startswith(("\\\\", "//")):
+        return None
+    try:
+        return os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError):
+        return None
+
+
 def _roots(paths: Iterable) -> tuple:
     out = []
     for p in paths:
         n = _norm(p)
         if n:
             out.append(n.rstrip("\\/") or n)
+            # And where it really is, so a file named by its long path matches a root given by its short one.
+            real = _real(n)
+            if real:
+                out.append(real.rstrip("\\/") or real)
     return tuple(dict.fromkeys(out))
 
 
@@ -210,7 +225,17 @@ def install(
                 return True
             if sys.platform == "win32" and path.endswith(_WIN_DEVICES):
                 return True
-            return any(path == r or path.startswith(r + os.sep) for r in roots)
+            if any(path == r or path.startswith(r + os.sep) for r in roots):
+                return True
+            # The same place by another name (an 8.3 short name like C:\Users\RUNNER~1, or a link into a
+            # root) is judged where it really is.
+            busy = getattr(_busy, "on", False)
+            _busy.on = True
+            try:
+                real = _real(path)
+            finally:
+                _busy.on = busy
+            return real is not None and real != path and any(real == r or real.startswith(r + os.sep) for r in roots)
 
         if event == "object.__setattr__":
             obj, name = args[0], args[1]
