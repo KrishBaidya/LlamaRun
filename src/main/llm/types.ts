@@ -47,9 +47,32 @@ export interface ToolDraft {
 /** One prior turn of a conversation, oldest first. The last entry is the new user message. */
 export interface HistoryMessage {
   role: 'user' | 'assistant'
+  /** The turn as text. For a reply with tool calls, the text form of `rounds`, for requests that can't take real calls. */
   content: string
   /** User turns: attached images, for vision models. */
   images?: HistoryImage[]
+  /**
+   * Assistant turns that called tools: the reply step by step, so its calls and results go back to the model
+   * as real tool calls (see llm/history.ts). Sent as text instead, models copied the text and wrote
+   * "[earlier tool call …]" in place of calling the tool.
+   */
+  rounds?: HistoryRound[]
+}
+
+/** One step of an earlier reply: what the model wrote, the tools it called with what came back, then anything the user added. */
+export interface HistoryRound {
+  text: string
+  calls: HistoryToolCall[]
+  /** What the user (or a background sub-agent) added while the reply ran, after this step's calls. */
+  note?: string
+}
+
+export interface HistoryToolCall {
+  name: string
+  args: Record<string, unknown>
+  /** The result as later turns see it: shortened for older replies. */
+  result: string
+  isError?: boolean
 }
 
 export interface HistoryImage {

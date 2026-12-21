@@ -75,7 +75,7 @@ describe('what later turns see of earlier tool calls', () => {
     const limits = recallLimits([older, recent1, recent2])
     expect([...limits.keys()]).toEqual(['a', 'b', 'c'])
     expect(limits.get('a')).toBeLessThan(limits.get('b')!)
-    expect(replyForModel(recent1, limits.get('b')!)).toBe('Typing.\n[earlier tool call computer_type {"app":"Notepad"}: Typed]')
+    expect(replyForModel(recent1, limits.get('b')!)).toBe('Typing.\n(Tool computer_type was used with {"app":"Notepad"}. It returned: Typed)')
     expect(replyForModel(older, limits.get('a')!)).toContain('x'.repeat(200))
     expect(replyForModel(older, limits.get('a')!)).not.toContain('x'.repeat(201))
     expect(replyForModel(older, false)).toBe('Here is your portfolio.')
@@ -84,7 +84,15 @@ describe('what later turns see of earlier tool calls', () => {
   it('feeds that record into the history sent with the next message', () => {
     const user = (content: string): ChatMessage => ({ id: content, role: 'user', content, status: 'done', createdAt: 0 })
     const history = historyFor([user('open notepad'), reply('r', [used('computer_open', 'Opened Notepad. Window 77'), { type: 'text', text: 'Opened.' }]), user('now type hi')])
-    expect(history[1]).toEqual({ role: 'assistant', content: '[earlier tool call computer_open {"app":"Notepad"}: Opened Notepad. Window 77]\nOpened.' })
+    expect(history[1]).toEqual({
+      role: 'assistant',
+      content: '(Tool computer_open was used with {"app":"Notepad"}. It returned: Opened Notepad. Window 77)\nOpened.',
+      // The same reply step by step, so it goes back to the model as a real call and result (see historyTurns).
+      rounds: [
+        { text: '', calls: [{ name: 'computer_open', args: { app: 'Notepad' }, result: 'Opened Notepad. Window 77' }] },
+        { text: 'Opened.', calls: [] }
+      ]
+    })
   })
 })
 
