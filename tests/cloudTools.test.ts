@@ -56,8 +56,11 @@ describe('a turn the server keeps if the app is cut off', () => {
     // A sub-agent, a summary, a plugin's llm.generate: nothing would ever collect it, so none is kept.
     await generateCloud('Hello', { model: 'gemini-3.8-flash', token: 't' })
     expect(sent[0].body.requestId).toBeUndefined()
+    expect(sent[0].body.keepUntilConfirmed).toBeUndefined()
     await generateCloud('Hello', { model: 'gemini-3.8-flash', token: 't', onRound: (id) => saved.push(id) })
     expect(sent[1].body.requestId).toBe(saved[0])
+    // Kept until the app confirms it stored it, not only when the app is cut off.
+    expect(sent[1].body.keepUntilConfirmed).toBe(true)
     // Saved by the time the server has the request.
     expect(sent[1].savedBefore).toEqual([saved[0]])
   })

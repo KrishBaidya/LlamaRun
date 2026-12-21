@@ -227,7 +227,9 @@ export async function generateCloud(
     }
     opts.signal?.addEventListener('abort', dropOnStop, { once: true })
     const bodyFor = (): Record<string, unknown> => {
-      const body: Record<string, unknown> = { ...cloudBody(fitRequestImages(turns), system, structured), model: opts.model, ...(requestId ? { requestId } : {}) }
+      // keepUntilConfirmed: the server keeps the turn until the app says it has stored it (confirmSavedTurns), not
+      // only when the app is cut off from it, so one that arrived as the app closed is still there to collect.
+      const body: Record<string, unknown> = { ...cloudBody(fitRequestImages(turns), system, structured), model: opts.model, ...(requestId ? { requestId, keepUntilConfirmed: true } : {}) }
       // A level only: off/on are Ollama's, and the server takes levels.
       if (opts.thinking && opts.thinking !== 'off' && opts.thinking !== 'on') body.thinking = opts.thinking
       if (opts.source) body.source = opts.source
@@ -320,7 +322,8 @@ export async function generateCloud(
       throw err
     } finally {
       reader.releaseLock()
-      // Read to the end (or failed): there's nothing left on the server to drop.
+      // Read to the end (or failed): a Stop from now on drops nothing. The server keeps a finished turn until the
+      // reply confirms it, once stored (chats/service, TO_CONFIRM).
       opts.signal?.removeEventListener('abort', dropOnStop)
     }
 
@@ -370,6 +373,20 @@ export async function releaseSavedTurn(requestId: string): Promise<boolean> {
   try {
     const res = await request(`${GENERATE_PATH}/${encodeURIComponent(requestId)}`, { method: 'DELETE', auth: 'optional', timeoutMs: 10_000 })
     return res.ok || res.status === 404
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Tells the server these turns are stored here, so it keeps nothing of them: false when it couldn't be reached (try
+ * again later). A server without this route (older) never kept them, so that counts as done.
+ */
+export async function confirmSavedTurns(requestIds: string[]): Promise<boolean> {
+  if (!requestIds.length) return true
+  try {
+    const res = await request(`${GENERATE_PATH}/confirm`, { method: 'POST', body: { ids: requestIds }, auth: 'required', timeoutMs: 15_000 })
+    return res.ok || res.status === 404 || res.status === 405
   } catch {
     return false
   }
