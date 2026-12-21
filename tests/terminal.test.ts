@@ -279,7 +279,8 @@ describe("the chat window's terminal", () => {
         expect(await exited).toBe(7)
         // The console draws with escape sequences and may break lines; the text is all there.
         const text = output.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\r|\n/g, '')
-        expect(text).toContain(`cwd=${folder}|cols=97|own=|`)
+        // The folder by its real name (8.3 names expanded), as Windows reports it: GitHub's runners give temp folders by their short one.
+        expect(text).toContain(`cwd=${realpathSync.native(folder)}|cols=97|own=|`)
       } finally {
         terminals.closeAll()
         rmSync(folder, { recursive: true, force: true })
