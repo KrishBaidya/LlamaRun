@@ -27,13 +27,15 @@ export interface AnalyticsClient {
 interface Stored {
   installId?: string
   userId?: string
+  /** The UTC day (YYYY-MM-DD) app_active was last sent for. */
+  activeDay?: string
 }
 
 // Property names that could carry what a person typed or where their files are. Dropped
 // whatever the caller passes, as a guard against a future call site sending them by mistake.
 const BLOCKED = /^(prompt|prompts|content|text|message|messages|reply|path|paths|file|files|filename|email|token|url|command|args|\$ai_input|\$ai_output_choices)$/i
 
-const DAY_MS = 24 * 60 * 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
 
 function consoleClient(): AnalyticsClient {
   const log = (kind: string, data: unknown): void => console.log(`[analytics] ${kind}`, JSON.stringify(data))
@@ -99,8 +101,18 @@ export class Analytics {
     void this.installId
     if (this.createdId) this.track('app_installed')
     this.track('app_started', { first_run: firstRun })
-    this.heartbeat ??= setInterval(() => this.track('app_active'), DAY_MS)
+    this.markActive()
+    // The app usually stays in the tray for days, so check every hour for a new day.
+    this.heartbeat ??= setInterval(() => this.markActive(), HOUR_MS)
     this.heartbeat.unref?.()
+  }
+
+  /** Sends app_active once per UTC day for this install, whether it was launched that day or left running. */
+  private markActive(): void {
+    const day = new Date().toISOString().slice(0, 10)
+    if (this.data.activeDay === day || !this.active()) return
+    this.save({ activeDay: day })
+    this.track('app_active')
   }
 
   track(event: string, props: Props = {}): void {

@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FoldVertical, GitCompare, ListTodo, Loader2, MessageCircleQuestion, Mic, Pencil, Play, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
-import type { ApprovalAnswer, ApprovalRequest, ChatCompaction, ChatMessage, ToolPart } from '@shared/types'
+import type { ApprovalAnswer, ApprovalRequest, ChatCompaction, ChatMessage, MessagePart, ToolPart } from '@shared/types'
 import { Markdown } from '@/components/LazyMarkdown'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -117,7 +117,7 @@ const UserMessage = memo(function UserMessage({
         </div>
       )}
       {message.content && (
-        <div className="relative flex max-w-[80%] items-start">
+        <div className="relative flex max-w-[80%] min-w-0 items-start">
           <span className="absolute top-1 right-full me-1 flex opacity-0 transition-opacity group-hover:opacity-100">
             {chatId && (
               <PluginButtons where="message" context={() => ({ chatId, messageId: message.id, messageText: message.content, role: 'user' })} />
@@ -129,7 +129,7 @@ const UserMessage = memo(function UserMessage({
             )}
             <CopyButton text={message.content} />
           </span>
-          <div className="rounded-2xl border border-(--glass-edge) bg-message px-4 py-2.5 whitespace-pre-wrap shadow-[inset_0_1px_0_var(--glass-hl)] backdrop-blur-[18px]" data-selectable>
+          <div className="min-w-0 rounded-2xl border border-(--glass-edge) bg-message px-4 py-2.5 whitespace-pre-wrap wrap-anywhere shadow-[inset_0_1px_0_var(--glass-hl)] backdrop-blur-[18px]" data-selectable>
             <PromptText text={planStart && !/^\/plan\b/.test(message.content) ? `/plan ${message.content}` : message.content} />
           </div>
         </div>
@@ -417,6 +417,44 @@ function RepairLine({ message }: { message: ChatMessage }) {
   )
 }
 
+/** How long text may stop arriving before the reply says it is still working. */
+const QUIET_MS = 1200
+
+/**
+ * The line at the end of a streaming reply that says it's still working. A tool call only
+ * appears once the model has finished writing it, so a long edit or a slow model can go quiet
+ * for a while: without this the reply looks stopped. A running tool shows its own spinner,
+ * and text arriving speaks for itself until it pauses.
+ */
+function WorkingNote({ parts, text, drafting }: { parts?: MessagePart[]; text?: string; drafting?: string }) {
+  const last = parts?.at(-1)
+  const growing = last?.type === 'text' ? last.text.length : last ? -1 : (text?.length ?? 0)
+  const [quiet, setQuiet] = useState(false)
+  useEffect(() => {
+    setQuiet(false)
+    const timer = setTimeout(() => setQuiet(true), QUIET_MS)
+    return () => clearTimeout(timer)
+  }, [growing, parts?.length])
+  if (last?.type === 'tool' && last.status === 'running') return null
+  if (drafting) {
+    // The model is writing a tool call: say what it's about to do, as Claude Code does.
+    return (
+      <span className="inline-flex w-fit max-w-full min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
+        <Loader2 className="size-3.5 shrink-0 animate-spin" />
+        <span className="shimmer-text min-w-0 truncate">{drafting}…</span>
+      </span>
+    )
+  }
+  const writing = last ? last.type === 'text' || last.type === 'steer' : !!text
+  if (writing && !quiet) return null
+  return (
+    <span className="inline-flex w-fit items-center gap-1.5 text-sm text-muted-foreground">
+      <Loader2 className="size-3.5 shrink-0 animate-spin" />
+      <span className="shimmer-text">{writing ? 'Working…' : 'Thinking…'}</span>
+    </span>
+  )
+}
+
 const AssistantMessage = memo(function AssistantMessage({
   chatId,
   message,
@@ -476,19 +514,20 @@ const AssistantMessage = memo(function AssistantMessage({
             ) : p.type === 'thinking' ? (
               <ThinkingNote key={i} text={p.text} />
             ) : p.type === 'steer' ? (
-              <div key={i} className="ms-auto max-w-[80%] rounded-2xl bg-message/70 px-3 py-1.5 text-xs whitespace-pre-wrap" title="Sent while the reply was working">
+              <div key={i} className="ms-auto max-w-[80%] rounded-2xl bg-message/70 px-3 py-1.5 text-xs whitespace-pre-wrap wrap-anywhere" title="Sent while the reply was working">
                 {p.text}
               </div>
             ) : p.text.trim() ? (
               <Markdown key={i} text={p.text} streaming={streaming && i === parts.length - 1} />
             ) : null
           )}
-          {streaming && parts[parts.length - 1]?.type === 'tool' && (parts[parts.length - 1] as ToolPart).status !== 'running' && (
-            <span className="shimmer-text w-fit text-sm">Thinking…</span>
-          )}
+          {streaming && <WorkingNote parts={parts} drafting={message.drafting} />}
         </>
       ) : message.content ? (
-        <Markdown text={message.content} streaming={streaming} />
+        <>
+          <Markdown text={message.content} streaming={streaming} />
+          {streaming && <WorkingNote text={message.content} drafting={message.drafting} />}
+        </>
       ) : streaming ? (
         <span className="shimmer-text w-fit text-sm">{message.tools?.length ? 'Using tools…' : 'Thinking…'}</span>
       ) : null}
@@ -874,7 +913,7 @@ export function MessageList({
         const el = e.currentTarget
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
       }}
-      className={cn('min-h-0 flex-1 overflow-y-auto', compact ? 'px-4' : 'px-6', className)}
+      className={cn('min-h-0 flex-1 overflow-x-hidden overflow-y-auto', compact ? 'px-4' : 'px-6', className)}
     >
       <div className={cn('mx-auto flex w-full flex-col', compact ? 'max-w-3xl gap-4 py-3' : 'max-w-[680px] gap-6 pt-[18px] pb-6')}>
         {messages.map((m, i) => (

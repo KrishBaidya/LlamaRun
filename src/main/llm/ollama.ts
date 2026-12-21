@@ -206,7 +206,11 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
           content += chunk.message.content
           opts.onToken?.(chunk.message.content)
         }
-        if (chunk.message.tool_calls?.length) toolCalls.push(...chunk.message.tool_calls)
+        if (chunk.message.tool_calls?.length) {
+          toolCalls.push(...chunk.message.tool_calls)
+          // Ollama sends a call once it's complete; it runs when the round's stream ends.
+          for (const c of chunk.message.tool_calls) opts.onToolDraft?.({ name: c.function.name, args: c.function.arguments ?? {} })
+        }
         if (chunk.done) opts.onUsage?.({ inputTokens: chunk.prompt_eval_count ?? 0, outputTokens: chunk.eval_count ?? 0 })
       }
 

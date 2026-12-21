@@ -39,13 +39,57 @@ describe('analytics', () => {
     a.start(true)
     await a.shutdown()
     const events = client.capture.mock.calls.map(([m]) => m.event)
-    expect(events).toEqual(['app_installed', 'app_started'])
+    expect(events).toEqual(['app_installed', 'app_started', 'app_active'])
 
+    // A second launch the same day is a launch, not another active day.
     const again = fakeClient()
     const b = new Analytics(() => again)
     b.start(false)
     await b.shutdown()
     expect(again.capture.mock.calls.map(([m]) => m.event)).toEqual(['app_started'])
+  })
+
+  it('sends app_active once a day while the app is left running', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-11T09:00:00Z'))
+      const client = fakeClient()
+      const a = new Analytics(() => client)
+      const active = (): number => client.capture.mock.calls.filter(([m]) => m.event === 'app_active').length
+      a.start(false)
+      expect(active()).toBe(1)
+
+      vi.advanceTimersByTime(10 * 60 * 60 * 1000) // later the same UTC day
+      expect(active()).toBe(1)
+
+      vi.advanceTimersByTime(5 * 60 * 60 * 1000) // past midnight UTC, still running in the tray
+      expect(active()).toBe(2)
+
+      vi.advanceTimersByTime(48 * 60 * 60 * 1000) // two more days
+      expect(active()).toBe(4)
+      await a.shutdown()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not count a day while analytics is off, and sends it once turned on', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-11T09:00:00Z'))
+      settings.set({ telemetryEnabled: false })
+      const client = fakeClient()
+      const a = new Analytics(() => client)
+      a.start(false)
+      expect(client.capture).not.toHaveBeenCalled()
+
+      settings.set({ telemetryEnabled: true })
+      vi.advanceTimersByTime(60 * 60 * 1000)
+      expect(client.capture.mock.calls.map(([m]) => m.event)).toEqual(['app_active'])
+      await a.shutdown()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('adds the common properties and drops anything that could hold text or paths', () => {

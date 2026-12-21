@@ -34,7 +34,8 @@ function applyEvent(chat: Chat, e: ChatEvent): Chat {
       return {
         ...chat,
         messages: exists
-          ? chat.messages.map((m) => (m.id === e.message.id ? e.message : m))
+          ? // The server's copy doesn't carry the drafting label; keep it while the reply runs.
+            chat.messages.map((m) => (m.id === e.message.id ? (m.drafting && e.message.status === 'streaming' ? { ...e.message, drafting: m.drafting } : e.message) : m))
           : [...chat.messages, e.message]
       }
     }
@@ -54,6 +55,11 @@ function applyEvent(chat: Chat, e: ChatEvent): Chat {
         messages: chat.messages.map((m) =>
           m.id === e.messageId ? { ...m, tools: [...(m.tools ?? []), e.tool], parts: e.part ? withTool(m.parts, e.part) : m.parts } : m
         )
+      }
+    case 'drafting':
+      return {
+        ...chat,
+        messages: chat.messages.map((m) => (m.id === e.messageId ? { ...m, drafting: e.label ?? undefined } : m))
       }
     case 'tool-done':
       return {
