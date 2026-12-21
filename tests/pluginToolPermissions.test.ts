@@ -44,9 +44,12 @@ Object.assign(dialog, { showMessageBox: vi.fn(async (...args: unknown[]) => (con
 const files = userDataPath('desk')
 mkdirSync(files, { recursive: true })
 for (const name of ['calculator.pif', 'report.pdf', 'notes.txt']) writeFileSync(join(files, name), 'x')
-const pif = join(files, 'calculator.pif')
-const txt = join(files, 'notes.txt')
-const pdf = join(files, 'report.pdf')
+// In the form LlamaRun opens and asks about them (8.3 names expanded, links followed): GitHub's runners give
+// temp folders by their short name. openTarget's own tests cover paths given in another form.
+const desk = realpathSync.native(files)
+const pif = join(desk, 'calculator.pif')
+const txt = join(desk, 'notes.txt')
+const pdf = join(desk, 'report.pdf')
 
 const CODE = [
   'import llamarun',
