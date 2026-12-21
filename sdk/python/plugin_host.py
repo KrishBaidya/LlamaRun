@@ -137,10 +137,12 @@ class JsonRpcPeer:
                     self._handle_response(message)
         finally:
             self.closed.set()
+            # Completed outside the lock: each future's done-callback (_forget) takes it too.
             with self._pending_lock:
-                for future in self._pending.values():
-                    if not future.done():
-                        future.set_exception(RpcError("host connection closed"))
+                pending = list(self._pending.values())
+            for future in pending:
+                if not future.done():
+                    future.set_exception(RpcError("host connection closed"))
             self._pool.shutdown(wait=False, cancel_futures=True)
 
     def _handle_response(self, message: dict) -> None:

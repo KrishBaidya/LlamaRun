@@ -594,7 +594,8 @@ export class Agents extends EventEmitter<{
             const part = parts.find((p) => p.type === "tool" && p.id === id);
             if (part?.type !== "tool") return;
             finishTool(part, result, error);
-            const images = keepToolImages(result);
+            // An agent of a chat kept off disk keeps its images off disk too.
+            const images = chat.ephemeral ? [] : keepToolImages(result);
             if (images.length) part.images = images;
             const step =
               steps[parts.filter((p) => p.type === "tool").indexOf(part)];

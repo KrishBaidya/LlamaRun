@@ -1605,7 +1605,8 @@ class ChatService extends EventEmitter<{
           const part = parts.find((p) => p.type === 'tool' && p.id === id)
           if (part?.type !== 'tool') return
           finishTool(part, result, error)
-          const images = keepToolImages(result)
+          // A chat kept off disk (a plugin's save=False) keeps its images off disk too: nothing shows them.
+          const images = chat.ephemeral ? [] : keepToolImages(result)
           if (images.length) part.images = images
           this.emit('event', { type: 'tool-done', chatId: chat.id, messageId: assistant.id, part: { ...part } })
         }

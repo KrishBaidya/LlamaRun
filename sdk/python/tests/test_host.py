@@ -408,6 +408,36 @@ def test_chat_reply_returns_after_every_streamed_token():
         inbox.put(None)
 
 
+def test_host_going_away_fails_waiting_requests_without_hanging():
+    # The app closing the pipe fails every request still waiting; their done-callbacks take the same lock,
+    # so failing them while holding it hung the reader thread and the plugin never shut down.
+    import threading
+
+    from plugin_host import JsonRpcPeer, RpcError
+
+    r_fd, w_fd = os.pipe()
+    reader, writer = os.fdopen(r_fd, "r"), os.fdopen(w_fd, "w")
+
+    class App:
+        def write(self, data):
+            pass
+
+        def flush(self):
+            pass
+
+    peer = JsonRpcPeer(reader, App(), {})
+    waiting = [peer.start("chats.send", {}), peer.start("app.ping", {})]
+    thread = threading.Thread(target=peer.serve_forever, daemon=True)
+    thread.start()
+    writer.close()
+    thread.join(5)
+    assert not thread.is_alive()
+    for future in waiting:
+        with pytest.raises(RpcError):
+            future.result(timeout=1)
+    assert peer._pending == {}
+
+
 def test_shortcuts_call_back(fake):
     from llamarun import app
 
