@@ -324,15 +324,32 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
  * starts the cache over anyway). What changes from turn to turn goes in a note
  * on the newest message instead (see promptFor).
  */
-const promptSnapshots = new Map<string, { base: string; plugins: string; computer: boolean }>()
+interface PromptSnapshot {
+  base: string
+  plugins: string
+  computer: boolean
+  /** The memories `base` shows (id and text), or null when memory was off and it shows none. */
+  memories: string[] | null
+}
 
-function snapshotFor(chatId: string | undefined, shell: boolean, computerOn: boolean): { base: string; plugins: string; computer: boolean } {
+const promptSnapshots = new Map<string, PromptSnapshot>()
+
+/** The memories a prompt built now shows, as id and text; null while memory is off. */
+function memoriesNow(): string[] | null {
+  return settings.get('memoryEnabled') !== false ? memoryStore.list().map((m) => `${m.id}\n${m.text}`) : null
+}
+
+function baseFor(chatId: string | undefined, shell: boolean): string {
+  const project = chatId ? chatStore.get(chatId)?.project : undefined
+  return [builtinInstructions({ shell }), projectInstructions(validProject(project)), TURN_TAG_NOTE].filter(Boolean).join('\n\n')
+}
+
+function snapshotFor(chatId: string | undefined, shell: boolean, computerOn: boolean): PromptSnapshot {
   const cached = chatId ? promptSnapshots.get(chatId) : undefined
   if (cached) return cached
-  const project = chatId ? chatStore.get(chatId)?.project : undefined
-  const base = [builtinInstructions({ shell }), projectInstructions(validProject(project)), TURN_TAG_NOTE].filter(Boolean).join('\n\n')
+  const memories = memoriesNow()
   // A chat's turns mostly agree on computer use (it's a setting); the snapshot follows the setting, not whoever asked first.
-  const snapshot = { base, plugins: pluginHost.contextText(), computer: chatId ? Boolean(settings.get('computerUse')) || computerOn : computerOn }
+  const snapshot = { base: baseFor(chatId, shell), memories, plugins: pluginHost.contextText(), computer: chatId ? Boolean(settings.get('computerUse')) || computerOn : computerOn }
   if (chatId) promptSnapshots.set(chatId, snapshot)
   return snapshot
 }
@@ -345,6 +362,17 @@ export interface TurnPrompt {
 
 export function promptFor(turn?: string, shell = false, computerOn = false, install = false, chatId?: string): TurnPrompt {
   let snap = snapshotFor(chatId, shell, computerOn)
+  // Memory turned off, or a memory the frozen prompt shows deleted or rewritten: it stops going to the
+  // model from this turn on, not at the next chat. (One saved mid-chat changes nothing here: only a
+  // prompt that shows something no longer kept starts over.)
+  if (snap.memories) {
+    const memories = memoriesNow()
+    const kept = new Set(memories)
+    if (!memories || snap.memories.some((m) => !kept.has(m))) {
+      snap = { ...snap, base: baseFor(chatId, shell), memories }
+      if (chatId) promptSnapshots.set(chatId, snap)
+    }
+  }
   const plugins = pluginHost.contextText()
   // A plugin that clears (or changes) what it added means the old text to stop going to the model: when
   // anything the frozen prompt has is gone now, from any plugin, the prompt starts over with what plugins
