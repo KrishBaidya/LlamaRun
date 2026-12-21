@@ -114,9 +114,13 @@ const packageName = (path: string): string => (path.startsWith('@') ? path.split
 async function bundle(folder: string, entry: string, options: CompileOptions): Promise<{ js: string; css: string; sources: string[] }> {
   const api = await loadEsbuild()
   const root = real(folder) ?? folder
+  // esbuild names every importer after the entry's path, and follows junctions but not 8.3 names
+  // (C:\Users\RUNNER~1\... on GitHub's runners, or any folder given by its short name). It gets the
+  // real path, as root is, or the panel's own imports look like they climb out of the plugin.
+  const start = real(entry) ?? entry
   const result = await api
     .build({
-      entryPoints: [entry],
+      entryPoints: [start],
       absWorkingDir: root,
       bundle: true,
       write: false,

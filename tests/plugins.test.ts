@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
@@ -197,5 +198,34 @@ describe('compilePanel', () => {
     writeFileSync(join(folder, 'ui', 'Bad.tsx'), `import fs from 'node:fs'\nexport default () => <div>{String(fs)}</div>\n`)
     await expect(compilePanel(folder, 'ui/Bad.tsx', join(tmp, 'cache'))).rejects.toThrow(/is part of Node.js/)
     await expect(compilePanel(folder, '../outside.tsx', join(tmp, 'cache'))).rejects.toThrow(/outside the plugin folder/)
+  }, 60_000)
+
+  // GitHub's Windows runners keep temp under an 8.3 name (C:\\Users\\RUNNER~1\\...), and a plugin folder
+  // can sit behind a junction: either way the path given isn't the real one, and the panel's own
+  // imports must still count as inside the plugin.
+  it('compiles a plugin folder reached by a path that is not its real one (a junction or an 8.3 name)', async () => {
+    vi.doMock('../src/renderer/src/theme-inline.css?raw', () => ({ default: '@theme inline { --color-primary: var(--primary); }' }))
+    const { compilePanel } = await import('../src/main/plugins/ui/compile')
+    const real = join(tmp, 'real-plugin-folder')
+    mkdirSync(join(real, 'ui'), { recursive: true })
+    writeFileSync(join(real, 'ui', 'util.ts'), 'export const label = (n: number): string => `Linked ${n}`\n')
+    writeFileSync(join(real, 'ui', 'Panel.tsx'), `import { label } from './util'\nexport default function Panel() {\n  return <div>{label(1)}</div>\n}\n`)
+    const linked = join(tmp, 'linked-plugin')
+    symlinkSync(real, linked, 'junction')
+    expect((await compilePanel(linked, 'ui/Panel.tsx', join(tmp, 'cache-linked'))).js).toContain('Linked ')
+    await expect(compilePanel(linked, '../outside.tsx', join(tmp, 'cache-linked'))).rejects.toThrow(/outside the plugin folder/)
+
+    // The 8.3 name, where the volume has one or lets the test set one (esbuild follows junctions, not 8.3 names).
+    if (process.platform !== 'win32') return
+    const shortOf = (path: string): string =>
+      spawnSync('cmd', ['/d', '/c', `for %I in ("${path}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).stdout?.trim() || path
+    let short = shortOf(real)
+    if (short === real) {
+      // Not NTFS, or not allowed, leaves it without one: then there's no 8.3 name to test with.
+      spawnSync('fsutil', ['file', 'setshortname', real, `LR${process.pid.toString(16).slice(-4).toUpperCase()}~1`], { stdio: 'ignore' })
+      short = shortOf(real)
+    }
+    if (short === real) return
+    expect((await compilePanel(short, 'ui/Panel.tsx', join(tmp, 'cache-short'))).js).toContain('Linked ')
   }, 60_000)
 })
