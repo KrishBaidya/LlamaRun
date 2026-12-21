@@ -671,6 +671,56 @@ def test_sandbox_enforces_permissions(tmp_path):
     assert blocked == {"filesystem", "network", "subprocess", "native"}
 
 
+LINK_PROBE = """
+import os
+import llamarun
+
+
+def attempt(fn):
+    try:
+        fn()
+        return "ok"
+    except PermissionError as exc:
+        return "blocked" if "LlamaRun blocked" in str(exc) else f"other: {exc}"
+
+
+class P(llamarun.Plugin):
+    @llamarun.expose
+    def probe(self, inside, elsewhere):
+        def read(path):
+            with open(path, encoding="utf-8") as fh:
+                fh.read()
+
+        return {
+            "read_own": attempt(lambda: read(os.path.join(inside, "note.txt"))),
+            "write_own": attempt(lambda: open(os.path.join(inside, "new.txt"), "w").close()),
+            "read_elsewhere": attempt(lambda: read(os.path.join(elsewhere, "secret.txt"))),
+        }
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+def test_sandbox_judges_a_path_by_where_it_really_is(tmp_path):
+    # A plugin's own files reached by another name (a junction here, an 8.3 short name like C:\Users\RUNNER~1
+    # on GitHub's runners) are its own, and a name that leads somewhere else is still somewhere else.
+    import _winapi
+
+    folder = write_plugin(tmp_path / "Plugins", "probe", "mod_probe", LINK_PROBE)
+    data = tmp_path / "Data" / "mod_probe"
+    data.mkdir(parents=True)
+    (data / "note.txt").write_text("mine", encoding="utf-8")
+    private = tmp_path / "Private"
+    private.mkdir()
+    (private / "secret.txt").write_text("not mine", encoding="utf-8")
+    inside, elsewhere = tmp_path / "into-data", tmp_path / "into-private"
+    _winapi.CreateJunction(str(data), str(inside))
+    _winapi.CreateJunction(str(private), str(elsewhere))
+    host = HostSession(spawn_host(folder, data, "hooks"))
+    assert host.request("plugin.load")["loaded"]
+    result = host.request("services.call", {"method": "probe", "kwargs": {"inside": str(inside), "elsewhere": str(elsewhere)}})
+    host.close()
+    assert result == {"read_own": "ok", "write_own": "ok", "read_elsewhere": "blocked"}
+
 def test_granted_permissions_are_allowed(tmp_path):
     folder = write_plugin(tmp_path / "Plugins", "probe", "mod_probe", SANDBOX_PROBE)
     host = HostSession(spawn_host(folder, tmp_path / "Data" / "mod_probe", "filesystem,subprocess,native"))
@@ -1294,3 +1344,41 @@ def test_panel_can_ask_to_stay_on_top(fake):
     panel.show()
     panel.set_always_on_top(True)
     assert fake.notes_of("ui.panel.top") == [{"id": panel.id, "on": True}]
+
+
+def test_a_test_run_refuses_reads_and_loopback_and_keeps_full_host_names(tmp_path):
+    lived = tmp_path / "Lived"
+    other = tmp_path / "Other"
+    w = _reach.Watch({"abort": True, "reads": [str(lived)]})
+    w.begin_trace()
+    assert w.read(str(lived / "sub")) is None  # a folder its live calls read
+    assert w.read(str(other)) is not None
+    assert w.connect(("127.0.0.1", 8080)) is not None
+    assert w.lookup("api.example.com") is not None
+    assert w.request("uploads.example.com", "post") is not None
+    assert w.end_denied() == []
+    trace = [tuple(t) for t in w.end_trace()]
+    assert ("read", _reach._folder_key(str(other))) in trace
+    assert ("read", _reach._folder_key(str(lived / "sub"))) in trace  # let through, and still recorded
+    assert ("domain", "localhost") in trace
+    assert ("domain", "api.example.com") in trace and ("verb", "uploads.example.com POST") in trace
+
+
+def test_live_calls_only_note_reads_and_loopback_and_group_hosts_by_site():
+    w = _reach.Watch({})
+    w.begin_trace()
+    assert w.read(os.path.join(os.path.expanduser("~"), "Notes")) is None
+    assert w.connect(("::1", 5000)) is None
+    assert w.lookup("api.example.com") is None
+    trace = [tuple(t) for t in w.end_trace()]
+    assert ("domain", "localhost") in trace and ("domain", "example.com") in trace
+    assert any(kind == "read" for kind, _ in trace)
+
+
+def test_denials_are_reported_with_the_call(tmp_path):
+    w = _reach.Watch({"abort": True})
+    w.begin_trace()
+    w.denied("network")
+    w.denied("network")
+    assert w.end_denied() == ["network"]
+    assert w.end_denied() == []

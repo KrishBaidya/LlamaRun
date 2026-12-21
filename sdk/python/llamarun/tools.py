@@ -192,12 +192,16 @@ def call(method: Callable[..., Any], arguments: Dict[str, Any]) -> Dict[str, Any
                if p.default is inspect.Parameter.empty and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
                and n not in kwargs]
     if missing:
-        return _result(f"Missing required argument(s): {', '.join(missing)}", error=True)
+        return _result(f"Missing required argument(s): {', '.join(missing)}", error="missing")
     try:
         return _result(_text(method(**kwargs)))
     except ToolError as exc:
-        return _result(str(exc) or "The tool failed.", error=True)
+        return _result(str(exc) or "The tool failed.", error="rejected")
 
 
-def _result(text: str, error: bool = False) -> Dict[str, Any]:
-    return {"content": [{"type": "text", "text": text}], "isError": error}
+def _result(text: str, error: Optional[str] = None) -> Dict[str, Any]:
+    """An MCP-style result. A failed one says how it failed (``_outcome``, for test runs): ``missing``
+    (arguments it requires weren't given) or ``rejected`` (the tool turned the input down with ToolError)."""
+    if error:
+        return {"content": [{"type": "text", "text": text}], "isError": True, "_outcome": error}
+    return {"content": [{"type": "text", "text": text}], "isError": False}

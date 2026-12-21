@@ -108,8 +108,12 @@ const ROUTINE_RUN =
 const typedBy = (m: ChatMessage): boolean => !m.via || m.via.remote === true
 const capitalize = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1)
 
+// Self-repair is loaded once, here: every signal below waits for that load. A fresh import() can hand
+// back the module half-loaded (self-repair imports the plugin host, which imports this file), and a call
+// into it then fails before its constants exist.
+const selfRepair = import('../plugins/selfRepair')
 // Self-repair's one-line notes ("Llama Run fixed …") and the chats it checks go through here.
-void import('../plugins/selfRepair').then(({ registerRepairChat }) =>
+void selfRepair.then(({ registerRepairChat }) =>
   registerRepairChat({
     get: (id) => chatService.get(id),
     runningChatId: () => chatService.runningChatId(),
@@ -1199,8 +1203,11 @@ class ChatService extends EventEmitter<{
     const attachments = options.attachments?.filter((a) => a.kind === 'image' || a.kind === 'document') ?? []
     if (!content && !attachments.length) throw new Error('Message is empty')
     if (attachments.filter((a) => a.kind === 'image').length > MAX_IMAGES) throw new Error(`Attach up to ${MAX_IMAGES} images at a time`)
-    const existing = chatId ? chatStore.get(chatId) : undefined
-    if (chatId && !existing && options.via) throw new Error(`No chat with id ${chatId}`)
+    const found = chatId ? chatStore.get(chatId) : undefined
+    if (chatId && !found && options.via) throw new Error(`No chat with id ${chatId}`)
+    // A turn asked to stay off disk never goes into a saved chat, nor a saved turn into a private one:
+    // it starts a new chat of the kind asked for (a plugin that switched modes may still hold the old id).
+    const existing = found && options.ephemeral !== undefined && Boolean(found.ephemeral) !== options.ephemeral ? undefined : found
     const chat = existing || this.create(options.model, options.ephemeral)
     if (this.running.has(chat.id)) throw new Error('Wait for the current response to finish, or stop it first.')
     if (!existing && options.thinking) chat.thinking = options.thinking
@@ -1231,7 +1238,7 @@ class ChatService extends EventEmitter<{
     chatStore.save(chat)
     this.emit('event', { type: 'chat', chat })
     // The user's own words about a plugin ("this clock is too small") go into its ledger.
-    if (!options.via && !options.hook && !options.agent && !options.skill && !attachments.length) void import('../plugins/selfRepair').then((r) => r.noteUserWords(chat, user))
+    if (!options.via && !options.hook && !options.agent && !options.skill && !attachments.length) void selfRepair.then((r) => r.noteUserWords(chat, user))
     // A sub-agent's answer or a sub-session's task can do no more than the turn it came from.
     const remote = options.remote || options.limits?.remote
     const routine = options.turn?.routine || options.limits?.routine
@@ -1248,7 +1255,7 @@ class ChatService extends EventEmitter<{
     const user = chat.messages[idx]
     // A regenerated reply that used a plugin is a sign the plugin didn't do what was wanted.
     const regenerated = chat.messages.slice(idx + 1)
-    if (regenerated.length) void import('../plugins/selfRepair').then((r) => r.noteReplySignal(chat, 'retry', regenerated))
+    if (regenerated.length) void selfRepair.then((r) => r.noteReplySignal(chat, 'retry', regenerated))
     chat.messages = chat.messages.slice(0, idx + 1)
     user.prompt = undefined
     chatStore.save(chat)
@@ -1366,7 +1373,7 @@ class ChatService extends EventEmitter<{
     if (this.running.has(chatId)) throw new Error('Wait for the reply to finish, or stop it, before editing')
     if (!text.trim()) throw new Error('The message is empty')
     const { messages, dropped } = editMessage(chat.messages, messageId, text.trim())
-    if (dropped.length) void import('../plugins/selfRepair').then((r) => r.noteReplySignal(chat, 'edit', dropped))
+    if (dropped.length) void selfRepair.then((r) => r.noteReplySignal(chat, 'edit', dropped))
     // Newest first: each puts back what was there before it, so the oldest ends with the files as they were.
     if (undoFiles) for (const m of [...dropped].reverse()) if (m.changedFiles?.length && !m.undoneFiles) this.undoFiles(chatId, m.id, true)
     this.forgetCompactionPast(chat, messages)
