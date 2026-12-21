@@ -355,7 +355,7 @@ export const defaultDeps: ActionDeps = {
     const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
     return response === 0
   },
-  approveCommand: async (command, cwd, chatId, signal) => (await import('./assistant/builtins')).approveCommand(command, cwd, chatId, false, undefined, signal),
+  approveCommand: async (command, cwd, chatId, signal) => (await import('./assistant/builtins')).approveCommand(command, cwd, chatId, false, undefined, undefined, signal),
   openPath: (path) => shell.openPath(path),
   openExternal: (url) => shell.openExternal(url),
   spawn: (file, args, options) => {
