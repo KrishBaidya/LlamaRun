@@ -8,3 +8,4 @@ them on and approves their permissions in Settings > Plugins.
 - `edith`: the voice assistant (wake word, speech in and out, HUD).
 - `usage_insights`: `/insights` and a panel with the last 30 days of token use (SDK 1.5 `usage`).
 - `lsp_diagnostics`: language-server errors after the model edits a code file (SDK 1.5 tool-call hooks).
+- `quick_launch`: launcher features in the overlay (apps, calculator with units, files, web search, windows, system commands, clipboard history, shell commands, URLs), as you type (SDK 1.10 search providers), and as model tools.

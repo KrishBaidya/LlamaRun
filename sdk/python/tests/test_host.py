@@ -843,6 +843,44 @@ def test_attachment_sources_return_files(fake, tmp_path):
         ui.Attachment("x", text="a", data=b"b")
 
 
+def test_search_providers_return_results_and_run_the_picked_one(fake):
+    picked = []
+
+    def search(text):
+        return [
+            ui.SearchResult(f"Open {text}", subtitle="App", icon="app-window", primary=True, score=80,
+                            on_select=lambda: picked.append(text)),
+            ui.SearchResult("Narrow it", on_select=lambda: "f " + text),
+            ui.SearchResult("Just shown"),
+        ]
+
+    ui.add_search_provider(search, label="Apps", id="apps")
+    assert fake.calls[-1] == ("search.register", {"id": "apps", "label": "Apps"})
+    items = ui._search({"id": "apps", "query": "notepad"})
+    assert [i["title"] for i in items] == ["Open notepad", "Narrow it", "Just shown"]
+    assert items[0]["primary"] is True and items[0]["score"] == 80 and items[0]["icon"] == "app-window"
+    assert ui._search_select({"id": "apps", "result": items[0]["id"]}) is None and picked == ["notepad"]
+    assert ui._search_select({"id": "apps", "result": items[1]["id"]}) == "f notepad"
+    assert ui._search_select({"id": "apps", "result": items[2]["id"]}) is None
+    # A pick from a slightly older list still works; an unknown one does nothing.
+    ui._search({"id": "apps", "query": "paint"})
+    assert ui._search_select({"id": "apps", "result": items[0]["id"]}) is None and picked == ["notepad", "notepad"]
+    assert ui._search_select({"id": "apps", "result": "nope"}) is None
+    assert ui._search({"id": "missing", "query": "x"}) == []
+
+    ui.add_search_provider(lambda: None, id="empty")
+    assert ui._search({"id": "empty", "query": "x"}) == []
+    ui.add_search_provider(lambda q: ["not a result"], id="bad")
+    with pytest.raises(llamarun.PluginError, match="SearchResult"):
+        ui._search({"id": "bad", "query": "x"})
+    ui.add_search_provider(lambda q: [ui.SearchResult(str(i)) for i in range(50)], id="many")
+    assert len(ui._search({"id": "many", "query": "x"})) == 20
+
+    ui.remove_search_provider("apps")
+    assert fake.calls[-1] == ("search.unregister", {"id": "apps"})
+    assert ui._search({"id": "apps", "query": "notepad"}) == []
+
+
 def test_settings_page_renders_and_dispatches(fake):
     class Accounts(ui.View):
         def __init__(self):

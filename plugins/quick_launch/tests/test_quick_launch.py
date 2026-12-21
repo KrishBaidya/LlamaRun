@@ -1,0 +1,444 @@
+import json
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).parent
+sys.path[:0] = [str(HERE.parent), str(HERE.parents[2] / "sdk" / "python")]
+
+import llamarun  # noqa: E402
+from llamarun import _rpc, settings, ui  # noqa: E402
+from quick_launch import calc, fuzzy, icons, system, web  # noqa: E402
+from quick_launch.apps import App, AppIndex, parse_start_apps  # noqa: E402
+from quick_launch.clipboard import ClipboardHistory  # noqa: E402
+from quick_launch.files import FileIndex, icon_for, walk  # noqa: E402
+from quick_launch.winapi import Window  # noqa: E402
+
+
+# --------------------------------------------------------------------- fuzzy
+
+def test_fuzzy_ranks_exact_prefix_words_initials_then_letters():
+    s = fuzzy.score
+    assert s("notepad", "Notepad") == 100
+    assert s("note", "Notepad") > s("pad", "Notepad") > 0
+    assert s("code", "Visual Studio Code") >= 65
+    assert s("vsc", "Visual Studio Code") == 70
+    assert s("stu cod", "Visual Studio Code") == 65
+    assert s("ntpd", "Notepad") > 0
+    assert s("xyz", "Notepad") == 0 and s("", "Notepad") == 0
+    ranked = fuzzy.rank("calc", ["Calculator", "Calendar", "Recalc Tool", "Paint"], key=str)
+    assert [name for _, name in ranked][:2] == ["Calculator", "Recalc Tool"] and "Paint" not in [n for _, n in ranked]
+
+
+# --------------------------------------------------------------------- calculator
+
+def test_calculator_handles_arithmetic_safely():
+    assert calc.evaluate("2^10 + sqrt(16)") == 1028
+    assert calc.evaluate("15% of 80") == 12
+    assert calc.evaluate("2pi") == pytest.approx(2 * math.pi)
+    assert calc.evaluate("5!") == 120
+    assert calc.evaluate("1,000 * 3") == 3000
+    assert calc.evaluate("7 // 2 + 7 % 2") == 4
+    for bad in ("__import__('os')", "open('x')", "2 ** 99999", "(lambda: 1)()", "1/0", "hello", "999999!"):
+        with pytest.raises(calc.CalcError):
+            calc.evaluate(bad)
+
+
+def test_calculator_only_claims_text_that_looks_like_math():
+    assert calc.looks_like_math("2+2") and calc.looks_like_math("sqrt(9)") and calc.looks_like_math("3 * pi")
+    assert not calc.looks_like_math("notepad") and not calc.looks_like_math("1990") and not calc.looks_like_math("what is love")
+
+
+def test_numbers_are_formatted_for_reading_and_copying():
+    assert calc.format_number(1234567) == "1,234,567"
+    assert calc.format_number(2.5) == "2.5"
+    assert calc.format_number(1 / 3) == "0.3333333333"
+    assert calc.plain_number(1234.5) == "1234.5"
+
+
+def test_unit_and_temperature_conversions():
+    c = calc.convert("10 km to mi")
+    assert c.kind == "length" and c.value == pytest.approx(6.21371, rel=1e-4)
+    assert calc.convert("72 f in c").value == pytest.approx(22.2222, rel=1e-4)
+    assert calc.convert("0 c to k").value == pytest.approx(273.15)
+    assert calc.convert("1 GiB in MB").value == pytest.approx(1073.741824)
+    assert calc.convert("2 hours to minutes").value == 120
+    assert calc.convert("5 feet in cm").value == pytest.approx(152.4)
+    assert calc.convert("1 acre to sqft").value == pytest.approx(43560, rel=1e-4)
+    assert calc.convert("10 km to kg") is None  # different dimensions
+    assert calc.convert("go to work") is None
+
+
+def test_conversions_name_a_kind_with_its_own_icon():
+    assert calc.convert("25 usd in inr") is None  # currencies aren't converted
+    for text in ("10 km to mi", "5 kg in lb", "72 f in c", "2 gb to mb"):
+        assert calc.KIND_ICONS[calc.convert(text).kind]
+
+def test_web_keywords_and_urls():
+    engine, terms = web.split_keyword("yt lofi beats")
+    assert engine.name == "YouTube" and terms == "lofi beats"
+    assert web.search_url(engine, terms) == "https://www.youtube.com/results?search_query=lofi+beats"
+    assert web.split_keyword("hello world") is None and web.split_keyword("yt") is None
+    assert web.engine("Wikipedia").keyword == "wiki" and web.engine("ddg").name == "DuckDuckGo"
+    assert web.as_url("github.com/foo") == "https://github.com/foo"
+    assert web.as_url("https://example.org/a?b=1") == "https://example.org/a?b=1"
+    assert web.as_url("localhost:5173") == "http://localhost:5173"
+    assert web.as_url("notepad") is None and web.as_url("what is example.com") is None and web.as_url("3.14") is None
+
+
+# --------------------------------------------------------------------- apps
+
+def test_start_apps_are_parsed_deduplicated_and_cleaned():
+    raw = json.dumps([
+        {"Name": "Notepad", "AppID": "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"},
+        {"Name": "Visual Studio Code", "AppID": "C:\\Users\\x\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe"},
+        {"Name": "Uninstall Foo", "AppID": "C:\\Foo\\uninst.exe"},
+        {"Name": "notepad", "AppID": "dup"},
+        {"Name": "", "AppID": "x"},
+    ])
+    apps = parse_start_apps(raw)
+    assert [a.name for a in apps] == ["Notepad", "Visual Studio Code"]
+    assert apps[0].is_store_app and not apps[1].is_store_app
+    assert parse_start_apps(json.dumps({"Name": "Solo", "AppID": "solo"})) == [App("Solo", "solo")]
+    assert parse_start_apps("") == []
+
+
+def test_app_index_searches_the_cached_list_and_refreshes():
+    loaded = [App("Spotify", "Spotify.exe"), App("Notepad", "np")]
+    saved = []
+    index = AppIndex(lambda: loaded, cached=[App("Old", "old")], on_update=saved.append)
+    index._loaded_at = float("inf")  # fresh: searching doesn't start a refresh
+    assert index.find("old").name == "Old"
+    index.refresh(wait=True)
+    assert saved == [loaded] and index.find("spot").name == "Spotify"
+    assert index.search("zzz") == []
+
+
+# --------------------------------------------------------------------- files
+
+def test_files_are_indexed_and_found_by_name(tmp_path):
+    (tmp_path / "Projects" / "LlamaRun").mkdir(parents=True)
+    (tmp_path / "Projects" / "LlamaRun" / "notes.md").write_text("x")
+    (tmp_path / "Projects" / "node_modules" / "pkg").mkdir(parents=True)
+    (tmp_path / "Projects" / "node_modules" / "pkg" / "notes.md").write_text("x")
+    (tmp_path / ".hidden").mkdir()
+    (tmp_path / "Budget 2026.xlsx").write_text("x")
+    entries = walk([tmp_path])
+    paths = {Path(e.path).relative_to(tmp_path).as_posix() for e in entries}
+    assert "Projects/LlamaRun/notes.md" in paths and "Projects/node_modules" in paths
+    assert "Projects/node_modules/pkg" not in paths and ".hidden" not in paths
+
+    index = FileIndex([tmp_path])
+    index.refresh(wait=True)
+    assert index.ready and index.count == len(entries)
+    assert index.search("budget")[0][1].name == "Budget 2026.xlsx"
+    top = index.search("llamarun")[0][1]
+    assert top.is_dir and top.name == "LlamaRun"
+    assert index.search("") == []
+    assert len(walk([tmp_path], limit=2)) == 2
+
+
+# --------------------------------------------------------------------- clipboard
+
+def test_clipboard_history_records_changes_newest_first():
+    clipboard = {"seq": 1, "text": "already there"}
+    changes = []
+    h = ClipboardHistory(lambda: clipboard["text"], lambda: clipboard["seq"], limit=3, on_change=changes.append)
+    assert h.poll() is True and h.items[0].text == "already there"
+    assert h.poll() is False  # nothing new
+    for i, text in enumerate(["one", "two", "three", "two"]):
+        clipboard.update(seq=10 + i, text=text)
+        h.poll()
+    assert [c.text for c in h.items] == ["two", "three", "one"]  # deduplicated, capped at 3
+    clipboard.update(seq=20, text=None)  # an image, or private text a password manager copied
+    assert h.poll() is False
+    clipboard.update(seq=21, text="   ")
+    assert h.poll() is False
+    assert [c.text for c in h.search("thr")] == ["three"]
+    assert h.items[0].preview(5) == "two"
+    h.paused = True
+    clipboard.update(seq=22, text="mine")
+    assert h.poll() is False
+    h.clear()
+    assert h.items == [] and changes[-1] == []
+
+
+# --------------------------------------------------------------------- system
+
+def test_system_commands_and_settings_pages_are_found_by_name():
+    assert system.search_commands("lock")[0][1].id == "lock"
+    assert system.search_commands("reboot")[0][1].id == "restart"
+    assert system.search_commands("shut")[0][1].id == "shutdown"
+    assert system.command("restart").confirm and not system.command("lock").confirm
+    with pytest.raises(KeyError, match="lock"):
+        system.command("explode")
+    name = system.search_settings("bluetooth")[0][1]
+    assert system.settings_uri(name) == "ms-settings:bluetooth"
+    assert system.settings_uri(system.search_settings("wifi")[0][1]) == "ms-settings:network-wifi"
+
+
+# --------------------------------------------------------------------- the plugin
+
+class FakeApp:
+    def __init__(self):
+        self.calls = []
+
+    def transport(self, method, params):
+        self.calls.append((method, params))
+        return {"permissions.granted": ["search", "tools", "commands", "subprocess", "native", "filesystem", "clipboard"]}.get(method)
+
+
+@pytest.fixture
+def plugin(monkeypatch, tmp_path):
+    fake = FakeApp()
+    _rpc.set_transport(fake.transport, lambda *a: None)
+    from llamarun import storage
+    store = {}
+    monkeypatch.setattr(storage, "get", lambda k, d=None: store.get(k, d))
+    monkeypatch.setattr(storage, "set", lambda k, v: store.__setitem__(k, v))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    from quick_launch import plugin as P
+    from quick_launch import winapi
+
+    clipboard = {"seq": 1, "text": None, "written": []}
+    monkeypatch.setattr(winapi, "read_clipboard_text", lambda: clipboard["text"])
+    monkeypatch.setattr(winapi, "clipboard_sequence", lambda: clipboard["seq"])
+
+    def write(text):
+        clipboard["written"].append(text)
+        clipboard.update(seq=clipboard["seq"] + 1, text=text)
+        return True
+
+    monkeypatch.setattr(winapi, "write_clipboard_text", write)
+    monkeypatch.setattr(winapi, "list_windows", lambda skip_pid=None: [Window(1, "Inbox - Outlook", "olk.exe", "C:/Apps/olk.exe"),
+                                                                        Window(2, "README.md - Notepad", "notepad.exe")])
+    extracted = []
+    monkeypatch.setattr(P, "IconCache", lambda folder: icons.IconCache(tmp_path / "icons", extract=lambda src: extracted.append(src) or TINY_PNG,
+                                                                         init=lambda: None))
+    focused = []
+    monkeypatch.setattr(winapi, "focus_window", lambda h: focused.append(h) or True)
+    launched = []
+    monkeypatch.setattr(P, "launch", lambda a, **k: launched.append(a.name))
+    opened = []
+    monkeypatch.setattr(P.app, "open_url", lambda url: opened.append(url))
+    monkeypatch.setattr(P.app, "open_path", lambda path: opened.append(path))
+    monkeypatch.setattr(P.AppIndex, "refresh", lambda self, wait=False: None)
+    monkeypatch.setattr(P.ClipboardHistory, "start", lambda self, interval=0.7: None)
+    (tmp_path / "Documents").mkdir()
+    (tmp_path / "Documents" / "Quarterly report.docx").write_text("x")
+
+    p = P.QuickLaunch()
+    p.on_load()
+    p.files.refresh(wait=True)
+    p.apps._apps = [App("Notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"), App("Spotify", "Spotify.exe"),
+                    App("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")]
+    p.apps._loaded_at = 1e18
+    p.extracted = extracted
+    p.fake, p.clipboard, p.launched, p.opened, p.focused = fake, clipboard, launched, opened, focused
+    yield p
+    _rpc.set_transport(None)
+    ui._reset()
+    settings._reset()
+
+
+TINY_PNG = icons.png(1, 1, bytes([16, 32, 48, 255]))
+
+
+def pick(results, title_part):
+    r = next(r for r in results if title_part in r.title)
+    return r.on_select()
+
+
+def test_it_registers_a_search_provider_commands_and_settings(plugin):
+    methods = [m for m, _ in plugin.fake.calls]
+    assert ("search.register", {"id": "quick-launch", "label": "Quick Launch"}) in plugin.fake.calls
+    assert methods.count("commands.register") == 4 and "settings.register" in methods
+
+
+def test_typing_an_app_name_preselects_it_and_enter_launches_it(plugin):
+    results = plugin.search("notep")
+    assert results[0].title == "Notepad" and results[0].primary
+    assert sum(r.primary for r in results) == 1
+    assert results[-1].title.startswith("Search Google") and not results[-1].primary
+    results[0].on_select()
+    assert plugin.launched == ["Notepad"]
+
+
+def test_a_question_never_runs_on_enter(plugin):
+    results = plugin.search("how do I open notepad faster")
+    assert not any(r.primary for r in results)
+    assert plugin.search("") == [] and plugin.search("   ") == []
+
+
+def test_sums_and_conversions_are_copied(plugin):
+    top = plugin.search("12*12")[0]
+    assert top.title == "= 144" and top.primary
+    top.on_select()
+    assert plugin.clipboard["written"] == ["144"]
+    assert plugin.clips.items[0].text == "144"  # recorded once, not twice
+    assert len(plugin.clips.items) == 1
+    conv = plugin.search("10 km to mi")[0]
+    assert conv.title.startswith("6.21") and conv.icon == "ruler"
+    assert not any("INR" in r.title for r in plugin.search("10 usd to inr"))
+
+
+def test_web_keywords_and_addresses_open_in_the_browser(plugin):
+    top = plugin.search("wiki Pune")[0]
+    assert top.primary and "Wikipedia" in top.title
+    top.on_select()
+    top = plugin.search("github.com")[0]
+    assert top.title == "Open https://github.com" and top.primary
+    top.on_select()
+    pick(plugin.search("best pizza near me"), "Search Google")
+    assert plugin.opened == ["https://en.wikipedia.org/w/index.php?search=Pune", "https://github.com",
+                             "https://www.google.com/search?q=best+pizza+near+me"]
+
+
+def test_windows_files_clipboard_and_shell_prefixes(plugin, monkeypatch):
+    wins = plugin.search("<")
+    assert [r.title for r in wins] == ["Inbox - Outlook", "README.md - Notepad"]
+    pick(plugin.search("outlook"), "Inbox")
+    assert plugin.focused == [1]
+
+    files = plugin.search("f quarterly")
+    assert files[0].title == "Quarterly report.docx" and files[0].primary
+    files[0].on_select()
+    assert plugin.opened[-1].endswith("Quarterly report.docx")
+    assert any("Quarterly" in r.title for r in plugin.search("quarterly"))  # also among everything else
+
+    assert plugin.search("clip")[0].title == "Nothing copied yet"
+    plugin.clips.add("hello there")
+    pastes = []
+    monkeypatch.setattr(plugin.__class__, "paste", lambda self, text: pastes.append(text))
+    top = plugin.search("clip hel")[0]
+    assert top.title == "hello there" and top.primary
+    top.on_select()
+    assert pastes == ["hello there"]
+
+    ran = []
+    monkeypatch.setattr(plugin.__class__, "run_in_terminal", lambda self, cmd: ran.append(cmd))
+    top = plugin.search("> git status")[0]
+    assert top.title == "git status" and top.primary and "PowerShell" in top.subtitle
+    top.on_select()
+    assert ran == ["git status"]
+
+
+def test_system_commands_ask_before_restarting(plugin, monkeypatch):
+    asked, ran = [], []
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: asked.append(a[0]) or False)
+    restart = system.command("restart")
+    monkeypatch.setattr(system, "COMMANDS", [c if c.id != "restart" else system.Command(
+        "restart", "Restart", restart.description, "rotate-cw", lambda: ran.append("restart"), restart.aliases, True) for c in system.COMMANDS])
+    pick(plugin.search("restart"), "Restart")
+    assert asked == ["Restart?"] and ran == []
+
+
+def test_features_can_be_turned_off(plugin):
+    settings._apply({"apps": False, "web": False, "enter_opens": False})
+    results = plugin.search("notepad")
+    assert all(r.title != "Notepad" or "Switch" in r.subtitle for r in results)
+    assert not any(r.title.startswith("Search Google") for r in results)
+    assert not any(r.primary for r in plugin.search("2+2"))
+
+
+def test_model_tools(plugin, monkeypatch):
+    assert plugin.calculate("2^8") == "2^8 = 256"
+    assert plugin.calculate("10 km to mi").startswith("10 km = 6.21")
+    with pytest.raises(llamarun.ToolError):
+        plugin.calculate("make me a sandwich")
+    assert plugin.open_app("spot") == "Opened Spotify." and plugin.launched == ["Spotify"]
+    with pytest.raises(llamarun.ToolError):
+        plugin.open_app("zzzz")
+    assert plugin.find_apps("calc") == [{"name": "Calculator", "store_app": True}]
+    assert plugin.search_files("quarterly")[0]["path"].endswith("Quarterly report.docx")
+    assert plugin.web_search("cats", site="yt").endswith("search_query=cats")
+    with pytest.raises(llamarun.ToolError):
+        plugin.web_search("cats", site="altavista")
+    with pytest.raises(llamarun.ToolError):
+        plugin.open_url("not a url")
+    assert plugin.list_windows()[0] == {"title": "Inbox - Outlook", "program": "olk.exe"}
+    assert plugin.switch_to_window("notepad") == "Switched to “README.md - Notepad”." and plugin.focused == [2]
+
+    answers = iter([False, True])
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: next(answers))
+    plugin.clips.add("secret-ish")
+    with pytest.raises(llamarun.ToolError, match="not to share"):
+        plugin.clipboard_history()
+    assert plugin.clipboard_history() == ["secret-ish"]
+
+    ran = []
+    monkeypatch.setattr(plugin.__class__, "run_in_terminal", lambda self, cmd: ran.append(cmd))
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: False)
+    with pytest.raises(llamarun.ToolError, match="said no"):
+        plugin.run_in_terminal_window("rm -rf /")
+    assert ran == []
+    with pytest.raises(llamarun.ToolError, match="said no"):
+        plugin.system_command("shutdown")
+    with pytest.raises(llamarun.ToolError, match="lock"):
+        plugin.system_command("explode")
+
+
+def test_commands_answer_in_markdown(plugin):
+    assert plugin.cmd_calc("3*3", "c") == "3*3 = 9"
+    assert "Quarterly report.docx" in plugin.cmd_files("quarterly", "c")
+    assert plugin.cmd_open("spotify", "c") == "Opened **Spotify**."
+    assert plugin.cmd_clip("", "c") == "Nothing in the clipboard history yet."
+    assert plugin.cmd_open("", "c").startswith("Usage")
+
+
+# --------------------------------------------------------------------- icons
+
+def test_png_encoder_writes_a_valid_rgba_image():
+    import struct
+    import zlib
+    data = icons.png(2, 1, bytes([1, 2, 3, 255, 4, 5, 6, 128]))
+    assert data[:8] == bytes([0x89]) + b"PNG" + bytes([13, 10, 26, 10])
+    width, height, depth, kind = struct.unpack(">IIBB", data[16:26])
+    assert (width, height, depth, kind) == (2, 1, 8, 6)
+    idat = data.index(b"IDAT")
+    size = struct.unpack(">I", data[idat - 4:idat])[0]
+    assert zlib.decompress(data[idat + 4:idat + 4 + size]) == bytes([0, 3, 2, 1, 255, 6, 5, 4, 128])  # BGRA -> RGBA
+    assert icons.data_url(data).startswith("data:image/png;base64,")
+
+
+def test_unpremultiply_restores_colour_and_makes_alphaless_icons_opaque():
+    assert icons.unpremultiply(bytes([50, 50, 50, 128])) == bytes([99, 99, 99, 128])
+    assert icons.unpremultiply(bytes([10, 20, 30, 0])) == bytes([10, 20, 30, 255])
+
+
+def test_icon_cache_extracts_once_in_the_background_and_keeps_icons_on_disk(tmp_path):
+    asked = []
+    cache = icons.IconCache(tmp_path, extract=lambda src: asked.append(src) or (None if "broken" in src else TINY_PNG), init=lambda: None)
+    assert cache.get("app:x", "shell:x") is None  # not ready yet: the result shows its Lucide icon
+    cache.get("app:x", "shell:x")
+    cache.get("app:broken", "broken")
+    cache.wait()
+    assert cache.get("app:x").startswith("data:image/png;base64,")
+    assert cache.get("app:broken") is None
+    assert asked == ["shell:x", "broken"]
+    again = icons.IconCache(tmp_path, extract=lambda src: pytest.fail("should come from disk"), init=lambda: None)
+    assert again.get("app:x") == cache.get("app:x")
+
+
+def test_file_types_have_their_own_icons():
+    assert icon_for("a.PNG") == "file-image" and icon_for("song.mp3") == "file-music"
+    assert icon_for("main.py") == "file-code" and icon_for("notes") == "file"
+    assert system.settings_icon("Bluetooth settings") == "bluetooth" and system.settings_icon("Settings") == "settings"
+
+
+def test_results_show_real_icons_once_windows_has_drawn_them(plugin):
+    plugin.icons.wait()  # app icons are made as soon as the list loads
+    first = {r.title: r for r in plugin.search("notep")}
+    plugin.icons.wait()
+    again = {r.title: r for r in plugin.search("notep")}
+    assert again["Notepad"].image.startswith("data:image/png")
+    assert again["README.md - Notepad"].image is None  # no program path: its Lucide icon only
+    outlook = plugin.search("outlook")
+    plugin.icons.wait()
+    assert plugin.search("outlook")[0].image and "C:/Apps/olk.exe" in plugin.extracted
+    plugin.search("f quarterly")
+    plugin.icons.wait()
+    assert plugin.search("f quarterly")[0].image
+    assert first["Notepad"].icon == "app-window" and outlook

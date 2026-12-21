@@ -25,6 +25,11 @@ The chat window and Settings (SDK 1.6):
 * :func:`settings_page` adds a page of the plugin's own to Settings. (``pages``)
 * :func:`add_attachment_source` adds an entry to the attach menu. (``attachments``)
 
+The overlay (SDK 1.10):
+
+* :func:`add_search_provider` shows results under the overlay's input box as
+  the user types, launcher style. (``search``)
+
 Example::
 
     from llamarun import ui
@@ -68,6 +73,8 @@ __all__ = [
     "ButtonContext", "ToolCall", "AttachContext", "Attachment", "StatusItem", "SettingsPage",
     "add_renderer", "remove_renderer", "add_button", "remove_button", "add_tool_card", "remove_tool_card",
     "status_item", "add_attachment_source", "remove_attachment_source", "settings_page",
+    # SDK 1.10: results in the overlay
+    "SearchResult", "add_search_provider", "remove_search_provider",
 ]
 
 Tone = Literal["default", "muted", "success", "warning", "destructive"]
@@ -1040,6 +1047,65 @@ def remove_attachment_source(id: str) -> None:  # noqa: A002
     _rpc.call("attachments.unregister", {"id": id})
 
 
+@dataclass
+class SearchResult:
+    """One result a search provider shows under the overlay's input box (SDK 1.10).
+
+    ``on_select()`` runs when the user picks it (Enter or a click). It may
+    return a ``str``: the overlay then puts that text in its input box and stays
+    open (to narrow a search, say); otherwise the overlay hides. ``icon`` is a
+    Lucide name, ``image`` a data URL (:func:`image_file`) drawn instead of it.
+    ``primary=True`` preselects the result so Enter runs it rather than asking
+    the model; keep it for confident matches. Results from every provider are
+    sorted by ``score``, highest first.
+    """
+
+    title: str
+    subtitle: str = ""
+    icon: Optional[str] = None
+    image: Optional[str] = None
+    on_select: Optional[Callable[[], Any]] = None
+    primary: bool = False
+    score: float = 0.0
+
+
+_search_providers: Dict[str, Callable[..., Any]] = {}
+#: Picks of recent queries: provider -> [(query id, {result id: on_select})], newest last.
+_search_picks: Dict[str, List[Tuple[int, Dict[str, Optional[Callable[[], Any]]]]]] = {}
+_search_seq = itertools.count(1)
+_MAX_SEARCH_RESULTS = 20
+
+
+def add_search_provider(search: Callable[[str], Optional[Iterable[SearchResult]]], *, label: Optional[str] = None,
+                        id: Optional[str] = None) -> str:  # noqa: A002
+    """Show results under the overlay's input box as the user types (SDK 1.10). Needs ``search``.
+
+    ``search(text)`` gets what is typed so far and returns up to 20
+    :class:`SearchResult` (or ``None``). It runs on every pause in typing, so
+    answer from memory: Llama Run waits about a second and drops late answers.
+    Text starting with ``/`` is a command and is never sent. ``label`` names the
+    provider in the results. Returns its id::
+
+        def search(text):
+            return [ui.SearchResult(app, icon="app-window", on_select=lambda a=app: launch(a))
+                    for app in apps if text.lower() in app.lower()]
+
+        ui.add_search_provider(search, label="Apps")
+    """
+    key = id or _new_id("search")
+    _rpc.call("search.register", {"id": key, "label": label or ""})
+    with _registry_lock:
+        _search_providers[key] = search
+    return key
+
+
+def remove_search_provider(id: str) -> None:  # noqa: A002
+    with _registry_lock:
+        _search_providers.pop(id, None)
+        _search_picks.pop(id, None)
+    _rpc.call("search.unregister", {"id": id})
+
+
 class SettingsPage(Panel):
     """A page of your own in Settings, built from a :class:`View`. Create it with :func:`settings_page`."""
 
@@ -1148,6 +1214,41 @@ def _attach(params: dict) -> List[Dict[str, Any]]:
     return result
 
 
+def _search(params: dict) -> List[Dict[str, Any]]:
+    key = str(params.get("id", ""))
+    with _registry_lock:
+        search = _search_providers.get(key)
+    if search is None:
+        return []
+    out = _call(search, str(params.get("query", "")))
+    results = list(out or [])[:_MAX_SEARCH_RESULTS]
+    query = next(_search_seq)
+    picks: Dict[str, Optional[Callable[[], Any]]] = {}
+    items = []
+    for i, r in enumerate(results):
+        if not isinstance(r, SearchResult):
+            raise PluginError(f"a search provider must return SearchResult objects, not {type(r).__name__}")
+        rid = f"{query}.{i}"
+        picks[rid] = r.on_select
+        items.append({"id": rid, "title": str(r.title), "subtitle": str(r.subtitle or ""), "icon": r.icon,
+                      "image": r.image, "primary": bool(r.primary), "score": float(r.score or 0)})
+    with _registry_lock:
+        recent = _search_picks.setdefault(key, [])
+        recent.append((query, picks))
+        del recent[:-5]  # the overlay may pick from a list a little older than the newest
+    return items
+
+
+def _search_select(params: dict) -> Optional[str]:
+    key, rid = str(params.get("id", "")), str(params.get("result", ""))
+    with _registry_lock:
+        fn = next((p[rid] for _, p in reversed(_search_picks.get(key, [])) if rid in p), None)
+    if fn is None:
+        return None
+    out = _call(fn)
+    return out if isinstance(out, str) else None
+
+
 # ------------------------------------------------------------------ host dispatch
 
 
@@ -1165,5 +1266,5 @@ def _reset() -> None:
     with _surfaces_lock:
         _surfaces.clear()
     with _registry_lock:
-        for registry in (_renderers, _buttons, _tool_cards, _status_items, _attach_sources):
+        for registry in (_renderers, _buttons, _tool_cards, _status_items, _attach_sources, _search_providers, _search_picks):
             registry.clear()

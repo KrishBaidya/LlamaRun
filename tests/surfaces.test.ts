@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-const { SurfaceRegistry, renderedHtml, attachmentFiles, MAX_ATTACHMENTS } = await import('../src/main/plugins/surfaces')
+const { SurfaceRegistry, renderedHtml, attachmentFiles, searchResults, MAX_ATTACHMENTS, MAX_SEARCH_RESULTS } = await import('../src/main/plugins/surfaces')
 const { PERMISSIONS } = await import('../src/main/plugins/permissions')
 const { SDK_VERSION, validateManifest } = await import('../src/main/plugins/manifest')
 
@@ -113,5 +113,47 @@ describe('what plugins hand back', () => {
     expect(() => attachmentFiles([{ name: 'x' }])).toThrow(/"text" or base64 "data"/)
     expect(() => attachmentFiles([{ name: 'x', data: 'not base64!' }])).toThrow(/base64/)
     expect(() => attachmentFiles(Array.from({ length: MAX_ATTACHMENTS + 1 }, () => ({ text: 'a' })))).toThrow(/up to 10/)
+  })
+})
+
+describe('overlay search providers (SDK 1.10)', () => {
+  const who = { plugin: 'a', pluginName: 'Alpha', provider: 'apps', providerLabel: 'Apps' }
+
+  it('adds the search permission and keeps providers in load order', () => {
+    expect(PERMISSIONS.search).toMatchObject({ id: 'search', enforced: true, risk: 'medium' })
+    const r = new SurfaceRegistry()
+    expect(r.addSearchProvider('b', { id: 'files', label: 'Files' })).toBe('files')
+    r.addSearchProvider('a', { id: 'apps', label: 'Apps' })
+    expect(() => r.addSearchProvider('a', { id: 'bad id!' })).toThrow(/not a valid search provider id/)
+    expect(r.searchProviders(['a', 'b'])).toEqual([
+      { plugin: 'a', id: 'apps', label: 'Apps' },
+      { plugin: 'b', id: 'files', label: 'Files' }
+    ])
+    expect(r.hasSearchProvider('a', 'apps')).toBe(true)
+    expect(r.hasSearchProvider('b', 'apps')).toBe(false)
+    expect(r.removeSearchProvider('a', 'apps')).toBe(true)
+    expect(r.forget('b')).toBe(true)
+    expect(r.searchProviders(['a', 'b'])).toEqual([])
+  })
+
+  it('checks the results a provider hands back', () => {
+    const out = searchResults(
+      [
+        { id: '1.0', title: ' Notepad ', subtitle: 'App', icon: 'app-window', primary: true, score: 90 },
+        { id: '1.1', title: 'Pic', image: 'data:image/png;base64,AAAA', score: 'high' },
+        { id: '1.2', title: 'Evil image', image: 'https://example.com/x.png', icon: '<script>' },
+        { id: 'bad id', title: 'Dropped' },
+        { id: '1.3', title: '' },
+        null
+      ],
+      who
+    )
+    expect(out).toEqual([
+      { ...who, id: '1.0', title: 'Notepad', subtitle: 'App', icon: 'app-window', image: undefined, primary: true, score: 90 },
+      { ...who, id: '1.1', title: 'Pic', subtitle: undefined, icon: undefined, image: 'data:image/png;base64,AAAA', primary: false, score: 0 },
+      { ...who, id: '1.2', title: 'Evil image', subtitle: undefined, icon: undefined, image: undefined, primary: false, score: 0 }
+    ])
+    expect(searchResults('nope', who)).toEqual([])
+    expect(searchResults(Array.from({ length: 50 }, (_, i) => ({ id: String(i), title: 't' })), who)).toHaveLength(MAX_SEARCH_RESULTS)
   })
 })

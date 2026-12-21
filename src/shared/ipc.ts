@@ -38,6 +38,7 @@ import type {
   OverlayShownPayload,
   PermissionInfo,
   PluginAttachmentFile,
+  PluginSearchResult,
   PluginButtonContext,
   PluginDialogRequest,
   PluginInfo,
@@ -292,6 +293,10 @@ export interface InvokeChannels {
   'plugins:renderToolCard': (server: string, tool: string, call: PluginToolCall) => string | null
   /** Files from a plugin's attach-menu entry. */
   'plugins:attach': (plugin: string, id: string, chatId: string | null) => PluginAttachmentFile[]
+  /** Results from plugins' search providers for what is typed in the overlay (SDK 1.10). */
+  'plugins:search': (query: string) => PluginSearchResult[]
+  /** A search result was picked; the plugin may hand back text for the input box (the overlay then stays open). */
+  'plugins:searchSelect': (plugin: string, provider: string, id: string) => string | null
   /** A plugin's Settings page: its current tree. */
   'plugins:page': (plugin: string, id: string) => UiNode | null
   /** A callback in a plugin's Settings page. */
@@ -526,6 +531,8 @@ export const INVOKE_CHANNELS = [
   'plugins:clickStatus',
   'plugins:renderToolCard',
   'plugins:attach',
+  'plugins:search',
+  'plugins:searchSelect',
   'plugins:page',
   'plugins:pageEvent',
   'plugins:installApp',

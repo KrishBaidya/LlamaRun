@@ -1,0 +1,22 @@
+{
+  "name": "Quick Launch",
+  "description": "Launcher features in the overlay: open apps, calculate and convert units, find files, search the web, switch windows, lock or restart the PC, open Settings pages, reuse what you copied, run shell commands and open web addresses. Your models can use them too.",
+  "version": "1.0.1",
+  "author": "Llama Run",
+  "sdk_version": "1.10",
+  "entry": { "module": "quick_launch", "class": "QuickLaunch" },
+  "permissions": ["search", "tools", "commands", "subprocess", "native", "filesystem", "clipboard"],
+  "actions": {
+    "Clear clipboard history": "on_clear_clipboard",
+    "Refresh apps and files": "on_refresh"
+  },
+  "contributes": {
+    "surfaces": ["Results in the overlay"],
+    "commands": ["open", "calc", "files", "clip"],
+    "tools": [
+      "find_apps", "open_app", "calculate", "search_files", "open_file", "web_search", "open_url", "list_windows",
+      "switch_to_window", "system_command", "open_windows_settings", "clipboard_history", "copy_to_clipboard",
+      "run_in_terminal_window"
+    ]
+  }
+}
