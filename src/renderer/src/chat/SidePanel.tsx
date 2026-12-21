@@ -9,7 +9,6 @@ import {
   Folder,
   GitCompare,
   GitFork,
-  Image,
   ListChecks,
   ListTodo,
   Loader2,
@@ -30,21 +29,19 @@ import { Button } from "@/components/ui/button";
 import { MessageList, formatDuration, undoFileChanges } from "@/components/chat/MessageList";
 import { modelName, useModelCatalog } from "@/components/chat/ModelPicker";
 import { folderName } from "@/components/chat/ProjectPicker";
-import { ToolImages } from "@/components/chat/ToolImages";
 import { api } from "@/hooks/use-llamarun";
 import { cn } from "@/lib/utils";
-import { SHELL } from "@/components/shell/SplitBar";
+import { ResizeHandle, type PaneResize } from "@/components/shell/ResizeHandle";
+import { TerminalView } from "@/components/terminal/TerminalView";
 import {
-  commandsOf,
   filesOf,
   planOf,
-  previewsOf,
   tasksOf,
   type StepStatus,
 } from "@shared/planState";
 
 export type PanelTab =
-  "plan" | "agents" | "tasks" | "changes" | "files" | "terminal" | "previews";
+  "plan" | "agents" | "tasks" | "changes" | "files" | "terminal";
 
 export const PANEL_TABS: { id: PanelTab; label: string; icon: LucideIcon }[] = [
   { id: "plan", label: "Plan", icon: ListTodo },
@@ -53,7 +50,6 @@ export const PANEL_TABS: { id: PanelTab; label: string; icon: LucideIcon }[] = [
   { id: "changes", label: "Changes", icon: GitCompare },
   { id: "files", label: "Files", icon: FileText },
   { id: "terminal", label: "Terminal", icon: SquareTerminal },
-  { id: "previews", label: "Previews", icon: Image },
 ];
 
 const Empty = ({ children }: { children: React.ReactNode }) => (
@@ -464,58 +460,10 @@ function FilesTab({
   );
 }
 
-function TerminalTab({ messages }: { messages: ChatMessage[] }) {
-  const commands = useMemo(() => commandsOf(messages), [messages]);
-  if (!commands.length) return <Empty>No commands yet.</Empty>;
-  return (
-    <div className="flex flex-col gap-2.5 font-mono text-[11.5px]">
-      {commands.map((c) => (
-        <div key={c.id} className="min-w-0">
-          <div className="flex min-w-0 items-start gap-1.5">
-            <span
-              className={cn(
-                "shrink-0",
-                c.status === "error" ? "text-destructive" : "text-primary",
-              )}
-            >
-              {c.status === "running" ? "…" : "$"}
-            </span>
-            <span className="min-w-0 break-words whitespace-pre-wrap text-foreground">
-              {c.command}
-            </span>
-          </div>
-          {c.output && (
-            <pre className="mt-0.5 max-h-48 overflow-auto whitespace-pre-wrap break-words text-muted-foreground">
-              {c.output}
-            </pre>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function PreviewsTab({ messages }: { messages: ChatMessage[] }) {
-  const parts = useMemo(() => previewsOf(messages), [messages]);
-  if (!parts.length) return <Empty>No previews yet.</Empty>;
-  return (
-    <div className="flex flex-col gap-3">
-      {parts.map((p) => (
-        <div key={p.id} className="flex flex-col gap-1">
-          <span className="font-mono text-[11px] text-muted-foreground">
-            {p.name}
-          </span>
-          <ToolImages images={p.images!} large />
-        </div>
-      ))}
-    </div>
-  );
-}
-
 /**
  * The side panel on the right: the plan, sub-agents, the to-do list, file
- * changes, files, commands and pictures. It opens by itself on /plan and when
- * a sub-agent is opened.
+ * changes, files and a terminal. It opens by itself when the model presents a
+ * plan and when a sub-agent is opened. Its left edge drags it wider or narrower.
  */
 export const SidePanel = memo(function SidePanel({
   tab,
@@ -528,6 +476,7 @@ export const SidePanel = memo(function SidePanel({
   agentId,
   onAgent,
   onOpenChat,
+  resize,
 }: {
   tab: PanelTab;
   onTab: (tab: PanelTab) => void;
@@ -540,6 +489,8 @@ export const SidePanel = memo(function SidePanel({
   agentId: string | null;
   onAgent: (id: string | null) => void;
   onOpenChat: (id: string) => void;
+  /** Its width, and the handle on its left edge that changes it. */
+  resize: PaneResize;
 }) {
   const messages = useMemo(() => chat?.messages ?? [], [chat?.messages]);
   const agents = useMemo(() => chat?.agents ?? [], [chat?.agents]);
@@ -559,10 +510,16 @@ export const SidePanel = memo(function SidePanel({
       : undefined;
   return (
     <aside
-      className="glass-side flex min-h-0 shrink-0 flex-col"
-      style={{ width: SHELL.panel }}
+      className="glass-side relative flex min-h-0 shrink-0 flex-col"
+      style={{ width: resize.width }}
       aria-label="Side panel"
     >
+      <ResizeHandle
+        edge="left"
+        label="Resize the side panel"
+        resize={resize}
+        className="-left-3"
+      />
       <div
         className="flex gap-0.5 border-b border-border px-2 pt-2"
         role="tablist"
@@ -596,6 +553,8 @@ export const SidePanel = memo(function SidePanel({
           agent={agent}
           onBack={() => onAgent(null)}
         />
+      ) : tab === "terminal" ? (
+        <TerminalView chatId={chat?.id ?? null} folder={project} />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-3.5">
           {tab === "plan" && (
@@ -632,8 +591,6 @@ export const SidePanel = memo(function SidePanel({
             ) : (
               <Empty>No files yet.</Empty>
             ))}
-          {tab === "terminal" && <TerminalTab messages={everything} />}
-          {tab === "previews" && <PreviewsTab messages={everything} />}
         </div>
       )}
     </aside>

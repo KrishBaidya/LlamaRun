@@ -184,6 +184,16 @@
   [data-selectable] {
     user-select: text;
   }
+  /* While a pane's handle is dragged: its cursor everywhere, and frames (plugin cards, apps) don't take the pointer. */
+  body[data-resizing],
+  body[data-resizing] * {
+    cursor: col-resize !important;
+    user-select: none !important;
+  }
+  body[data-resizing] iframe,
+  body[data-resizing] webview {
+    pointer-events: none;
+  }
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -558,4 +568,14 @@
   .ap * {
     animation: none !important;
   }
+}
+
+/* The side panel's terminal sits on the panel's glass. xterm.js's own stylesheet (unlayered, so this is
+   too) paints its scroll area black under the theme's see-through background, and IME text white on black. */
+.llamarun-terminal .xterm .xterm-viewport {
+  background-color: transparent;
+}
+.llamarun-terminal .xterm .composition-view {
+  background: var(--glass-solid);
+  color: var(--foreground);
 }

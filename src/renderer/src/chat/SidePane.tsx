@@ -31,6 +31,7 @@ import {
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { folderName } from '@/components/chat/ProjectPicker'
+import { ResizeHandle, type PaneResize } from '@/components/shell/ResizeHandle'
 import { SHELL } from '@/components/shell/SplitBar'
 import { api, useDebounced, useIpcEvent } from '@/hooks/use-llamarun'
 import { usePluginSurfaces } from '@/hooks/use-plugin-surfaces'
@@ -478,17 +479,19 @@ export const SidePane = memo(
       onTogglePin: () => void
       /** The pointer entered or left the pane (it peeks open from the rail on hover). */
       onHover?: (inside: boolean) => void
+      /** Its width, and the handle on its right edge that changes it. */
+      resize: PaneResize
     }
-  >(function SidePane({ view, chats, activeId, docked, onSelect, onNew, onNewInProject, onTogglePin, onHover }, ref) {
+  >(function SidePane({ view, chats, activeId, docked, onSelect, onNew, onNewInProject, onTogglePin, onHover, resize }, ref) {
     const input = useRef<HTMLInputElement>(null)
     useImperativeHandle(ref, () => ({ focusSearch: () => input.current?.focus() }), [])
     return (
       <aside
         className={cn(
           'flex shrink-0 flex-col',
-          docked ? 'glass-side' : 'glass-raised animate-in fade-in slide-in-from-left-2 absolute top-0 bottom-3 z-30 rounded-2xl shadow-[inset_0_1px_0_var(--glass-hl),0_30px_60px_-20px_var(--glass-drop)] duration-150'
+          docked ? 'glass-side relative' : 'glass-raised animate-in fade-in slide-in-from-left-2 absolute top-0 bottom-3 z-30 rounded-2xl shadow-[inset_0_1px_0_var(--glass-hl),0_30px_60px_-20px_var(--glass-drop)] duration-150'
         )}
-        style={{ width: SHELL.drawer, ...(docked ? {} : { left: SHELL.pad + SHELL.rail + SHELL.pad }) }}
+        style={{ width: resize.width, ...(docked ? {} : { left: SHELL.pad + SHELL.rail + SHELL.pad }) }}
         aria-label={PANE_TITLES[view]}
         onMouseEnter={() => onHover?.(true)}
         onMouseLeave={() => onHover?.(false)}
@@ -510,6 +513,8 @@ export const SidePane = memo(
         {view === 'projects' && <ProjectsView chats={chats} activeId={activeId} onSelect={onSelect} onNewInProject={onNewInProject} />}
         {view === 'routines' && <RoutinesView onSelect={onSelect} />}
         {view === 'plugins' && <PluginsView />}
+        {/* Docked, in the gap beside the chat; floating, on the pane's own edge. */}
+        <ResizeHandle edge="right" label="Resize the side pane" resize={resize} className={docked ? '-right-3' : '-right-1.5'} />
       </aside>
     )
   })

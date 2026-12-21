@@ -104,18 +104,12 @@ export function tasksOf(messages: ChatMessage[]): { text: string; status: StepSt
   return todo ? todoItems(todo) : []
 }
 
-/** The commands the chat ran, oldest first (the Terminal tab). */
-export function commandsOf(messages: ChatMessage[], limit = 30): { id: string; command: string; output: string; status: ToolPart['status'] }[] {
-  return toolParts(messages)
-    .filter((p) => p.name === 'run_command' && typeof p.args?.command === 'string')
-    .slice(-limit)
-    .map((p) => ({ id: p.id, command: String(p.args!.command), output: p.result ?? '', status: p.status }))
-}
-
-/** Tool calls that returned pictures, latest first (the Previews tab). */
-export function previewsOf(messages: ChatMessage[], limit = 30): ToolPart[] {
-  return toolParts(messages)
-    .filter((p) => p.images?.length)
-    .slice(-limit)
-    .reverse()
+/**
+ * A command the model ran (Llama Run's run_command), as its step in the chat shows it: the command,
+ * the folder it ran in when the model named one, and whether it was left running in the background.
+ */
+export function commandLine(part: ToolPart): { command: string; cwd?: string; background: boolean } | null {
+  if (part.name !== 'run_command' || (part.server && part.server !== BUILTIN_SERVER) || typeof part.args?.command !== 'string') return null
+  const cwd = typeof part.args.cwd === 'string' && part.args.cwd.trim() ? part.args.cwd.trim() : undefined
+  return { command: part.args.command, ...(cwd ? { cwd } : {}), background: part.args.background === true }
 }

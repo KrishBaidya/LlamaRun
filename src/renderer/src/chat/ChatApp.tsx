@@ -1,4 +1,6 @@
 import { chatWentToCloud } from '@shared/chatSync'
+import { planPanelMove, type PlanPanelState } from '@shared/planPanel'
+import { CHAT_LIST, CHAT_LIST_KEY, SIDE_PANEL, SIDE_PANEL_KEY, fitPanes, widest, widestFloating } from '@shared/paneWidths'
 import { syncOutcome } from '@shared/syncOutcome'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CloudUpload, Download, Ellipsis, FoldVertical, Folder, ListTodo, Monitor, PanelLeft, PanelRight, Plus, Share, Trash2, Wrench, X } from 'lucide-react'
@@ -14,6 +16,8 @@ import type { ChatMode } from '@/components/chat/ModePicker'
 import { QueuedMessages } from '@/components/chat/QueuedMessages'
 import { PluginStatusItems } from '@/components/plugins/surfaces'
 import { Rail } from '@/components/shell/Rail'
+import { usePaneWidth, type PaneResize } from '@/components/shell/ResizeHandle'
+import { adoptDraftTerminal } from '@/components/terminal/terminals'
 import { BarButton, SHELL, SplitBar, useWindowWidth } from '@/components/shell/SplitBar'
 import {
   AlertDialog,
@@ -36,7 +40,7 @@ import { errorMessage } from '@/lib/utils'
 import { SidePane, type PaneView, type SidePaneHandle } from './SidePane'
 import { PlanSheet } from './PlanSheet'
 import { PANEL_TABS, SidePanel, type PanelTab } from './SidePanel'
-import { AgentPanel, OpenChat } from '@/components/chat/agentPanel'
+import { AgentPanel, ChatAgents, OpenChat } from '@/components/chat/agentPanel'
 
 function initialChatId(): string | null {
   const m = /^#\/c\/(.+)$/.exec(window.location.hash)
@@ -101,20 +105,48 @@ export function ChatApp() {
     if (!inside) peekTimer.current = window.setTimeout(() => setPeek(null), 250)
   }, [])
   useEffect(() => () => window.clearTimeout(peekTimer.current), [])
-  // The side panel: Plan, Agents, Tasks, Changes, Files, Terminal, Previews.
+  // The side panel: Plan, Agents, Tasks, Changes, Files, Terminal.
   const [panelOpen, setPanelOpen] = useState(false)
   const [panelTab, setPanelTab] = useState<PanelTab>('plan')
   const [agentId, setAgentId] = useState<string | null>(null)
   const panelAllowed = width >= PANEL_MIN_WIDTH
   const panelVisible = panelOpen && panelAllowed
 
+  // Their widths: as the user dragged them, kept across restarts; shown narrower when the window
+  // can't fit them beside the chat (see fitPanes).
+  const [listWant, showList, keepList, resetList] = usePaneWidth(CHAT_LIST_KEY, CHAT_LIST)
+  const [panelWant, showPanel, keepPanel, resetPanel] = usePaneWidth(SIDE_PANEL_KEY, SIDE_PANEL)
+  const fitted = fitPanes(width, docked ? listWant : null, panelVisible ? panelWant : null)
+  const listWidth = fitted.list ?? Math.min(listWant, widestFloating(width))
+  const panelWidth = fitted.panel ?? panelWant
+  const listMax = docked ? widest(CHAT_LIST, width, fitted.panel) : widestFloating(width)
+  const panelMax = widest(SIDE_PANEL, width, fitted.list)
+  const listResize = useMemo<PaneResize>(
+    () => ({ width: listWidth, min: CHAT_LIST.min, max: listMax, onResize: showList, onCommit: keepList, onReset: resetList }),
+    [listWidth, listMax, showList, keepList, resetList]
+  )
+  const panelResize = useMemo<PaneResize>(
+    () => ({ width: panelWidth, min: SIDE_PANEL.min, max: panelMax, onResize: showPanel, onCommit: keepPanel, onReset: resetPanel }),
+    [panelWidth, panelMax, showPanel, keepPanel, resetPanel]
+  )
+
   const select = useCallback((id: string | null) => {
     setChatId(id)
     history.replaceState(null, '', id ? `#/c/${encodeURIComponent(id)}` : '#/')
     requestAnimationFrame(() => composer.current?.focus())
   }, [])
+  /** The chat the draft's first message just made: it carries on what the draft had open. */
+  const created = useRef<string | null>(null)
+  const onCreated = useCallback(
+    (id: string) => {
+      created.current = id
+      adoptDraftTerminal(id)
+      select(id)
+    },
+    [select]
+  )
 
-  const { chat, busy, compacting, approval, send, compact, stop, retry, error, queued, queue, steer, unqueue } = useChat(chatId, select)
+  const { chat, busy, compacting, approval, send, compact, stop, retry, error, queued, queue, steer, unqueue } = useChat(chatId, onCreated)
 
   useEffect(() => {
     if (settings) setDraftModel((m) => m || settings.selectedModel)
@@ -225,26 +257,38 @@ export function ChatApp() {
   const recentProjects = useMemo(() => [...new Set((chats ?? []).map((c) => c.project).filter((p): p is string => !!p))], [chats])
   const planApproval = approval?.kind === 'plan' ? approval : null
 
-  // /plan opens the side panel on the Plan tab; leaving Plan mode closes it again
-  // (approving the plan also leaves Plan mode, mid-reply, and then the panel stays to show progress).
-  const busyRef = useRef(busy)
-  busyRef.current = busy
-  const wasPlan = useRef(plan)
+  // Plan mode leaves the side panel as it is: the panel opens on the Plan tab when the model
+  // presents a plan. Approving it leaves Plan mode mid-reply, and the panel stays to show progress;
+  // leaving Plan mode otherwise closes a panel a plan opened (see planPanelMove).
+  const pendingPlan = planApproval?.id ?? null
+  const planPanel = useRef<PlanPanelState>({ plan, pendingPlan, busy })
+  /** The panel is open because a plan arrived, and the user hasn't since closed it or changed its tab. */
+  const openedByPlan = useRef(false)
   useEffect(() => {
-    if (plan && !wasPlan.current) {
+    const now = { plan, pendingPlan, busy }
+    const move = planPanelMove(planPanel.current, now, openedByPlan.current && panelOpen && panelTab === 'plan')
+    planPanel.current = now
+    if (move === 'open') {
       setPanelTab('plan')
       setPanelOpen(true)
-    } else if (!plan && wasPlan.current && !busyRef.current) {
+      openedByPlan.current = true
+    } else if (move === 'close') {
       setPanelOpen(false)
+      openedByPlan.current = false
     }
-    wasPlan.current = plan
-  }, [plan])
-  // A different chat starts from its own state.
+  }, [plan, pendingPlan, busy, panelOpen, panelTab])
+  // A different chat starts from its own state: the panel open only with a plan waiting.
+  // The chat the first message just made from the draft is the same conversation: the panel stays.
   useEffect(() => {
-    wasPlan.current = plan
-    setPanelOpen(plan)
-    setPanelTab('plan')
+    planPanel.current = { plan, pendingPlan, busy }
     setAgentId(null)
+    if (id && id === created.current) {
+      created.current = null
+      return
+    }
+    openedByPlan.current = !!pendingPlan
+    setPanelOpen(!!pendingPlan)
+    setPanelTab('plan')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
@@ -293,7 +337,8 @@ export function ChatApp() {
     setPanelTab('agents')
     setPanelOpen(true)
   }, [])
-  const agentPanel = useMemo(() => (panelAllowed ? { open: openAgent, agents: chat?.agents ?? [] } : null), [panelAllowed, openAgent, chat?.agents])
+  const agents = useMemo(() => chat?.agents ?? [], [chat?.agents])
+  const agentPanel = useMemo(() => (panelAllowed ? { open: openAgent, agents } : null), [panelAllowed, openAgent, agents])
 
   const composerEl = (
     <ChatComposer
@@ -324,7 +369,7 @@ export function ChatApp() {
     />
   )
 
-  const leftWidth = SHELL.pad + SHELL.rail + SHELL.pad + (docked ? SHELL.drawer + SHELL.pad : 0)
+  const leftWidth = SHELL.pad + SHELL.rail + SHELL.pad + (docked ? listWidth + SHELL.pad : 0)
   const tabLabel = PANEL_TABS.find((t) => t.id === panelTab)?.label ?? 'Plan'
 
   return (
@@ -351,7 +396,7 @@ export function ChatApp() {
                 onOpenPanel={() => setPanelOpen(true)}
               />
             }
-            rightWidth={panelVisible ? SHELL.panel + SHELL.pad : undefined}
+            rightWidth={panelVisible ? panelWidth + SHELL.pad : undefined}
             right={
               panelVisible ? (
                 <>
@@ -384,7 +429,7 @@ export function ChatApp() {
           <div className="relative flex min-h-0 flex-1" style={{ gap: SHELL.pad, padding: `0 ${SHELL.pad}px ${SHELL.pad}px` }}>
             <Rail view={paneOpen ? paneView : peek} onNew={onNew} onView={openView} onHover={hoverRail} chatId={hasThread ? chat!.id : null} />
             {docked && (
-              <SidePane ref={pane} view={paneView} chats={chats} activeId={chatId} docked onSelect={pick} onNew={onNew} onNewInProject={onNewInProject} onTogglePin={togglePin} />
+              <SidePane ref={pane} view={paneView} chats={chats} activeId={chatId} docked onSelect={pick} onNew={onNew} onNewInProject={onNewInProject} onTogglePin={togglePin} resize={listResize} />
             )}
 
             <main className="glass-panel relative flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -395,6 +440,7 @@ export function ChatApp() {
               ) : hasThread ? (
                 <>
                   <McpAppFullScreen>
+                    <ChatAgents.Provider value={agents}>
                     <AgentPanel.Provider value={agentPanel}>
                     <OpenChat.Provider value={select}>
                     <MessageList
@@ -411,6 +457,7 @@ export function ChatApp() {
                     />
                     </OpenChat.Provider>
                     </AgentPanel.Provider>
+                    </ChatAgents.Provider>
                   </McpAppFullScreen>
                   {/* The box sits under the thread: messages end above it and never scroll behind it. */}
                   <div className="shrink-0 px-6 pb-4">{composerEl}</div>
@@ -432,6 +479,7 @@ export function ChatApp() {
                 agentId={agentId}
                 onAgent={setAgentId}
                 onOpenChat={select}
+                resize={panelResize}
               />
             )}
             <McpAppSidePanel />
@@ -450,6 +498,7 @@ export function ChatApp() {
                   onNewInProject={onNewInProject}
                   onTogglePin={togglePin}
                   onHover={peek ? hoverPane : undefined}
+                  resize={listResize}
                 />
               </>
             )}
