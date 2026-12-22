@@ -74,6 +74,8 @@ export interface ComputerContext {
   chatId?: string
   /** Send screenshots back (the model can see images). */
   screenshots?: boolean
+  /** The caller's stop (the reply's, or a sub-agent's own): takes down any question this call has open. */
+  signal?: AbortSignal
 }
 
 interface WindowInfo {
@@ -1153,7 +1155,7 @@ class Computer {
         ? 'This starts a program with the arguments shown, which can run commands on your PC. Llama Run asks every time.'
         : 'It can click, type and press keys in this app until this reply finishes. Stop it any time from the card at the top of the screen or with Ctrl+Alt+Esc.',
       alwaysLabel: command ? 'Allow this time' : `Always allow ${app}`
-    })
+    }, context.signal)
     if (answer === 'deny') throw new Error(`The user didn't allow ${command ? 'running that' : `controlling ${app}`}. Ask them how to continue.`)
     if (answer === 'always' && !command) settings.set({ computerAllowedApps: [...(settings.get('computerAllowedApps') ?? []), key] })
     state.grants.add(key)
@@ -1435,7 +1437,7 @@ class Computer {
       command: row,
       detail: 'Llama Run asks every time it types into a password field.',
       alwaysLabel: 'Allow this time'
-    })
+    }, context.signal)
     if (answer === 'deny') throw new Error("The user didn't allow typing into the password field. Ask them to type it themselves.")
   }
 
@@ -1910,7 +1912,7 @@ class Computer {
       command: `${seen.replace(/\s+/g, ' ').trim()}${page.url ? ` on ${page.url}` : ''}`,
       detail: 'Llama Run asks every time it types into a password field.',
       alwaysLabel: 'Allow this time'
-    })
+    }, context.signal)
     if (answer === 'deny') throw new Error("The user didn't allow typing into the password field. Ask them to type it themselves.")
   }
 
@@ -1932,7 +1934,7 @@ class Computer {
       command: files.join('\n'),
       detail: 'The page gets these files from your PC. Llama Run asks every time it uploads.',
       alwaysLabel: 'Allow this time'
-    })
+    }, context.signal)
     if (answer === 'deny') throw new Error("The user didn't allow uploading those files. Ask them how to continue.")
     return files
   }

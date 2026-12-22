@@ -5,10 +5,10 @@
 // this computer." Now a cloud model there asks first (naming the model and what goes to it), is refused
 // with nobody to ask (routines, Telegram, Discord), and a cloud sub-agent counts as the chat reaching the
 // cloud. These tests go through the chat's own tools, as the model's calls do.
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApprovalRequest, Chat, ChatMessage } from '../src/shared/types'
 
-const { chatTools } = await import('../src/main/chats/service')
+const { chatService, chatTools } = await import('../src/main/chats/service')
 const { sessionsOf } = await import('../src/main/chats/sessions')
 const { chatStore } = await import('../src/main/chats/store')
 const { chatSyncs } = await import('../src/main/sync/kinds')
@@ -17,6 +17,7 @@ const { approvals } = await import('../src/main/assistant/approval')
 
 // In the bundled catalog: a cloud model. The other runs in Ollama on this computer.
 const CLOUD = 'gemini-2.5-flash'
+const OTHER_CLOUD = 'gemini-2.5-pro'
 const LOCAL = 'llama3.2:3b'
 const PRIVATE = 'My doctor says I have type 2 diabetes'
 
@@ -108,5 +109,102 @@ describe('a chat only local models answered', () => {
     expect(chatSyncs(parent)).toBe(false)
     parent.agents = [{ id: 'x', model: CLOUD, status: 'done', messages: [] } as never]
     expect(chatSyncs(parent)).toBe(true)
+  })
+
+  describe('and its sub-session', () => {
+    const SECRET = 'My locker code is 7788'
+    /** A sub-session of `parent` on `model`, idle, with one reply from a local model unless `extra` says otherwise. */
+    function subSession(parent: Chat, model: string, extra: Partial<ChatMessage> = {}): Chat {
+      const child = chatStore.create(model)
+      child.title = 'Recipes'
+      child.parent = { chatId: parent.id, messageId: 'a2', title: 'Main chat' }
+      child.messages = [message('c1', 'user', 'Find recipes'), message('c2', 'assistant', 'Lentil soup.', { model: LOCAL, ...extra })]
+      chatStore.save(child)
+      return child
+    }
+    /** What the sub-session was sent, without running its model. */
+    const sends = () => vi.spyOn(chatService, 'ask').mockReturnValue({ chatId: '', done: Promise.resolve({} as ChatMessage) })
+    afterEach(() => vi.restoreAllMocks())
+
+    it('asks before each message to a cloud model, showing it, and sends nothing when refused', async () => {
+      const parent = localChat()
+      const child = subSession(parent, CLOUD)
+      const ask = sends()
+      let asked = answerNext('deny')
+      const refused = await toolsOf(parent).call('session_message', { id: child.id, message: SECRET })
+      expect(asked).toHaveLength(1)
+      expect(asked[0].title).toBe(`Send this message to ${CLOUD}?`)
+      expect(asked[0].command).toBe(SECRET)
+      expect(refused.isError).toBe(true)
+      expect(ask).not.toHaveBeenCalled()
+      expect(JSON.stringify(chatStore.get(child.id))).not.toContain('7788')
+      // Allowed: that message goes, and the next one asks again.
+      for (const text of [SECRET, 'And the gate code is 9090']) {
+        asked = answerNext('once')
+        expect((await toolsOf(parent).call('session_message', { id: child.id, message: text })).isError).toBeFalsy()
+        expect(asked.map((a) => a.command)).toEqual([text])
+        expect(ask.mock.lastCall![1]).toContain(text)
+      }
+    })
+
+    it('goes by the model reading the message: the one answering there now, not only the one picked next', async () => {
+      const parent = localChat()
+      const child = subSession(parent, LOCAL, { status: 'streaming', content: '', model: CLOUD })
+      const ask = sends()
+      const asked = answerNext('deny')
+      await toolsOf(parent).call('session_message', { id: child.id, message: SECRET })
+      expect(asked.map((a) => a.title)).toEqual([`Send this message to ${CLOUD}?`])
+      expect(ask).not.toHaveBeenCalled()
+    })
+
+    it('asks when a local sub-session syncs, as the message syncs with it', async () => {
+      const parent = localChat()
+      const child = subSession(parent, LOCAL, { model: CLOUD })
+      sends()
+      const asked = answerNext('deny')
+      expect((await toolsOf(parent).call('session_message', { id: child.id, message: SECRET })).isError).toBe(true)
+      expect(asked[0].detail).toContain('"Recipes" syncs to your account')
+    })
+
+    it('asks again when the sub-session moved to another cloud model while the question was open', async () => {
+      const parent = localChat()
+      const child = subSession(parent, CLOUD)
+      const ask = sends()
+      const titles: string[] = []
+      approvals.on('changed', (_id, request) => {
+        if (!request) return
+        titles.push(request.title)
+        if (titles.length === 1) child.model = OTHER_CLOUD
+        approvals.answer(request.id, titles.length === 1 ? 'once' : 'deny')
+      })
+      expect((await toolsOf(parent).call('session_message', { id: child.id, message: SECRET })).isError).toBe(true)
+      expect(titles).toEqual([`Send this message to ${CLOUD}?`, `Send this message to ${OTHER_CLOUD}?`])
+      expect(ask).not.toHaveBeenCalled()
+    })
+
+    it('is refused with nobody to ask, and asks nothing for one that stays on this computer', async () => {
+      const parent = localChat()
+      const child = subSession(parent, CLOUD)
+      const local = subSession(parent, LOCAL)
+      const ask = sends()
+      const asked = answerNext('once')
+      approvals.unattended.add(parent.id)
+      try {
+        expect((await toolsOf(parent).call('session_message', { id: child.id, message: SECRET })).isError).toBe(true)
+        expect(ask).not.toHaveBeenCalled()
+      } finally {
+        approvals.unattended.delete(parent.id)
+      }
+      expect((await toolsOf(parent).call('session_message', { id: local.id, message: SECRET })).isError).toBeFalsy()
+      expect(ask).toHaveBeenCalledOnce()
+      expect(asked).toEqual([])
+    })
+  })
+
+  it("shows the title a sub-session gets, as it goes to the cloud model's side too", async () => {
+    const parent = localChat()
+    const asked = answerNext('deny')
+    await toolsOf(parent).call('session_start', { task: 'Find recipes', title: 'Diabetes meals', model: CLOUD, context: 'fresh' })
+    expect(asked[0].command).toBe('Title: Diabetes meals\nFind recipes')
   })
 })

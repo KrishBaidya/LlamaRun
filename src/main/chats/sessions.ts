@@ -1,4 +1,6 @@
+import { chatWentToCloud } from '@shared/chatSync'
 import type { Chat, ChatMessage, McpToolInfo } from '@shared/types'
+import { isCloudModel } from '../llm/models'
 import type { McpToolResult } from '../mcp/manager'
 import { finalText } from './parts'
 import { agents, type TurnLimits } from './subagent'
@@ -101,15 +103,30 @@ export function sessionsOf(chatId: string): Chat[] {
     .sort((a, b) => a.createdAt - b.createdAt)
 }
 
+/**
+ * What a fresh sub-session calls its parent when that chat is only on this computer. The parent's title is often
+ * its first words, which the sub-session's model (or sync) would get with every message though only the task was
+ * meant to go. The app still shows the real one, looked up here.
+ */
+const UNNAMED_PARENT = 'Main chat'
+
+/** The sub-session a session_message would reach; none when callSession refuses it. */
+export function messageTarget(args: Record<string, unknown>, chatId: string, plan: boolean): Chat | undefined {
+  const child = chatStore.get(String(args.id ?? '').trim())
+  if (!child || child.parent?.chatId !== chatId || (plan && !child.plan)) return undefined
+  return typeof args.message === 'string' && args.message.trim() ? child : undefined
+}
+
 /** What a sub-session's model is told on every turn. */
 export function sessionInstructions(chat: Chat): string | undefined {
   if (!chat.parent) return undefined
-  const parent = quoted(chatStore.get(chat.parent.chatId)?.title ?? chat.parent.title)
+  // The name it was given, not the parent's title now: a later rename there isn't this chat's to know.
+  const parent = quoted(chat.parent.title)
   return `This chat is a sub-session: the chat "${parent}" started it to work on a task. Messages from that chat begin with [chat "${parent}" asks]. Only the end of your reply to each goes back to it (what you write after your last tool call), not your tool calls or earlier text: finish with everything it needs (what you did, findings, file paths, what you could not do). The user may also talk to you here.`
 }
 
 /** The parent's message as the sub-session sees it (and shows it). */
-const fromParent = (parent: Chat, text: string): string => `[chat "${quoted(parent.title)}" asks]\n${text}`
+const fromParent = (name: string, text: string): string => `[chat "${quoted(name)}" asks]\n${text}`
 
 /** Sub-sessions the parent stopped: their "was stopped" isn't sent back to it. */
 const stoppedByParent = new Set<string>()
@@ -153,7 +170,8 @@ function start(args: Record<string, unknown>, ctx: SessionContext): McpToolResul
   const child = chatStore.create(model, parent.ephemeral)
   const given = typeof args.title === 'string' ? args.title.replace(/\s+/g, ' ').trim() : ''
   child.title = titleFrom(given || task)
-  child.parent = { chatId: parent.id, messageId: ctx.parentMessageId, title: parent.title }
+  const unnamed = args.context === 'fresh' && !chatWentToCloud(parent, isCloudModel)
+  child.parent = { chatId: parent.id, messageId: ctx.parentMessageId, title: unnamed ? UNNAMED_PARENT : parent.title }
   if (parent.project) child.project = parent.project
   // Same folder, same mode: one started from Accept edits doesn't stop on every write there.
   if (parent.permissionMode) child.permissionMode = parent.permissionMode
@@ -179,6 +197,7 @@ function fork(parent: Chat, child: Chat, replyId: string): void {
   // Its sub-agents' transcripts come along (so their cards open), but they work only in the parent.
   if (parent.agents?.length) {
     child.agents = structuredClone(parent.agents).map((a) => {
+      for (const m of a.messages) delete m.changedFiles
       if (a.status !== 'running') return a
       for (const m of a.messages) if (m.status === 'streaming') m.status = 'cancelled'
       return { ...a, status: 'stopped' as const }
@@ -187,8 +206,9 @@ function fork(parent: Chat, child: Chat, replyId: string): void {
 }
 
 function send(parent: Chat, child: Chat, text: string, ctx: SessionContext, first = false): McpToolResult {
-  const from = { id: parent.id, name: parent.title, kind: 'parent' as const }
-  const message = fromParent(parent, text)
+  const name = child.parent?.title ?? UNNAMED_PARENT
+  const from = { id: parent.id, name, kind: 'parent' as const }
+  const message = fromParent(name, text)
   stoppedByParent.delete(child.id)
   if (ctx.host.isRunning(child.id)) {
     agents.note(child.id, { agent: from, text: message, limits: ctx.limits })

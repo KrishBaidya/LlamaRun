@@ -499,7 +499,10 @@ export interface Chat {
   shortTools?: string[]
   /** Sub-agents the model started in this chat, oldest first. */
   agents?: SubAgent[]
-  /** A sub-session: the chat whose model started it (session_start), the reply that did, and that chat's title then. */
+  /**
+   * A sub-session: the chat whose model started it (session_start), the reply that did, and what it calls that
+   * chat (its title then, or a neutral name when the title wasn't to leave this computer).
+   */
   parent?: { chatId: string; messageId?: string; title: string }
 }
 
@@ -1113,6 +1116,8 @@ export interface PluginHealthEvent {
   caller?: 'user' | 'model'
   /** What the user allowed during that call (core actions, see coreActions.actionKey): trying it again doesn't ask for them. */
   allowed?: string[]
+  /** The chat the call was made in: deleting it takes the arguments along. */
+  chatId?: string
 }
 
 /**

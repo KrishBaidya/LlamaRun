@@ -105,8 +105,7 @@ const UserMessage = memo(function UserMessage({
           changesAfter={!!changesAfter}
           onCancel={() => setEditing(false)}
           onSave={(text, undo) => {
-            setEditing(false)
-            void api.chats.edit(chatId, message.id, text, undo)
+            void editMessage(chatId, message.id, text, undo).then((sent) => sent && setEditing(false))
           }}
         />
       </div>
@@ -716,17 +715,29 @@ const AssistantMessage = memo(function AssistantMessage({
   )
 })
 
+/** Asks whether an undo may throw away these later edits of someone else's too. */
+function loseLater(later: { path: string; by: string }[]): boolean {
+  const name = (p: string): string => p.split(/[\\/]/).pop() ?? p
+  const lines = [...new Set(later.map((l) => `${l.by} changed ${name(l.path)} after this.`))]
+  return window.confirm(`${lines.join('\n')}\n\nUndo puts back each file as it was before, so those later changes are lost too. Undo anyway?`)
+}
+
 /**
  * Undoes the file edits of a reply or a background sub-agent's turn. When later edits to the same files
- * (another reply's, a sub-agent's) would be lost too, it says so and asks first.
+ * (another reply's, a sub-agent's, a sub-session's) would be lost too, it says so and asks first.
  */
 export async function undoFileChanges(chatId: string, messageId: string): Promise<void> {
   const asked = await api.chats.undoFiles(chatId, messageId)
-  if (!asked?.later.length) return
-  const name = (p: string): string => p.split(/[\\/]/).pop() ?? p
-  const lines = [...new Set(asked.later.map((l) => `${l.by} changed ${name(l.path)} after this.`))]
-  const ask = `${lines.join('\n')}\n\nUndo puts back each file as it was before, so those later changes are lost too. Undo anyway?`
-  if (window.confirm(ask)) await api.chats.undoFiles(chatId, messageId, true)
+  if (asked?.later.length && loseLater(asked.later)) await api.chats.undoFiles(chatId, messageId, true)
+}
+
+/** Sends an edited message, undoing the file changes made after it when asked (and asking first, as above). False: not sent. */
+async function editMessage(chatId: string, messageId: string, text: string, undo: boolean): Promise<boolean> {
+  const asked = await api.chats.edit(chatId, messageId, text, undo)
+  if (!asked?.later.length) return true
+  if (!loseLater(asked.later)) return false
+  await api.chats.edit(chatId, messageId, text, undo, true)
+  return true
 }
 
 /** The user's files a reply changed with its file tools, and the way back. */

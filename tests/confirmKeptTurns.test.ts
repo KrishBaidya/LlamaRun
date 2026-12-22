@@ -9,7 +9,7 @@ vi.mock('../src/main/llm/cloud', async (importOriginal) => {
   return {
     ...real,
     confirmSavedTurns: async (ids: string[]) => (cloud.online ? (cloud.confirmed.push([...ids]), true) : false),
-    releaseSavedTurn: async (id: string) => (cloud.released.push(id), true),
+    releaseSavedTurn: async (id: string) => (cloud.online ? (cloud.released.push(id), true) : false),
     dropSavedTurn: () => undefined
   }
 })
@@ -24,8 +24,8 @@ const { chatStore } = await import('../src/main/chats/store')
 const { pluginHost } = await import('../src/main/plugins/host')
 const { userDataPath } = await import('../src/main/paths')
 
-const listed = (): string[] => {
-  const file = userDataPath('KeptTurnsToConfirm.json')
+const listed = (name = 'KeptTurnsToConfirm.json'): string[] => {
+  const file = userDataPath(name)
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as string[]) : []
 }
 const onDisk = (chatId: string): { messages: { round?: { id: string } }[] } =>
@@ -93,5 +93,21 @@ describe('the turns of a cloud reply', () => {
     expect(reply.status).toBe('error')
     await vi.waitFor(() => expect(cloud.released).toEqual(['turn-two']))
     await vi.waitFor(() => expect(cloud.confirmed.flat()).toEqual(['turn-one']))
+  })
+
+  it('of a stopped reply: its last turn is let go, not confirmed, and tried again until the server has it', async () => {
+    hooks()
+    cloud.online = false
+    twoTurns((chatId) => chatService.cancel(chatId))
+    const chat = chatStore.create('m')
+    const reply = await chatService.ask(chat.id, 'go', { model: 'm' }).done
+    expect(reply.status).toBe('cancelled')
+    // A confirmation would leave nothing to stop the server keeping a turn it's still finishing.
+    expect(listed()).toEqual(['turn-one'])
+    expect(listed('KeptTurnsToRelease.json')).toEqual(['turn-two'])
+    cloud.online = true
+    await chatService.releaseKeptTurns()
+    expect(cloud.released).toEqual(['turn-two'])
+    expect(listed('KeptTurnsToRelease.json')).toEqual([])
   })
 })

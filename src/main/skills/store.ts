@@ -276,7 +276,7 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
    * Runs one of the skill's Python scripts with the bundled interpreter and
    * returns what it printed. Asks the user first unless they trust the skill.
    */
-  async runScript(name: string, script: string, args: string[] = [], stdin?: string, chatId?: string): Promise<string> {
+  async runScript(name: string, script: string, args: string[] = [], stdin?: string, chatId?: string, signal?: AbortSignal): Promise<string> {
     const skill = this.need(name)
     const full = this.inside(skill, script)
     if (extname(full).toLowerCase() !== '.py' || !existsSync(full)) {
@@ -300,7 +300,7 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
         command: `python ${relative(skill.folder, full).split(sep).join('/')} ${args.join(' ')}`.trim(),
         detail: `Runs with Llama Run's Python in ${skillWorkspace()}`,
         alwaysLabel: 'Always allow this skill'
-      })
+      }, signal)
       if (answer === 'deny') throw new Error('The user denied running this script. Ask them what to do instead.')
       if (answer === 'always') this.setTrusted(skill.id, true)
     }
@@ -314,7 +314,7 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
         command: `pip install ${missing}`,
         detail: `The script needs the Python package ${missing}. It is installed into this skill's own folder (prebuilt wheels only), then the script runs again.`,
         alwaysLabel: 'Install and trust this skill'
-      })
+      }, signal)
       if (answer !== 'deny') {
         if (answer === 'always') this.setTrusted(skill.id, true)
         const installed = await pipInstall(skill.folder, [missing])

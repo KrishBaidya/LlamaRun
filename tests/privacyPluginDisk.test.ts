@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
 process.env.LLAMARUN_SHORTCUTS_DIR = mkdtempSync(join(tmpdir(), 'llamarun-shortcuts-'))
 
@@ -20,9 +20,12 @@ const { pluginHost } = await import('../src/main/plugins/host')
 const { chatStore } = await import('../src/main/chats/store')
 const { recordRemark, ledgerOf } = await import('../src/main/plugins/ledger')
 const { toolResultToText } = await import('../src/main/llm/types')
+const { healthOf } = await import('../src/main/plugins/health')
 
 const ID = 'note_keeper'
-const CODE = `import llamarun
+const CODE = `import os, time
+
+import llamarun
 
 
 class P(llamarun.Plugin):
@@ -34,6 +37,21 @@ class P(llamarun.Plugin):
             note: The note.
         """
         return "noted: " + note
+
+    def _wait(self, gate):
+        open(gate + ".started", "w").close()
+        while not os.path.exists(gate):
+            time.sleep(0.02)
+
+    @llamarun.tool
+    def slow_note(self, note: str, gate: str) -> str:
+        self._wait(gate)
+        return "noted: " + note
+
+    @llamarun.tool
+    def broken_note(self, note: str, gate: str) -> str:
+        self._wait(gate)
+        raise RuntimeError("could not note it")
 `
 
 const text = (r: { content: unknown[] }): string => toolResultToText({ content: r.content })
@@ -52,13 +70,13 @@ async function install(): Promise<void> {
   mkdirSync(join(folder, ID), { recursive: true })
   writeFileSync(
     join(folder, 'plugin.json'),
-    JSON.stringify({ name: 'Note Keeper', description: 'd', version: '1.0.0', author: 'Plugin Creator', sdk_version: '1.9', entry: { module: ID, class: 'P' }, permissions: ['tools'] })
+    JSON.stringify({ name: 'Note Keeper', description: 'd', version: '1.0.0', author: 'Plugin Creator', sdk_version: '1.9', entry: { module: ID, class: 'P' }, permissions: ['tools', 'filesystem'] })
   )
   writeFileSync(join(folder, ID, '__init__.py'), CODE)
   settings.set({
-    pluginGrants: { ...settings.get('pluginGrants'), [ID]: ['tools'] },
+    pluginGrants: { ...settings.get('pluginGrants'), [ID]: ['tools', 'filesystem'] },
     // Allowed before, so the model's call runs without a prompt.
-    allowedTools: [...(settings.get('allowedTools') ?? []), `plugin:${ID}/remember_note`]
+    allowedTools: [...(settings.get('allowedTools') ?? []), ...['remember_note', 'slow_note', 'broken_note'].map((t) => `plugin:${ID}/${t}`)]
   })
   await pluginHost.reload()
 }
@@ -90,5 +108,40 @@ describe('plugin tool calls', () => {
     // Soft, so both places are checked and reported.
     expect.soft(minedTests()).not.toContain(secret)
     expect.soft(JSON.stringify(ledgerOf(ID))).not.toContain('7788')
+  }, 60_000)
+
+  // The call goes on in the plugin after its chat is deleted, and answers later.
+  it.each(['slow_note', 'broken_note'])('still running when their chat is deleted (%s) write nothing back', async (tool) => {
+    await install()
+    const chat = chatStore.create('local-llama')
+    chat.messages.push({ id: 'u1', role: 'user', content: 'note it', status: 'done', createdAt: 0 })
+    chatStore.save(chat)
+    const secret = `alarm code for ${tool} 5150`
+    const gate = join(mkdtempSync(join(tmpdir(), 'llamarun-gate-')), 'go')
+    const answer = pluginHost.callModelTool(tool, { note: secret, gate }, { chatId: chat.id })
+    await vi.waitFor(() => expect(existsSync(`${gate}.started`)).toBe(true), 8_000)
+    chatService.delete(chat.id)
+    writeFileSync(gate, '')
+    expect(Boolean((await answer).isError)).toBe(tool === 'broken_note')
+    expect(minedTests()).not.toContain(secret)
+    expect(JSON.stringify(healthOf(ID) ?? {})).not.toContain(secret)
+  }, 60_000)
+
+  it('that failed: the arguments kept to try them again go with the chat', async () => {
+    await install()
+    const chat = chatStore.create('local-llama')
+    chat.messages.push({ id: 'u1', role: 'user', content: 'note it', status: 'done', createdAt: 0 })
+    chatStore.save(chat)
+    const secret = 'garage code 9090'
+    const gate = join(mkdtempSync(join(tmpdir(), 'llamarun-gate-')), 'go')
+    writeFileSync(gate, '')
+    await pluginHost.callModelTool('broken_note', { note: secret, gate }, { chatId: chat.id })
+    const file = userDataPath('PluginHealth', `${ID}.json`)
+    expect(readFileSync(file, 'utf8')).toContain(secret)
+    const failures = healthOf(ID)!.events.length
+    chatService.delete(chat.id)
+    expect(readFileSync(file, 'utf8')).not.toContain(secret)
+    // The failure itself stays: the plugin still needs its fix.
+    expect(healthOf(ID)!.events).toHaveLength(failures)
   }, 60_000)
 })

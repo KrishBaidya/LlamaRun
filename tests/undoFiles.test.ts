@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Chat, ChatEvent, ChatMessage, SubAgent } from '../src/shared/types'
@@ -47,11 +47,11 @@ describe('change lists', () => {
     edit('c-later', 'A', f, 'v1', 1000)
     edit('c-later', 'B', f, 'v2', 2000)
     // Undoing A puts back v0 and loses B's edit; undoing B keeps A's.
-    expect(laterChanges('c-later', 'A')).toEqual([{ path: f, by: 'B' }])
+    expect(laterChanges('c-later', 'A')).toEqual([{ path: f, chat: 'c-later', by: 'B' }])
     expect(laterChanges('c-later', 'B')).toEqual([])
     // A writes it again after B copied it aside: undoing B now loses that.
     edit('c-later', 'A', f, 'v3', 3000)
-    expect(laterChanges('c-later', 'B')).toEqual([{ path: f, by: 'A' }])
+    expect(laterChanges('c-later', 'B')).toEqual([{ path: f, chat: 'c-later', by: 'A' }])
   })
 })
 
@@ -107,6 +107,65 @@ describe('undoing file changes', () => {
     // Only the undo matters here, not the reply the edit asks for.
     const run = vi.spyOn(chatService as unknown as { run: () => Promise<unknown> }, 'run').mockResolvedValue(undefined)
     chatService.edit(chat.id, 'u1', 'go again', true)
+    run.mockRestore()
+    expect(readFileSync(f, 'utf8')).toBe('v0')
+  })
+
+  /** A sub-session of `parent` that edited with reply c1. */
+  function subSession(parent: Chat, files: string[]): Chat {
+    const child = chatWith([reply('c1', files, 2)])
+    child.title = 'Hotels'
+    child.parent = { chatId: parent.id, title: 'Trip' }
+    chatStore.save(child)
+    return child
+  }
+
+  it("asks before it throws away a sub-session's later edit, also of a file the reply created", () => {
+    const f = file('v0')
+    const made = join(folder, 'made-here.txt')
+    const parent = chatWith([reply('r1', [f, made])])
+    const child = subSession(parent, [f, made])
+    edit(parent.id, 'r1', f, 'v1', 1000)
+    edit(parent.id, 'r1', made, 'new', 1000)
+    edit(child.id, 'c1', f, 'v2', 2000)
+    edit(child.id, 'c1', made, 'new, with more', 2000)
+    expect(chatService.undoFiles(parent.id, 'r1')).toEqual({ later: [f, made].map((path) => ({ path, by: 'The sub-session "Hotels"' })) })
+    expect(readFileSync(f, 'utf8')).toBe('v2')
+    expect(readFileSync(made, 'utf8')).toBe('new, with more')
+    // The sub-session's own undo goes back to how the parent left them, and then the parent's loses nothing.
+    expect(chatService.undoFiles(child.id, 'c1')).toBeUndefined()
+    expect(readFileSync(f, 'utf8')).toBe('v1')
+    expect(chatService.undoFiles(parent.id, 'r1')).toBeUndefined()
+    expect(readFileSync(f, 'utf8')).toBe('v0')
+    expect(existsSync(made)).toBe(false)
+  })
+
+  it('names any other chat that changed the file later', () => {
+    const f = file('v0')
+    const chat = chatWith([reply('r1', [f])])
+    const other = chatWith([reply('o1', [f])])
+    other.title = 'Budget'
+    edit(chat.id, 'r1', f, 'v1', 1000)
+    edit(other.id, 'o1', f, 'v2', 2000)
+    expect(chatService.undoFiles(chat.id, 'r1')).toEqual({ later: [{ path: f, by: 'The chat "Budget"' }] })
+  })
+
+  it("asks before editing a message undoes a sub-session's later edit too, and changes nothing until then", () => {
+    const f = file('v0')
+    const parent = chatWith([reply('r1', [f], 1), { id: 'u2', role: 'user', content: 'more', status: 'done', createdAt: 2 }, reply('r2', [f], 3)])
+    const child = subSession(parent, [f])
+    edit(parent.id, 'r1', f, 'v1', 1000)
+    edit(parent.id, 'r2', f, 'v2', 2000)
+    edit(child.id, 'c1', f, 'v3', 3000)
+    const run = vi.spyOn(chatService as unknown as { run: () => Promise<unknown> }, 'run').mockResolvedValue(undefined)
+    const asked = chatService.edit(parent.id, 'u1', 'go again', true)
+    // The dropped replies' own edits aren't somebody else's.
+    expect([...new Set(asked!.later.map((l) => l.by))]).toEqual(['The sub-session "Hotels"'])
+    expect(readFileSync(f, 'utf8')).toBe('v3')
+    expect(chatStore.get(parent.id)!.messages).toHaveLength(4)
+    expect(run).not.toHaveBeenCalled()
+    expect(chatService.edit(parent.id, 'u1', 'go again', true, true)).toBeUndefined()
+    expect(run).toHaveBeenCalledOnce()
     run.mockRestore()
     expect(readFileSync(f, 'utf8')).toBe('v0')
   })

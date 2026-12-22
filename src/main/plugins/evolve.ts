@@ -245,7 +245,7 @@ const isResult = (text: string | undefined): boolean => !!text?.trim() && !/^(nu
 const failed = (info: PluginInfo | undefined): boolean => !info || info.state === 'error' || info.state === 'crashed'
 
 /** Stages, checks and (once the user applies it) installs a new version the model wrote. Returns what happened, for the model. */
-export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<string> {
+export async function evolvePlugin(args: EvolveArgs, chatId?: string, signal?: AbortSignal): Promise<string> {
   const p = findPlugin(args.plugin)
   if (p.linked) throw new Error(`${p.name} is linked for development from ${p.folder}: change its files there instead.`)
   if (!args.goal?.trim()) throw new Error('Say what the change is for (goal): the user sees it with the diff.')
@@ -367,7 +367,7 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string): Promise<s
         command: '',
         detail: card + why,
         alwaysLabel: ''
-      })
+      }, signal)
       if (answer === 'deny') return 'The user chose not to apply this change, so the plugin is as it was. Ask them what they would like instead.'
     }
 

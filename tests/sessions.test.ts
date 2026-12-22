@@ -55,7 +55,7 @@ describe('session_start', () => {
     parent.messages[1].changedFiles = ['C:\\work\\a.txt']
     parent.messages[1].round = { id: 'r1', parts: 0, tail: 0 }
     parent.agents = [
-      { id: 'ag', name: 'Look', model: 'm', status: 'running', messages: [message('x', 'assistant', '', { status: 'streaming' })], parentMessageId: 'a1', createdAt: 0, updatedAt: 0 }
+      { id: 'ag', name: 'Look', model: 'm', status: 'running', messages: [message('x', 'assistant', '', { status: 'streaming', changedFiles: ['C:\\work\\b.txt'] })], parentMessageId: 'a1', createdAt: 0, updatedAt: 0 }
     ]
     const h = host()
     const result = callSession('session_start', { task: 'Find hotels', title: 'Hotels' }, ctxFor(parent, h))
@@ -75,6 +75,8 @@ describe('session_start', () => {
     expect(child.compaction?.throughMessageId).toBe('a1')
     expect(child.agents?.[0].status).toBe('stopped')
     expect(child.agents?.[0].messages[0].status).toBe('cancelled')
+    expect(child.agents?.[0].messages[0].changedFiles).toBeUndefined()
+    expect(parent.agents[0].messages[0].changedFiles).toEqual(['C:\\work\\b.txt'])
     expect(parent.agents[0].status).toBe('running')
     expect(h.ask).toHaveBeenCalledWith(child.id, '[chat "Trip plan" asks]\nFind hotels', { agent: { id: parent.id, name: 'Trip plan', kind: 'parent' } })
     expect(sessionInstructions(child)).toContain('the chat "Trip plan" started it')
