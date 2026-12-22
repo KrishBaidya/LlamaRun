@@ -7,7 +7,7 @@ import { approvals } from '../assistant/approval'
 import { chatWentToCloud } from '@shared/chatSync'
 import { builtinInstructions, builtinTools, callBuiltinTool, commandEnv, installNote, isBuiltinTool, onAllowAllEdits } from '../assistant/builtins'
 import { RUN_CODE, RUN_CODE_TOOL, runCode } from '../assistant/codeMode'
-import { changedFiles, forgetChanges, laterChanges, undoChanges } from '../assistant/fileChanges'
+import { changedFiles, forgetChanges, laterChanges, type LaterChange, undoChanges } from '../assistant/fileChanges'
 import { documentBlock } from '../attachments/read'
 import { indicator } from '../computer/indicator'
 import { computer, computerInstructions, isComputerTool } from '../computer/tools'
@@ -32,6 +32,7 @@ import { forgetChatWords } from '../plugins/ledger'
 import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
 import { forgetChatSamples } from '../plugins/minedTests'
+import { forgetChatArgs } from '../plugins/health'
 import { reviewTask } from './review'
 import { sideModel } from './sideModel'
 import { describeAccount, describeDays, describeRequests, describeUsage, usageStore, type AccountModelUsage } from '../usage'
@@ -45,14 +46,14 @@ import { appTools } from '../mcp/appTools'
 import { BUNDLE_INSTALL, bundleInstallTool, runBundleInstall } from '../plugins/bundleTool'
 import { allowedTools, READ_ONLY_TOOLS, runsInPlan, waitsForPlan } from '../assistant/planMode'
 import { AGENT_RUN, AGENT_TOOLS, agents, agentTools, type AgentNote, type TurnLimits } from './subagent'
-import { callSession, reportBack, sessionInstructions, SESSION_START, SESSION_TOOLS, sessionTools, type SessionHost } from './sessions'
+import { callSession, messageTarget, reportBack, sessionInstructions, SESSION_MESSAGE, SESSION_START, SESSION_TOOLS, sessionTools, type SessionHost } from './sessions'
 import * as notify from '../notify'
 import { stopChat as stopChatProcesses } from '../assistant/processes'
 import { closeChatTerminals } from '../terminal'
 import { COMPACT_SYSTEM, splitForCompaction, summariseInParts, SUMMARY_INTRO, visibleMessages } from './compact'
 import { compactThreshold, contextWindowFor, estimateParts, estimateTokens, usageOf } from './context'
 import { appendText, appendThinking, applySavedTurn, finishTool, recallLimits, replaceText, replyForModel, roundsForModel, textOf, toolPart } from './parts'
-import { collectSavedTurn, confirmSavedTurns, dropSavedTurn, readSavedTurn, releaseSavedTurn } from '../llm/cloud'
+import { collectSavedTurn, confirmSavedTurns, readSavedTurn, releaseSavedTurn } from '../llm/cloud'
 import { keepToolImages } from './toolImages'
 import { chatStore, titleFrom } from './store'
 import { draftLabel } from '@shared/toolDraft'
@@ -307,9 +308,9 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
       : isBuiltinTool(name)
       ? callBuiltinTool(name, args, { chatId: options.chatId, messageId, project: options.project, signal })
       : options.computer && isComputerTool(name)
-        ? computer.call(name, args, { chatId: options.chatId, screenshots: options.computer.screenshots })
+        ? computer.call(name, args, { chatId: options.chatId, screenshots: options.computer.screenshots, signal })
         : fromPlugins.has(name)
-          ? pluginHost.callModelTool(name, args, { chatId: options.chatId, signal: options.signal })
+          ? pluginHost.callModelTool(name, args, { chatId: options.chatId, signal })
           : name === RUN_CODE
             ? runCode(args, { tools: reachable().filter((t) => t.name !== RUN_CODE), call: inScope }, { chatId: options.chatId, project: options.project, signal })
             : name === BUNDLE_INSTALL
@@ -317,7 +318,7 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
               : options.chatId && appTools.has(options.chatId, name)
               ? appTools.call(options.chatId, name, args, signal)
               : SESSION_TOOLS.includes(name) && options.sessions && options.model && options.chatId
-              ? cloudGate(name, args, options.chatId, signal, () => callSession(name, args, {
+              ? cloudGate(name, args, options.chatId, planNow, signal, () => callSession(name, args, {
                     chatId: options.chatId!,
                     parentMessageId: options.messageId ?? '',
                     model: options.model!,
@@ -327,7 +328,7 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
                     limits: options.limits
                   }))
               : AGENT_TOOLS.includes(name) && options.model && options.chatId
-              ? cloudGate(name, args, options.chatId, signal, () => agents.call(name, args, {
+              ? cloudGate(name, args, options.chatId, planNow, signal, () => agents.call(name, args, {
                   chatId: options.chatId!,
                   parentMessageId: options.messageId ?? '',
                   bridge: { tools: current().filter((t) => !AGENT_TOOLS.includes(t.name)), call: hooked, sequential: (n) => isComputerTool(n) || n === RUN_CODE },
@@ -381,30 +382,33 @@ interface PromptSnapshot {
  * A sub-agent or sub-session on a cloud model, started from a chat no cloud model has seen: the chat
  * promises it stays on this computer, so the user is asked first (naming the model and what goes to it).
  * With nobody to ask (a routine, or a chat answered over Telegram or Discord) it's refused. Once allowed,
- * the cloud sub-agent or the new chat counts as the chat reaching the cloud.
+ * the cloud sub-agent counts as the chat reaching the cloud. A sub-session is a chat of its own, so this one
+ * stays here: every later message to it is asked about too (see messageGate).
  */
 async function cloudGate(
   name: string,
   args: Record<string, unknown>,
   chatId: string,
+  plan: () => boolean,
   signal: AbortSignal | undefined,
   run: () => McpToolResult | Promise<McpToolResult>
 ): Promise<McpToolResult> {
+  if (name === SESSION_MESSAGE) return messageGate(args, chatId, plan, signal, run)
   const model = typeof args.model === 'string' ? args.model.trim() : ''
   const chat = chatStore.get(chatId)
   if ((name !== AGENT_RUN && name !== SESSION_START) || !model || !isCloudModel(model) || !chat || chatWentToCloud(chat, isCloudModel)) return run()
-  const refused = (text: string): McpToolResult => ({ content: [{ type: 'text', text }], isError: true })
   const task = typeof args.task === 'string' ? args.task.trim() : ''
   const whole = name === SESSION_START && args.context !== 'fresh'
+  // The sub-session's title goes along, so it's shown too.
+  const titled = name === SESSION_START && typeof args.title === 'string' && args.title.trim() ? `Title: ${args.title.trim()}\n` : ''
   const what = whole ? 'this whole conversation' : name === SESSION_START ? 'the task' : "the sub-agent's task"
-  const nobody = approvals.unattended.has(chatId) || (await import('../channels')).channelHub.serves(chatId)
-  if (nobody) return refused(`Only local models answered this chat, so ${what} can't go to the cloud model ${model} without the user's OK, and nobody is here to give it. Use a local model.`)
+  if (await nobodyToAsk(chatId)) return refused(`Only local models answered this chat, so ${what} can't go to the cloud model ${model} without the user's OK, and nobody is here to give it. Use a local model.`)
   const answer = await approvals.ask(
     chatId,
     {
       title: `Send ${what} to ${model}?`,
-      command: whole ? `Everything in this chat so far, then: ${task}` : task || '(no task given)',
-      detail: `Only local models answered this chat, so it's only on this computer. ${model} is a cloud model: ${whole ? 'the conversation' : 'the task'} goes to it through the Llama Run server, and this chat will sync to your account.`,
+      command: titled + (whole ? `Everything in this chat so far, then: ${task}` : task || '(no task given)'),
+      detail: `Only local models answered this chat, so it's only on this computer. ${model} is a cloud model: ${whole ? 'the conversation' : 'the task'} goes to it through the Llama Run server, and ${name === SESSION_START ? 'the sub-session' : 'this chat'} will sync to your account.`,
       alwaysLabel: ''
     },
     signal
@@ -413,7 +417,49 @@ async function cloudGate(
   return run()
 }
 
-/** Kept server turns whose chat is gone, until the server lets them go. */
+const refused = (text: string): McpToolResult => ({ content: [{ type: 'text', text }], isError: true })
+
+/** Nobody is there to answer a question in this chat: a routine runs in it, or it's answered over Telegram or Discord. */
+const nobodyToAsk = async (chatId: string): Promise<boolean> => approvals.unattended.has(chatId) || (await import('../channels')).channelHub.serves(chatId)
+
+/**
+ * Where a message to a sub-session leaves this computer: to the cloud model reading it (the one answering there
+ * now, or the one that answers next), or, when that's a local one, with a chat that syncs. None: it stays here.
+ */
+function leavesFor(child: Chat): string | undefined {
+  const model = [child.messages.findLast((m) => m.status === 'streaming')?.model, child.model].find((m) => m && isCloudModel(m))
+  return model || (chatWentToCloud(child, isCloudModel) ? 'your synced chats' : undefined)
+}
+
+/**
+ * session_message from a chat no cloud model has seen, to a sub-session whose messages leave this computer: the
+ * user sees the message and is asked, every time, as each may carry something new from here. What it's asked
+ * about is what's sent: a sub-session switched to another cloud model meanwhile is asked about again.
+ */
+async function messageGate(args: Record<string, unknown>, chatId: string, plan: () => boolean, signal: AbortSignal | undefined, run: () => McpToolResult | Promise<McpToolResult>): Promise<McpToolResult> {
+  for (let allowed: string | undefined; ; ) {
+    const chat = chatStore.get(chatId)
+    const child = messageTarget(args, chatId, plan())
+    const to = chat && child && !chatWentToCloud(chat, isCloudModel) ? leavesFor(child) : undefined
+    if (!child || !to || to === allowed) return run()
+    const cloud = isCloudModel(to)
+    if (await nobodyToAsk(chatId)) return refused(`Only local models answered this chat, so this message can't go to ${cloud ? `the cloud model ${to}` : `a sub-session that syncs`} without the user's OK, and nobody is here to give it. Do this part here, or start a sub-session on a local model.`)
+    const answer = await approvals.ask(
+      chatId,
+      {
+        title: `Send this message to ${to}?`,
+        command: String(args.message).trim(),
+        detail: `Only local models answered this chat, so it's only on this computer. ${cloud ? `The sub-session "${child.title}" is answered by ${to}, a cloud model: the message goes to it through the Llama Run server, and that chat syncs to your account.` : `The sub-session "${child.title}" syncs to your account, and the message goes with it.`}`,
+        alwaysLabel: ''
+      },
+      signal
+    )
+    if (answer === 'deny') return refused(`The user didn't let this message go to ${cloud ? `the cloud model ${to}` : 'a sub-session that syncs'}. Do this part here or on a local model, or ask them.`)
+    allowed = to
+  }
+}
+
+/** Server turns nothing here will collect (their chat is gone, they're in it already, or it went on without them), until the server lets them go. */
 const TO_RELEASE = (): string => userDataPath('KeptTurnsToRelease.json')
 const toRelease = (): string[] => {
   const list = readJson<unknown>(TO_RELEASE(), [])
@@ -764,8 +810,10 @@ class ChatService extends EventEmitter<{
     stopChatProcesses(id)
     closeChatTerminals(id)
     usageStore.forgetChat(id)
-    // What plugins kept from this chat: their tool samples, and the user's words about AI-built plugins.
+    // What plugins kept from this chat: their tool samples, what failed calls were given, and the user's words
+    // about AI-built plugins.
     forgetChatSamples(id)
+    forgetChatArgs(id)
     forgetChatWords(id)
     catalogs.delete(id)
     this.requests.delete(id)
@@ -813,8 +861,8 @@ class ChatService extends EventEmitter<{
   /**
    * Puts back the files a reply changed and removes the ones it created: a reply in the chat (with the
    * sub-agents it waited for), or a background sub-agent's turn. When that would also throw away later
-   * edits to the same files (another reply's, a sub-agent's), nothing changes unless `confirmed`: they're
-   * returned for the user to confirm.
+   * edits to the same files (another reply's, a sub-agent's, a sub-session's or another chat's), nothing
+   * changes unless `confirmed`: they're returned for the user to confirm.
    */
   undoFiles(chatId: string, messageId: string, confirmed = false): { later: { path: string; by: string }[] } | undefined {
     const chat = chatStore.get(chatId)
@@ -827,12 +875,8 @@ class ChatService extends EventEmitter<{
     if (inChat && this.running.has(chatId)) throw new Error('Wait for the current response to finish first.')
     if (agent && message.status === 'streaming') throw new Error(`Wait for ${agent.name} to finish first.`)
     if (!confirmed) {
-      const who = (id: string): string => {
-        const by = chat.agents?.find((a) => a.messages.some((m) => m.id === id))
-        return by ? `The sub-agent "${by.name}"` : 'Another reply'
-      }
-      const later = laterChanges(chatId, messageId).map((l) => ({ path: l.path, by: who(l.by) }))
-      if (later.length) return { later }
+      const later = laterChanges(chatId, messageId)
+      if (later.length) return { later: later.map((l) => ({ path: l.path, by: this.changedBy(chat, l) })) }
     }
     message.undoneFiles = undoChanges(chatId, messageId).length
     delete message.changedFiles
@@ -840,6 +884,14 @@ class ChatService extends EventEmitter<{
     if (agent) agents.shown(chat, agent, [message])
     else this.emit('event', { type: 'update', chatId, message: { ...message } })
     return undefined
+  }
+
+  /** Who made a later change an undo in `chat` would throw away, as the user knows them. */
+  private changedBy(chat: Chat, change: LaterChange): string {
+    const other = chatStore.get(change.chat)
+    if (change.chat !== chat.id) return !other ? 'Another chat' : `The ${other.parent?.chatId === chat.id ? 'sub-session' : 'chat'} "${other.title}"`
+    const agent = chat.agents?.find((a) => a.messages.some((m) => m.id === change.by))
+    return agent ? `The sub-agent "${agent.name}"` : 'Another reply'
   }
 
   /** Keeps the review's skill or one of its memories (the user accepted it), or dismisses them all. */
@@ -917,11 +969,15 @@ class ChatService extends EventEmitter<{
           delete message.interrupted
         }
       }
+      if (saved.status === 'done') {
+        // Saved here first, then the server's copy can go. The reply keeps the id until it's listed, so a
+        // crash in between only collects the turn again.
+        chatStore.save(chat, false)
+        this.letGo([round])
+      }
       delete message.round
       this.keptTurns.delete(round)
       chatStore.save(chat, false)
-      // Saved here: the server's copy can go.
-      if (saved.status === 'done') dropSavedTurn(round)
       this.emit('event', { type: 'update', chatId: chat.id, message: { ...message } })
     }
     // The server finishes a turn within its 5 minutes.
@@ -965,10 +1021,17 @@ class ChatService extends EventEmitter<{
       this.keptTurns.delete(round)
       orphaned.push(round)
     }
-    if (!orphaned.length) return
-    // On disk until the server lets each one go: offline or signed out, the chat (and with it the id) is
-    // gone, so a later start, sign-in or reachable server tries again from this list.
-    writeJson(TO_RELEASE(), [...new Set([...toRelease(), ...orphaned])])
+    this.letGo(orphaned)
+  }
+
+  /**
+   * Has the server drop its copies of these turns, which nothing here will collect. The ids are on disk before
+   * this returns and until the server lets each one go: offline or signed out, a later start, sign-in or
+   * reachable server tries again from this list, so call it before the last other trace of an id goes.
+   */
+  private letGo(rounds: string[]): void {
+    if (!rounds.length) return
+    writeJson(TO_RELEASE(), [...new Set([...toRelease(), ...rounds])])
     void this.releaseKeptTurns()
   }
 
@@ -1356,10 +1419,10 @@ class ChatService extends EventEmitter<{
     if (!chat.messages.length && !chat.parent) chat.title = titleFrom(content || attachments[0].name)
     // A reply cut off when the app closed whose kept turn hasn't come back yet: the chat goes on
     // without it (Continue redoes the work), so it's never put into that old reply, and the server's copy goes.
-    for (const m of chat.messages) {
-      if (!m.interrupted || !m.round) continue
-      this.keptTurns.delete(m.round.id)
-      dropSavedTurn(m.round.id)
+    const cutOff = chat.messages.filter((m) => m.interrupted && m.round)
+    this.letGo(cutOff.map((m) => m.round!.id))
+    for (const m of cutOff) {
+      this.keptTurns.delete(m.round!.id)
       delete m.round
     }
     chat.messages.push(user)
@@ -1493,23 +1556,33 @@ class ChatService extends EventEmitter<{
   /**
    * Edits one of the user's messages and replies again from there; the old
    * text and its replies stay as a version to switch back to. With undoFiles,
-   * the files the dropped replies changed are put back first.
+   * the files the dropped replies changed are put back first; when that would throw
+   * away later edits of someone else's (see undoFiles), nothing happens unless
+   * `confirmed`: they're returned for the user to confirm.
    */
-  edit(chatId: string, messageId: string, text: string, undoFiles = false): void {
+  edit(chatId: string, messageId: string, text: string, undoFiles = false, confirmed = false): { later: { path: string; by: string }[] } | undefined {
     const chat = chatStore.get(chatId)
-    if (!chat) return
+    if (!chat) return undefined
     if (this.running.has(chatId)) throw new Error('Wait for the reply to finish, or stop it, before editing')
     if (!text.trim()) throw new Error('The message is empty')
     const { messages, dropped } = editMessage(chat.messages, messageId, text.trim())
+    const undone = undoFiles ? dropped.filter((m) => m.changedFiles?.length && !m.undoneFiles) : []
+    if (!confirmed) {
+      // The dropped replies' own edits go together; anyone else's are asked about.
+      const mine = new Set(undone.map((m) => m.id))
+      const later = undone.flatMap((m) => laterChanges(chatId, m.id)).filter((l) => l.chat !== chatId || !mine.has(l.by))
+      if (later.length) return { later: later.map((l) => ({ path: l.path, by: this.changedBy(chat, l) })) }
+    }
     if (dropped.length) void selfRepair.then((r) => r.noteReplySignal(chat, 'edit', dropped))
     // Newest first: each puts back what was there before it, so the oldest ends with the files as they were.
-    if (undoFiles) for (const m of [...dropped].reverse()) if (m.changedFiles?.length && !m.undoneFiles) this.undoFiles(chatId, m.id, true)
+    for (const m of undone.reverse()) this.undoFiles(chatId, m.id, true)
     this.forgetCompactionPast(chat, messages)
     chat.messages = messages
     const user = messages[messages.length - 1]
     chatStore.save(chat)
     this.emit('event', { type: 'chat', chat })
     void this.run(chat, user, undefined, typedBy(user))
+    return undefined
   }
 
   /** Shows another version of an edited message with the replies it had. */
@@ -1809,9 +1882,10 @@ class ChatService extends EventEmitter<{
       if (assistant.status === 'done') assistant.durationMs = Date.now() - startedAt
       emitUpdate()
       chatStore.save(chat)
-      // Its last turn is stored now. A failed one is let go above; a stopped reply's last turn was dropped if the Stop
-      // came mid-turn, and is confirmed here if it came after (while its tools ran), so the server keeps neither.
-      if (lastRound && (assistant.status === 'done' || assistant.status === 'cancelled')) confirmLater(lastRound)
+      // Its last turn is stored now. A failed one is let go above, and so is a stopped reply's: the server may still
+      // be finishing it, and would keep it after a confirmation. (The Stop already asked once; this one is retried.)
+      if (lastRound && assistant.status === 'done') confirmLater(lastRound)
+      if (lastRound && assistant.status === 'cancelled') this.letGo([lastRound])
       if (lastRound) void this.confirmKeptTurns()
       // A sub-session's answer to its parent goes back to it.
       if (chat.parent) reportBack(chat, user, assistant, limits)

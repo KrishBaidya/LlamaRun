@@ -1,5 +1,5 @@
 import { looksLikeToken } from '../sync/secrets'
-import { rmSync } from 'node:fs'
+import { readdirSync, rmSync } from 'node:fs'
 import type { FailureSignature, PluginHealth, PluginHealthEvent } from '@shared/types'
 import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
@@ -126,7 +126,7 @@ export function attachArgs(
   part: string,
   args: Record<string, unknown>,
   now = Date.now(),
-  call: { caller?: 'user' | 'model'; allowed?: string[] } = {}
+  call: { caller?: 'user' | 'model'; allowed?: string[]; chatId?: string } = {}
 ): void {
   const health = healthOf(id)
   if (!health || health.version !== version) return
@@ -137,7 +137,29 @@ export function attachArgs(
   event.args = JSON.parse(text) as Record<string, unknown>
   if (call.caller) event.caller = call.caller
   if (call.allowed?.length) event.allowed = [...call.allowed]
+  if (call.chatId) event.chatId = call.chatId
   writeJson(pathOf(id), health)
+}
+
+/** A chat was deleted: the arguments of its failed calls go too (the failures stay, without them). */
+export function forgetChatArgs(chatId: string): void {
+  let files: string[] = []
+  try {
+    files = readdirSync(userDataPath('PluginHealth')).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -'.json'.length))
+  } catch {
+    // No failures on disk.
+  }
+  for (const id of new Set([...cache.keys(), ...files])) {
+    const health = healthOf(id)
+    const from = health?.events.filter((e) => e.chatId === chatId) ?? []
+    if (!health || !from.length) continue
+    for (const event of from) {
+      delete event.args
+      delete event.allowed
+      delete event.chatId
+    }
+    writeJson(pathOf(id), health)
+  }
 }
 
 export function clearHealth(id: string): void {

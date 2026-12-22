@@ -18,6 +18,7 @@ const { chatService } = await import('../src/main/chats/service')
 const { chatStore } = await import('../src/main/chats/store')
 const { approvals } = await import('../src/main/assistant/approval')
 const { sessionsOf } = await import('../src/main/chats/sessions')
+const { syncedChat } = await import('../src/main/sync/kinds')
 
 async function until(check: () => boolean, ms = 5000): Promise<void> {
   const end = Date.now() + ms
@@ -119,5 +120,42 @@ describe('a sub-session, end to end', () => {
     expect(answerOffered).toContain('notify_user')
     expect(childUnwatched).toBe(true)
     expect(chatStore.everyChat().some((c) => approvals.unattended.has(c.id))).toBe(false)
+  })
+
+  it("never tells a fresh cloud sub-session a local chat's title: not in its requests, its messages or what syncs", async () => {
+    const CLOUD = 'gemini-2.5-flash'
+    const sent: string[] = []
+    let childId = ''
+    model.script = async (input, opts) => {
+      const tools = opts.tools as ToolBridge | undefined
+      if (opts.model === CLOUD) {
+        sent.push(JSON.stringify([input, { ...opts, tools: tools?.tools }]))
+        return 'It is 42.'
+      }
+      const last = String(input[input.length - 1].content)
+      if (last.startsWith('LOCAL_TITLE_ONLY')) childId = String((await tools!.call('session_start', { task: 'Add 40 and 2', title: 'Sum', context: 'fresh', model: CLOUD })).session)
+      if (last.startsWith('ask it more')) await tools!.call('session_message', { id: childId, message: 'Add one more' })
+      return 'ok'
+    }
+    const allow = (_id: string, request: { id: string } | null): void => void (request && approvals.answer(request.id, 'once'))
+    approvals.on('changed', allow)
+    try {
+      const first = chatService.ask(null, 'LOCAL_TITLE_ONLY and my diagnosis', { model: 'm' })
+      await first.done
+      const idle = (): boolean => !chatService.isRunning(first.chatId) && !chatService.isRunning(childId)
+      await until(() => sent.length === 1 && idle())
+      // Renamed later: that isn't the sub-session's to know either.
+      chatStore.get(first.chatId)!.title = 'LOCAL_TITLE_ONLY, renamed'
+      await until(idle)
+      await chatService.ask(first.chatId, 'ask it more').done
+      await until(() => sent.length === 2 && idle())
+      const child = chatStore.get(childId)!
+      expect(child.parent!.chatId).toBe(first.chatId)
+      expect(sent.join('\n')).toContain('Add one more')
+      expect(sent.join('\n')).not.toContain('LOCAL_TITLE_ONLY')
+      expect(JSON.stringify(syncedChat(child))).not.toContain('LOCAL_TITLE_ONLY')
+    } finally {
+      approvals.off('changed', allow)
+    }
   })
 })

@@ -8,6 +8,7 @@ Code) > a substring > the letters in order.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Callable, Iterable, List, Tuple, TypeVar
 
 T = TypeVar("T")
@@ -21,8 +22,15 @@ def _words(text: str) -> List[str]:
     return _WORD.findall(spaced.lower())
 
 
-def score(query: str, name: str) -> float:
+@lru_cache(maxsize=8)
+def _typed(query: str) -> Tuple[str, str, Tuple[str, ...]]:
+    """The query lowercased, without spaces, and in words: worked out once, not again for every name it's scored against."""
     q = query.strip().lower()
+    return q, q.replace(" ", ""), tuple(q.split())
+
+
+def score(query: str, name: str) -> float:
+    q, compact, parts = _typed(query)
     n = name.strip().lower()
     if not q or not n:
         return 0.0
@@ -33,7 +41,6 @@ def score(query: str, name: str) -> float:
     words = _words(name)
     if any(w.startswith(q) for w in words):
         return 75.0 - min(10.0, (len(n) - len(q)) / 6)
-    compact = q.replace(" ", "")
     initials = "".join(w[0] for w in words)
     if len(compact) >= 2 and initials.startswith(compact):
         return 70.0
@@ -46,7 +53,6 @@ def score(query: str, name: str) -> float:
     if len(compact) >= 3 and compact in squashed:
         return 55.0
     # Every typed word starts some word of the name ("stu cod").
-    parts = q.split()
     if len(parts) > 1 and all(any(w.startswith(p) for w in words) for p in parts):
         return 65.0
     # The letters in order, closer together scoring higher.

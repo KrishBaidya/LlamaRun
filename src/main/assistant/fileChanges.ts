@@ -52,25 +52,36 @@ export function recordChange(chatId: string | undefined, messageId: string | und
   writeJson(manifest, changes)
 }
 
-/**
- * Writes that undoing this list would throw away: another list (a later reply, a background sub-agent)
- * changed one of its files after this list copied the original aside, so putting the original back loses
- * that change too. `by` is the other list's message id.
- */
-export function laterChanges(chatId: string, messageId: string): { path: string; by: string }[] {
-  const mine = readJson<Change[]>(manifestFor(chatId, messageId), [])
-  let lists: string[]
+/** A write to `path` by another change list: message `by` of chat `chat`. */
+export interface LaterChange {
+  path: string
+  chat: string
+  by: string
+}
+
+const foldersIn = (...path: string[]): string[] => {
   try {
-    lists = readdirSync(userDataPath('Backups', chatId)).filter((id) => id !== messageId)
+    return readdirSync(userDataPath('Backups', ...path))
   } catch {
     return []
   }
-  const found: { path: string; by: string }[] = []
-  for (const by of lists) {
-    const theirs = readJson<Change[]>(manifestFor(chatId, by), [])
-    for (const c of mine) {
-      const since = c.since
-      if (since !== undefined && theirs.some((t) => same(t.path, c.path) && t.at !== undefined && t.at >= since)) found.push({ path: c.path, by })
+}
+
+/**
+ * Writes that undoing this list would throw away: another list (a later reply, a background sub-agent, or
+ * another chat working on the same files, as a sub-session does) changed one of its files after this list
+ * copied the original aside, so putting the original back loses that change too.
+ */
+export function laterChanges(chatId: string, messageId: string): LaterChange[] {
+  const mine = readJson<Change[]>(manifestFor(chatId, messageId), []).filter((c) => c.since !== undefined)
+  if (!mine.length) return []
+  const found: LaterChange[] = []
+  // This chat's own first, then the others'.
+  for (const chat of [chatId, ...foldersIn().filter((id) => id !== chatId)]) {
+    for (const by of foldersIn(chat)) {
+      if (chat === chatId && by === messageId) continue
+      const theirs = readJson<Change[]>(manifestFor(chat, by), [])
+      for (const c of mine) if (theirs.some((t) => same(t.path, c.path) && t.at !== undefined && t.at >= c.since!)) found.push({ path: c.path, chat, by })
     }
   }
   return found

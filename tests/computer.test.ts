@@ -476,9 +476,12 @@ describe('computer use tools', () => {
     await computer.call('computer_type', { window: 77, element: 2, text: 'notes' }, ctx())
     expect(ui.asked).toHaveLength(0)
     await computer.call('computer_look', { window: 77 }, ctx())
-    await computer.call('computer_type', { window: 77, element: 4, text: 'hunter2' }, ctx())
+    const stop = new AbortController().signal
+    await computer.call('computer_type', { window: 77, element: 4, text: 'hunter2' }, { ...ctx(), signal: stop })
     expect(ui.asked).toHaveLength(1)
     expect(ui.asked[0].title).toContain('password')
+    // The caller's own stop takes the question down.
+    expect(ui.signals).toEqual([stop])
   })
 
   it('types into an element, picks drop-down options with set_value, and submits in the same batch', async () => {

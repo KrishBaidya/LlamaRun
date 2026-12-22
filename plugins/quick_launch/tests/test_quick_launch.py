@@ -2,6 +2,7 @@ import base64
 import json
 import math
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -306,6 +307,22 @@ def test_web_keywords_and_addresses_open_in_the_browser(plugin):
     pick(plugin.search("best pizza near me"), "Search Google")
     assert plugin.opened == ["https://en.wikipedia.org/w/index.php?search=Pune", "https://github.com",
                              "https://www.google.com/search?q=best+pizza+near+me"]
+
+
+def test_a_long_command_runs_whole(plugin):
+    command = "Get-ChildItem C:/logs -Filter " + "a" * 2000 + " | Where-Object Length -gt 0 | Remove-Item -WhatIf"
+    top = plugin.search("> " + command)[0]
+    assert top.primary
+    top.on_select()
+    assert [c["command"] for c in plugin.fake.made("app.run_in_terminal")] == [command]
+
+
+def test_long_text_is_scored_in_time(plugin):
+    # Llama Run waits 1.2 s for results; the text is prepared once, not for each of thousands of names.
+    names = [f"Some document name {i}.pdf" for i in range(5000)]
+    started = time.perf_counter()
+    assert fuzzy.rank("lorem ipsum dolor sit amet " * 4000, names, key=lambda n: n) == []
+    assert time.perf_counter() - started < 1
 
 
 def test_windows_files_clipboard_and_shell_prefixes(plugin, monkeypatch):

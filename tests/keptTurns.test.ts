@@ -1,9 +1,9 @@
+import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { Chat, ChatMessage } from '../src/shared/types'
 
 // The server keeps a cut-off turn until the app collects it: nothing expires there.
 const cloud = vi.hoisted(() => ({
-  dropped: [] as string[],
   released: [] as string[],
   online: true,
   kept: new Map<string, { status: 'done'; wire: string; cut: boolean } | { status: 'running' }>()
@@ -12,7 +12,6 @@ vi.mock('../src/main/llm/cloud', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/main/llm/cloud')>()
   return {
     ...real,
-    dropSavedTurn: (id: string) => void cloud.dropped.push(id),
     releaseSavedTurn: async (id: string) => (cloud.online ? (cloud.released.push(id), true) : false),
     collectSavedTurn: async (id: string) => cloud.kept.get(id) ?? { status: 'gone' }
   }
@@ -20,6 +19,13 @@ vi.mock('../src/main/llm/cloud', async (importOriginal) => {
 
 const { chatService } = await import('../src/main/chats/service')
 const { chatStore } = await import('../src/main/chats/store')
+const { userDataPath } = await import('../src/main/paths')
+
+/** The turns on disk still to be let go. */
+const toRelease = (): string[] => {
+  const file = userDataPath('KeptTurnsToRelease.json')
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as string[]) : []
+}
 
 const WIRE = [{ done: false, text: { type: 'text-delta', text: 'All done.' } }, { done: true, text: null }].map((p) => JSON.stringify(p)).join('')
 
@@ -40,14 +46,15 @@ describe("a turn the server kept because the app was cut off from it", () => {
     const saved = chatStore.get(chat.id)!.messages.find((m) => m.id === reply.id)!
     expect(saved.content).toBe('All done.')
     expect(saved.round).toBeUndefined()
-    expect(cloud.dropped.filter((id) => id === 'kept-1')).toEqual(['kept-1'])
+    await vi.waitFor(() => expect(cloud.released.filter((id) => id === 'kept-1')).toEqual(['kept-1']))
+    expect(toRelease()).toEqual([])
   })
 
   it('is let go when its chat is deleted before the app could collect it', async () => {
     const { chat } = cutOff('kept-2')
     cloud.kept.set('kept-2', { status: 'running' })
     await chatService.collectInterrupted(12)
-    expect(cloud.dropped).not.toContain('kept-2')
+    expect(cloud.released).not.toContain('kept-2')
     chatService.delete(chat.id)
     await vi.waitFor(() => expect(cloud.released).toContain('kept-2'))
   })
@@ -73,11 +80,40 @@ describe("a turn the server kept because the app was cut off from it", () => {
     // Continue (or any new message) while the server is still finishing that turn.
     await chatService.send(chat.id, 'Continue')
     chatService.cancel(chat.id)
-    expect(cloud.dropped).toContain('kept-4')
+    await vi.waitFor(() => expect(cloud.released).toContain('kept-4'))
     // The server finishes it after all: a later collection leaves the old reply as it was.
     cloud.kept.set('kept-4', { status: 'done', wire: WIRE, cut: false })
     await chatService.collectInterrupted(12)
     expect(chatStore.get(chat.id)!.messages.find((m) => m.id === reply.id)!.content).toBe('')
+  })
+})
+
+describe('a kept turn the server could not be told to let go', () => {
+  it('stays listed on disk when the chat goes on without it, until the server can be reached', async () => {
+    const { chat } = cutOff('kept-6')
+    cloud.online = false
+    await chatService.send(chat.id, 'Continue')
+    chatService.cancel(chat.id)
+    // The reply no longer has the id: the list does.
+    expect(chatStore.get(chat.id)!.messages.some((m) => m.round?.id === 'kept-6')).toBe(false)
+    expect(toRelease()).toContain('kept-6')
+    cloud.online = true
+    await chatService.releaseKeptTurns()
+    expect(cloud.released).toContain('kept-6')
+    expect(toRelease()).toEqual([])
+  })
+
+  it('stays listed on disk when its text is already in the reply', async () => {
+    const { chat, reply } = cutOff('kept-7')
+    cloud.kept.set('kept-7', { status: 'done', wire: WIRE, cut: false })
+    cloud.online = false
+    await chatService.collectInterrupted(12)
+    expect(chatStore.get(chat.id)!.messages.find((m) => m.id === reply.id)!.content).toBe('All done.')
+    expect(toRelease()).toContain('kept-7')
+    cloud.online = true
+    await chatService.releaseKeptTurns()
+    expect(cloud.released).toContain('kept-7')
+    expect(toRelease()).toEqual([])
   })
 })
 

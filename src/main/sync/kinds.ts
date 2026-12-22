@@ -492,11 +492,12 @@ export function boundChat(incoming: Chat, local: Chat | undefined): Chat {
   for (const a of everyAttachment(chat.messages)) if (paths.has(a.id)) a.path = paths.get(a.id)
   if (local?.project) chat.project = local.project
   if (local) {
-    const changed = new Map(everyMessage(local.messages).filter((m) => m.changedFiles).map((m) => [m.id, m.changedFiles!] as const))
-    for (const m of everyMessage(chat.messages)) if (changed.has(m.id)) m.changedFiles = changed.get(m.id)
+    // A background sub-agent's turn has its own changed files (and Undo), as a reply does.
+    const withAgents = (c: Chat): ChatMessage[] => [...everyMessage(c.messages), ...(c.agents ?? []).flatMap((a) => a.messages)]
+    const changed = new Map(withAgents(local).filter((m) => m.changedFiles).map((m) => [m.id, m.changedFiles!] as const))
+    for (const m of withAgents(chat)) if (changed.has(m.id)) m.changedFiles = changed.get(m.id)
     // Tool images this device keeps, relinked by message and call.
     const images = new Map<string, ToolImage[]>()
-    const withAgents = (c: Chat): ChatMessage[] => [...everyMessage(c.messages), ...(c.agents ?? []).flatMap((a) => a.messages)]
     for (const m of withAgents(local)) for (const p of m.parts ?? []) if (p.type === 'tool' && p.images) images.set(`${m.id}/${p.id}`, p.images)
     if (images.size) for (const m of withAgents(chat)) for (const p of m.parts ?? []) if (p.type === 'tool' && images.has(`${m.id}/${p.id}`)) p.images = images.get(`${m.id}/${p.id}`)
   }

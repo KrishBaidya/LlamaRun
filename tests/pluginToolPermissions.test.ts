@@ -37,6 +37,7 @@ const { pluginHost } = await import('../src/main/plugins/host')
 const { approvals: realApprovals } = await import('../src/main/assistant/approval')
 const { callBuiltinTool } = await import('../src/main/assistant/builtins')
 const { healthOf } = await import('../src/main/plugins/health')
+const { chatStore } = await import('../src/main/chats/store')
 
 const confirms: string[] = []
 Object.assign(dialog, { showMessageBox: vi.fn(async (...args: unknown[]) => (confirms.push(String((args.at(-1) as { title: string }).title)), { response: 1 })) })
@@ -61,7 +62,8 @@ const CODE = [
   '',
   '    def search(self, text):',
   `        return [ui.SearchResult("Open it", primary=True, on_select=lambda: app.open_path(${JSON.stringify(pif)})),`,
-  '                ui.SearchResult("Restart", on_select=lambda: app.system_action("restart"))]',
+  '                ui.SearchResult("Restart", on_select=lambda: app.system_action("restart")),',
+  '                ui.SearchResult("Type it back", on_select=lambda: text)]',
   '',
   '    def on_background(self):',
   '        # No call from the app is running: a made-up origin must not pass for the user.',
@@ -102,6 +104,8 @@ const text = (r: { content: unknown[] }): string => r.content.map((c) => (c as {
 
 installPlugin('perm_tools', ['tools', 'search', 'filesystem'])
 await pluginHost.reload()
+// The chat most calls here are made in.
+chatStore.save({ ...chatStore.create('m'), id: 'c1' })
 afterAll(async () => {
   await pluginHost.remove('perm_tools').catch(() => undefined)
 })
@@ -235,6 +239,14 @@ describe('who asked decides what Llama Run opens for a plugin', () => {
     const restart = results.find((r) => r.title === 'Restart')!
     await expect(pluginHost.searchSelect(restart.plugin, restart.provider, restart.id)).rejects.toThrow(/said no/)
     expect(confirms).toEqual(['Restart?'])
+  })
+
+  it('hands a plugin everything typed, however long, and its answer back whole', async () => {
+    // A command past 500 characters lost its end (a filter, a -WhatIf) and still ran on Enter.
+    const typed = `> Remove-Item C:\\data\\${'x'.repeat(3000)} -WhatIf`
+    const results = await pluginHost.search(typed)
+    const back = results.find((r) => r.title === 'Type it back')!
+    expect(await pluginHost.searchSelect(back.plugin, back.provider, back.id)).toBe(typed)
   })
 
   it('keeps a shown list pickable until the overlay replaces it, however many searches run meanwhile', async () => {

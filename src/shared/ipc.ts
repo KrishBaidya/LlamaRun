@@ -116,7 +116,7 @@ export interface InvokeChannels {
   'chats:stopAgent': (chatId: string, agentId: string) => boolean
   'chats:revealFile': (chatId: string, path: string) => void
   /** Edit one of the user's messages: the chat forks there and replies again; the old branch is kept. */
-  'chats:edit': (chatId: string, messageId: string, text: string, undoFiles?: boolean) => void
+  'chats:edit': (chatId: string, messageId: string, text: string, undoFiles?: boolean, confirmed?: boolean) => { later: { path: string; by: string }[] } | undefined
   /** Show another version of an edited message, with its replies. */
   'chats:switchVersion': (chatId: string, messageId: string, index: number) => void
   /** Answers the model's request to run a command or script in this chat. */

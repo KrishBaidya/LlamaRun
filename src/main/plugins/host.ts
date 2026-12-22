@@ -644,9 +644,10 @@ class PluginHost extends EventEmitter<{
    * Results for what is typed in the overlay, from every running plugin's search
    * providers (SDK 1.10), best first. A provider that fails or is slow adds nothing. `shown` are the
    * results the overlay shows now: their lists stay pickable until this new list replaces them.
+   * The text goes whole: a result may run it (a command, a link), and a cut one would do something else.
    */
   async search(query: string, shown: { plugin: string; provider: string; id: string }[] = []): Promise<PluginSearchResult[]> {
-    const text = String(query ?? '').slice(0, 500)
+    const text = String(query ?? '')
     if (!text.trim() || text.trimStart().startsWith('/')) return []
     const lists = await Promise.all(
       this.surfaceRegistry.searchProviders(this.order).map(async ({ plugin, id, label }) => {
@@ -673,7 +674,7 @@ class PluginHost extends EventEmitter<{
     const out = await this.withOrigin(pluginId, { caller: 'user' }, (origin) =>
       this.running(pluginId).request('ui.search_select', { id: provider, result: id, origin }, CLICK_TIMEOUT_MS)
     )
-    return typeof out === 'string' ? out.slice(0, 2000) : null
+    return typeof out === 'string' ? out : null
   }
 
   pageTree(pluginId: string, id: string): UiNode | null {
@@ -1319,12 +1320,21 @@ class PluginHost extends EventEmitter<{
       } catch (err) {
         return { content: [{ type: 'text', text: (err as Error).message }], isError: true }
       }
+      // Whoever asked was stopped while the question was open, or right after it: nothing runs for it any more.
+      if (model.signal?.aborted) return { content: [{ type: 'text', text: `Stopped before ${name} ran.` }], isError: true }
     }
     let result: McpToolResult
+    // What a call leaves on disk goes with its chat: nothing from one that isn't saved, or that was deleted while
+    // the call ran (its delete already cleared what there was).
+    const keeps = (): boolean => {
+      if (!model?.chatId) return true
+      const chat = chatService.get(model.chatId)
+      return Boolean(chat && !chat.ephemeral)
+    }
     // Who made the call (a call tried again is still theirs), and what the user allowed while it ran.
     const caller = model ? 'model' : replay?.caller
     const allowed: string[] = []
-    const call = { caller, allowed }
+    const call = { caller, allowed, chatId: model?.chatId }
     try {
       const send = (origin?: string): Promise<McpToolResult> =>
         record.process!.request<McpToolResult>('tools.call', { name, arguments: args, ...(origin ? { origin } : {}) }, TOOL_TIMEOUT_MS)
@@ -1339,15 +1349,16 @@ class PluginHost extends EventEmitter<{
         : await send()
     } catch (err) {
       recordHealth(record.id, record.manifest!.version, 'tool', `${name}: ${(err as Error).message}`, Date.now(), { part: `tool ${name}` })
-      attachArgs(record.id, record.manifest!.version, `tool ${name}`, args, Date.now(), call)
+      if (keeps()) attachArgs(record.id, record.manifest!.version, `tool ${name}`, args, Date.now(), call)
       throw err
     }
     // The plugin reported the failure (app.failure) before it answered: keep the call, to try it again after a fix.
     const content = Array.isArray(result?.content) ? result.content : []
+    if (!keeps()) return { content, isError: Boolean(result?.isError) }
     if (result?.isError) attachArgs(record.id, record.manifest!.version, `tool ${name}`, args, Date.now(), call)
     // A successful call is a sample the plugin's mined tests are made from (with what it reached), kept
-    // with its chat so deleting the chat deletes it. None from a chat that isn't saved: it stays off disk.
-    else if (!(model?.chatId && chatService.get(model.chatId)?.ephemeral))
+    // with its chat so deleting the chat deletes it.
+    else
       recordCall(record.id, name, args, content, Array.isArray((result as { _effects?: unknown })._effects) ? ((result as unknown as { _effects: [string, string][] })._effects) : [], Date.now(), model?.chatId)
     return { content, isError: Boolean(result?.isError) }
   }

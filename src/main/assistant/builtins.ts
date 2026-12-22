@@ -935,7 +935,7 @@ export async function callBuiltinTool(name: string, args: Record<string, unknown
       case 'skill_run_script': {
         const list = Array.isArray(args.args) ? args.args.map(String) : []
         const stdin = typeof args.stdin === 'string' ? args.stdin : undefined
-        return result(await skillStore.runScript(str(args, 'skill'), str(args, 'script'), list, stdin, context.chatId))
+        return result(await skillStore.runScript(str(args, 'skill'), str(args, 'script'), list, stdin, context.chatId, context.signal))
       }
       case 'notify_user': {
         if (!context.chatId) throw new Error('There is no routine run to notify about')
@@ -1037,7 +1037,7 @@ export async function callBuiltinTool(name: string, args: Record<string, unknown
           files = applyTextEdits(findPlugin(str(args, 'plugin')).folder, args.edits as TextEdit[], files)
         }
         const remove = Array.isArray(args.remove) ? args.remove.map(String) : []
-        return result(await evolvePlugin({ plugin: str(args, 'plugin'), goal: str(args, 'goal'), files, remove }, context.chatId))
+        return result(await evolvePlugin({ plugin: str(args, 'plugin'), goal: str(args, 'goal'), files, remove }, context.chatId, context.signal))
       }
       case 'skills_refresh': {
         skillStore.changed()

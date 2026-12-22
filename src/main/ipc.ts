@@ -264,7 +264,7 @@ export function registerIpc(): void {
   handle('chats:unqueue', (_e, chatId, id) => chatService.unqueue(String(chatId), String(id)))
   handle('chats:queued', (_e, chatId) => chatService.queuedFor(String(chatId)))
   handle('chats:toolImage', (_e, id) => toolImageData(String(id)))
-  handle('chats:edit', (_e, chatId, messageId, text, undo) => chatService.edit(String(chatId), String(messageId), String(text ?? ''), undo === true))
+  handle('chats:edit', (_e, chatId, messageId, text, undo, confirmed) => chatService.edit(String(chatId), String(messageId), String(text ?? ''), undo === true, confirmed === true))
   handle('chats:switchVersion', (_e, chatId, messageId, index) => chatService.switchVersion(String(chatId), String(messageId), Number(index)))
 
   handle('attachments:read', (_e, name, mimeType, bytes) => readDocument(String(name), String(mimeType ?? ''), bytes))
