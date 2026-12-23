@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { setTokenSource } from '../src/main/server/client'
 import { SyncEngine, type LocalRecord, type SyncAdapter, type SyncState, type SyncStorage } from '../src/main/sync/engine'
-import { redactServer, withLocalSecrets } from '../src/main/sync/secrets'
+import { redactServer, urlHasPathSecret, withLocalSecrets } from '../src/main/sync/secrets'
 import type { McpServerConfig } from '../src/shared/types'
 
 /** The server's /api/v1/sync/{kind}, in memory, with the same last-writer-wins rule. */
@@ -131,6 +131,20 @@ describe('MCP servers on other computers', () => {
     expect(withLocalSecrets(synced, db).data).toEqual(db.data)
   })
 
+  it('stay here when the address itself carries the key', () => {
+    for (const url of [
+      'https://mcp.example.com/s/Zq8fK2mN4pR7tW1xY5bC9dE3gH6jL0aQ/sse',
+      'https://mcp.example.com/s/dGhpcyBpcyBhIHRva2VuMTIz==/sse',
+      'https://mcp.example.com/5f4dcc3b5aa765d61d8327de/sse',
+      'https://8f14e45fceea167a5a36dedd4bea2543.mcp.example.com/sse'
+    ]) {
+      expect(urlHasPathSecret(url), url).toBe(true)
+    }
+    for (const url of ['https://mcp.example.com/v1/sse', 'https://my-team-tools-production-server-2.example.com/mcp', 'https://api.example.com/projects/customer-support-assistant/mcp', 'https://example.com/releases/1.24.300/sse']) {
+      expect(urlHasPathSecret(url), url).toBe(false)
+    }
+  })
+
   it('arrive keeping the keys this computer already has', () => {
     const changed = redactServer({ ...server, data: { ...server.data, EnvironmentVariables: { GITHUB_TOKEN: 'other', LOG_LEVEL: 'debug' } } })
     expect(withLocalSecrets(changed, server).data).toMatchObject({
@@ -161,6 +175,32 @@ describe('sync with the account', () => {
     // The computer that signs in takes the account's settings.
     expect(b.prefs.selectedModel).toBe('gemini-4-neon')
     expect(a.engine.status()).toMatchObject({ state: 'idle' })
+  })
+
+  it('goes on with the rest when one record can’t be saved here, says so, and tries it again next time', async () => {
+    const server = fakeServer()
+    vi.stubGlobal('fetch', server.fetch)
+    const a = make()
+    a.chats.set('c1', { id: 'c1', title: 'One', updatedAt: 1000, text: 'first' })
+    a.chats.set('c2', { id: 'c2', title: 'Two', updatedAt: 2000, text: 'second' })
+    await a.engine.syncNow()
+
+    const b = make()
+    const set = b.chats.set.bind(b.chats)
+    b.chats.set = (id, chat) => {
+      if (id === 'c1') throw new Error('EBUSY: file is locked')
+      return set(id, chat)
+    }
+    await b.engine.syncNow()
+    expect([...b.chats.keys()]).toEqual(['c2'])
+    expect(b.engine.status()).toMatchObject({ state: 'error', error: expect.stringContaining('EBUSY') })
+    // Nothing here told the account the record is gone.
+    expect(server.stored('chats').every((r) => !r.deleted)).toBe(true)
+
+    b.chats.set = set
+    await b.engine.syncNow()
+    expect([...b.chats.keys()].sort()).toEqual(['c1', 'c2'])
+    expect(b.engine.status().state).toBe('idle')
   })
 
   it('measures records in bytes the way the server does, so non-English chats don’t overflow a request', async () => {

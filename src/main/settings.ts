@@ -64,9 +64,9 @@ class SettingsStore extends EventEmitter<{ changed: [Settings, Partial<Settings>
     return this.data
   }
 
-  /** Restores defaults for user-facing preferences; onboarding state, plugin choices and the analytics choice are kept. */
+  /** Restores defaults for user-facing preferences; onboarding state, plugin choices, what commands and apps the model may use, and the analytics choice are kept. */
   reset(): Settings {
-    const { isFirstRun, pluginsEnabled, pluginGrants, pluginLinks, pluginModules, skillsDisabled, skillsTrusted, modelContext, telemetryEnabled, computerAllowedApps, computerBlockedApps } = this.all
+    const { isFirstRun, pluginsEnabled, pluginGrants, pluginLinks, pluginModules, skillsDisabled, skillsTrusted, modelContext, telemetryEnabled, computerAllowedApps, computerBlockedApps, commandRules, allowedCommands, commandSandbox } = this.all
     return this.set({
       ...DEFAULT_SETTINGS,
       isFirstRun,
@@ -79,7 +79,10 @@ class SettingsStore extends EventEmitter<{ changed: [Settings, Partial<Settings>
       modelContext,
       telemetryEnabled,
       computerAllowedApps,
-      computerBlockedApps
+      computerBlockedApps,
+      commandRules,
+      allowedCommands,
+      commandSandbox
     })
   }
 }

@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
+import { followUserLocale } from './locale'
 
 export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs))
@@ -19,11 +20,13 @@ export function applyAppearance(info: { accentColor: string | null; material: bo
 }
 
 /**
- * Follows the OS light/dark preference and tags <html> with the platform so the
+ * Sets a window up to match the system, before it renders: the user's language,
+ * the OS light/dark preference, and the platform as a class on <html>, so the
  * Fluent layer (Segoe UI Variable, system accent, translucent surfaces) only
  * applies on Windows.
  */
 export function applySystemTheme(): void {
+  followUserLocale()
   const root = document.documentElement
   const platform = currentPlatform()
   root.classList.add(platform === 'win32' ? 'platform-win' : platform === 'darwin' ? 'platform-mac' : 'platform-linux')
@@ -46,6 +49,9 @@ export function applySystemTheme(): void {
     tint(s)
   })
 }
+
+/** The last part of a file's or folder's path. */
+export const folderName = (path: string): string => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 
 export function errorMessage(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err)

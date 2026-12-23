@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, memo, useCallback } from 'react'
 import { Check, Cloud, Download, HardDrive, LayoutGrid, List, LogIn, RefreshCw, Search } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ModelCapability, ModelInfo } from '@shared/types'
@@ -40,7 +40,7 @@ function readLayout(): Layout {
 /** Responsive card grid: 1 → 4 columns as the page gets wider. */
 export const CARD_GRID = 'grid grid-cols-1 gap-3 @xl:grid-cols-2 @3xl:grid-cols-3 @5xl:grid-cols-4'
 
-function ModelCard({
+const ModelCard = memo(function ModelCard({
   model,
   providerLabel,
   selected,
@@ -52,7 +52,7 @@ function ModelCard({
   providerLabel: string
   selected: boolean
   layout: Layout
-  onSelect: () => void
+  onSelect: (model: ModelInfo) => void
 }) {
   const details = model.cloud
     ? [providerLabel, model.contextWindow ? `${formatContextWindow(model.contextWindow)} ctx` : 'Cloud']
@@ -62,8 +62,8 @@ function ModelCard({
       role="radio"
       aria-checked={selected}
       tabIndex={0}
-      onClick={onSelect}
-      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onSelect())}
+      onClick={() => onSelect(model)}
+      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onSelect(model))}
       className={cn(
         'relative cursor-pointer gap-3 px-4 py-4 transition-[background-color,box-shadow] outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/50',
         selected && 'ring-2 ring-primary hover:bg-card',
@@ -117,7 +117,7 @@ function ModelCard({
       )}
     </Card>
   )
-}
+})
 
 function OllamaEmpty({ running }: { running: boolean }) {
   return (
@@ -182,6 +182,8 @@ export function ModelsPage() {
             (!capability || m.capabilities?.includes(capability))
         )
       }))
+      // A provider with nothing to show is only worth a heading when nothing was filtered out.
+      .filter((g) => g.models.length || (!q && !capability))
   }, [catalog, source, query, capability])
   const total = groups.reduce((n, g) => n + g.models.length, 0)
   const known = catalog?.groups.some((g) => g.models.some((m) => m.id === selected))
@@ -197,11 +199,18 @@ export function ModelsPage() {
     }
   }
 
-  const select = async (model: ModelInfo): Promise<void> => {
-    if (model.id === selected) return
-    await update({ selectedModel: model.id })
-    toast.success(`${model.name} is now the default model`)
-  }
+  const select = useCallback(
+    async (model: ModelInfo): Promise<void> => {
+      if (model.id === selected) return
+      try {
+        await update({ selectedModel: model.id })
+        toast.success(`${model.name} is now the default model`)
+      } catch (err) {
+        toast.error(errorMessage(err))
+      }
+    },
+    [selected, update]
+  )
 
 
   return (
@@ -310,7 +319,7 @@ export function ModelsPage() {
                       providerLabel={group.label}
                       layout={layout}
                       selected={m.id === selected}
-                      onSelect={() => void select(m)}
+                      onSelect={select}
                     />
                   ))}
                 </div>

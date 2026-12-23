@@ -28,12 +28,14 @@ const text = (t: string, isError = false): McpToolResult => ({ content: [{ type:
 
 /** The install card's list: what each part of the plugin becomes. */
 function previewLines(p: BundlePreview): string {
-  const section = (title: string, items: string[]): string[] => (items.length ? [`${title} (${items.length}):`, ...items.slice(0, 40).map((i) => `  ${i}`), ...(items.length > 40 ? [`  …and ${items.length - 40} more`] : [])] : [])
+  const section = (title: string, items: string[]): string[] => (items.length ? [`${title} (${items.length}):`, ...items.map((i) => `  ${i}`)] : [])
+  // Long lists are shortened, but never what runs code: the user approves all of it here.
+  const shorten = (items: string[]): string[] => (items.length > 40 ? [...items.slice(0, 40), `…and ${items.length - 40} more`] : items)
   return [
     `${p.name}${p.version ? ` v${p.version}` : ''}${p.description ? `: ${p.description}` : ''}`,
-    ...section('Skills', p.skills),
-    ...section('Commands', p.commands.map((c) => `/${c}`)),
-    ...section('Agents, added as skills', p.agents),
+    ...section('Skills', shorten(p.skills)),
+    ...section('Commands', shorten(p.commands.map((c) => `/${c}`))),
+    ...section('Agents, added as skills', shorten(p.agents)),
     ...section('Hooks, run on your PC without asking', p.hooks),
     ...section('MCP servers, started with Llama Run', p.mcpServers)
   ].join('\n')

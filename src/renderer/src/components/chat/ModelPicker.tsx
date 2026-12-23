@@ -43,8 +43,18 @@ export function useModelCatalog(): ModelCatalog | null {
   return catalog
 }
 
+/** Each catalog's models by id: looked up for every message and tool, on every update. */
+const indexes = new WeakMap<ModelCatalog, Map<string, ModelInfo>>()
+
 export function findModel(catalog: ModelCatalog | null, id: string): ModelInfo | undefined {
-  return catalog?.groups.flatMap((g) => g.models).find((m) => m.id === id)
+  if (!catalog) return undefined
+  let index = indexes.get(catalog)
+  if (!index) {
+    index = new Map()
+    for (const model of catalog.groups.flatMap((g) => g.models)) if (!index.has(model.id)) index.set(model.id, model)
+    indexes.set(catalog, index)
+  }
+  return index.get(id)
 }
 
 export function modelName(catalog: ModelCatalog | null, id: string): string {

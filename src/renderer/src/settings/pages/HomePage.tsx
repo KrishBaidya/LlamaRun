@@ -212,9 +212,13 @@ export function HomePage() {
   }
 
   const reset = async (): Promise<void> => {
-    const next = await api.settings.reset()
-    setDraft(pick(next))
-    toast.success('Settings reset to defaults')
+    if (!window.confirm('Reset settings to their defaults? Your plugins, skills, command rules and app permissions stay as they are.')) return
+    try {
+      setDraft(pick(await api.settings.reset()))
+      toast.success('Settings reset to defaults')
+    } catch (err) {
+      toast.error(errorMessage(err))
+    }
   }
 
   const current = findModel(catalog, settings.selectedModel)

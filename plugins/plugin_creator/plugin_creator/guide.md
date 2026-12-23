@@ -147,7 +147,8 @@ Ask for as little as possible. Without a permission the action is blocked (Permi
 | `llm` | `llamarun.llm.generate(prompt, model=None) -> str` (your models, headless) |
 | `chats` | `llamarun.chats` (send messages into chats) |
 | `mcp` | `llamarun.mcp.list_tools()`, `llamarun.mcp.call_tool(name, args)` |
-| `hooks` | `on_before_text_generation(ctx)` / `on_after_text_generation(result)`: see every message |
+| `hooks` | the hook methods below: see every message and tool call |
+| `usage`, `memory`, `skills` | `llamarun.usage` (token counts), `llamarun.memory` (what the AI remembers), `llamarun.skills` |
 | `filesystem` | files outside its own folders (risky; avoid unless the plugin's job is files) |
 | `subprocess` | running programs (risky) |
 | `native` | ctypes (risky) |
@@ -174,6 +175,10 @@ Without `filesystem`, a plugin can read its own folder and read/write its data f
 - Hooks (need `hooks`): `def on_before_text_generation(self, ctx)`: `ctx.input_text`, `ctx.model`,
   `ctx.cancel`; return the changed ctx or None. `def on_after_text_generation(self, result)`:
   `result.input_text`, `result.response_text`, `result.model`; return the changed result or None.
+  `def on_before_tool_call(self, ctx)`: `ctx.tool`, `ctx.arguments`; set `ctx.block = True` and `ctx.reason` and return it
+  to stop the call. `def on_after_tool_call(self, result)` (`result.tool`, `result.arguments`, `result.result`, `result.is_error`)
+  and `def on_session_start(self, ctx)` (a new chat): return text to add for the model, or None. `def on_stop(self, ctx)`
+  (a reply finished; `ctx.response_text`, `ctx.again`): return text to keep the model going, or None.
 - Actions: pass `actions={"Menu label": "method_name"}`; the method takes no arguments and appears in the plugin's menu.
 
 ## Extra files and packages

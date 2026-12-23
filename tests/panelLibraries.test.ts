@@ -111,7 +111,7 @@ describe('panel packages', () => {
     mkdirSync(join(tmp, 'elsewhere'), { recursive: true })
     symlinkSync(join(tmp, 'elsewhere'), join(from, 'node_modules', 'escape'), 'junction')
     mkdirSync(to, { recursive: true })
-    copyPackages(from, to)
+    await copyPackages(from, to)
     expect(readFileSync(join(to, 'node_modules', 'lib', 'index.js'), 'utf8')).toBe('ok')
     expect(existsSync(join(to, 'node_modules', 'lib', 'addon.node'))).toBe(false)
     expect(existsSync(join(to, 'node_modules', 'lib', 'tool.exe'))).toBe(false)

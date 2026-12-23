@@ -1,28 +1,17 @@
-import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { cp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { SkillInfo } from '@shared/types'
 import { writeJson } from '../jsonFile'
-import { pythonExecutable } from '../paths'
-import { installRequirements } from '../plugins/install'
+import { installRequirements, putInPlace } from '../plugins/install'
+import { runProgram, runPython } from '../python'
 import { parseFrontMatter } from './frontMatter'
 import { describeSource, resolveSource, type SkillSource } from './source'
 import { SKILL_META, skillsDir, skillStore, type SkillMeta } from './store'
 
 const MAX_DOWNLOAD_BYTES = 80 * 1024 * 1024
 const SKIP = new Set(['.git', 'node_modules', '__pycache__', '.venv'])
-
-function run(cmd: string, args: string[], cwd?: string): Promise<string> {
-  return new Promise((done, fail) => {
-    const proc = spawn(cmd, args, { cwd, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
-    let out = ''
-    proc.stdout.on('data', (d) => (out += d))
-    proc.stderr.on('data', (d) => (out += d))
-    proc.on('error', fail)
-    proc.on('close', (code) => (code === 0 ? done(out) : fail(new Error(out.trim() || `${cmd} exited with ${code}`))))
-  })
-}
 
 async function download(url: string, file: string, headers: Record<string, string> = {}): Promise<void> {
   const res = await fetch(url, { headers: { 'User-Agent': 'LlamaRun', ...headers }, redirect: 'follow' })
@@ -35,7 +24,7 @@ async function download(url: string, file: string, headers: Record<string, strin
 }
 
 /** Unzips with the bundled Python, as plugin installs do. */
-const unzip = (zip: string, out: string): Promise<string> => run(pythonExecutable(), ['-s', '-m', 'zipfile', '-e', zip, out])
+const unzip = (zip: string, out: string): Promise<string> => runPython(['-s', '-m', 'zipfile', '-e', zip, out])
 
 /** Folders under `root` that hold a SKILL.md (a skill's own subfolders are not searched). */
 export function findSkillFolders(root: string, depth = 0): string[] {
@@ -89,7 +78,7 @@ export async function fetchSource(source: SkillSource, tmp: string): Promise<str
     }
     case 'git': {
       try {
-        await run('git', ['clone', '--depth', '1', ...(source.ref ? ['--branch', source.ref] : []), source.url, out])
+        await runProgram('git', ['clone', '--depth', '1', ...(source.ref ? ['--branch', source.ref] : []), source.url, out], { env: { GIT_TERMINAL_PROMPT: '0' } })
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
           throw new Error('Installing from this site needs Git. Install Git for Windows, or use “Install with AI”.')
@@ -125,20 +114,28 @@ export async function installSkills(input: string): Promise<SkillInfo[]> {
       const id = skillIdFor(folder)
       const dest = resolve(skillsDir(), id)
       if (!dest.startsWith(resolve(skillsDir()) + sep)) continue
-      rmSync(dest, { recursive: true, force: true })
-      cpSync(folder, dest, { recursive: true, filter: (p) => !SKIP.has(basename(p)) })
-      const meta: SkillMeta = { source: describeSource(source), installedAt: Date.now() }
+      // Put together beside the installed skills, so a failed copy leaves the old version as it was
+      // (and a skill can be installed again from its own folder).
+      const staging = mkdtempSync(join(dirname(skillsDir()), '.llamarun-skill-'))
       try {
-        await installRequirements(dest)
-      } catch (err) {
-        meta.requirementsError = (err as Error).message
+        const staged = join(staging, id)
+        await cp(folder, staged, { recursive: true, filter: (p) => p === folder || !SKIP.has(basename(p)) })
+        const meta: SkillMeta = { source: describeSource(source), installedAt: Date.now() }
+        try {
+          await installRequirements(staged)
+        } catch (err) {
+          meta.requirementsError = (err as Error).message
+        }
+        writeJson(join(staged, SKILL_META), meta)
+        await putInPlace(staged, dest)
+        installed.push(id)
+      } finally {
+        await rm(staging, { recursive: true, force: true })
       }
-      writeJson(join(dest, SKILL_META), meta)
-      installed.push(id)
     }
     skillStore.changed()
     return skillStore.list().filter((s) => installed.includes(s.id))
   } finally {
-    rmSync(tmp, { recursive: true, force: true })
+    await rm(tmp, { recursive: true, force: true })
   }
 }

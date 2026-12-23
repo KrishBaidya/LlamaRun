@@ -3,6 +3,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import type { TerminalData, TerminalExit, TerminalInfo } from '@shared/terminal'
 import { api } from '@/hooks/use-llamarun'
+import { errorMessage } from '@/lib/utils'
 
 /**
  * The chat window's terminals: one per chat, each the user's own shell (src/main/terminal). They
@@ -264,7 +265,7 @@ class Session {
       // Sized while it started.
       if (this.term.cols && this.term.rows) void api.terminal.resize(info.id, this.term.cols, this.term.rows)
     } catch (e) {
-      if (!this.disposed) this.set({ kind: 'failed', error: e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e) })
+      if (!this.disposed) this.set({ kind: 'failed', error: errorMessage(e) })
     }
   }
 

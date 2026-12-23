@@ -1,21 +1,19 @@
 import { readFileSync } from 'node:fs'
 import { basename, extname } from 'node:path'
-import type { ApprovalAnswer, ApprovalRequest } from '@shared/types'
-import { approvalButtons, approvalText, chunks, toTelegramHtml, type BotCommand, type Channel, type ChannelEvents, type IncomingFile } from './types'
+import type { ApprovalRequest } from '@shared/types'
+import { Buttons, deliver } from './buttons'
+import { approvalText, chunks, MAX_FILE_BYTES, RefusedError, toTelegramHtml, type BotCommand, type Channel, type ChannelEvents, type IncomingFile } from './types'
 
 /**
  * Telegram through the user's own bot (made with @BotFather): long polling of
  * getUpdates, so nothing has to reach the PC from outside. Replies stream by
  * editing one message, show formatted, and photos and files come in as
- * attachments. Buttons carry short keys that map back to what they answer,
- * since callback data is limited.
+ * attachments.
  */
 
 const API = 'https://api.telegram.org'
 const MAX_MESSAGE = 4000
 const POLL_SECONDS = 50
-/** Bots can download files up to 20 MB. */
-const MAX_FILE_BYTES = 20 * 1024 * 1024
 
 interface TgFile {
   file_id: string
@@ -38,9 +36,19 @@ interface Update {
 
 export type Fetch = typeof fetch
 
-type Button = { kind: 'approval'; approvalId: string; answer: ApprovalAnswer | { text: string } } | { kind: 'choice'; peer: string; value: string; group: string }
-
 const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
+
+/** The photo (its largest size) or document in a message. */
+function attachedTo(m: NonNullable<Update['message']>): (Omit<IncomingFile, 'bytes'> & { id: string; size: number }) | undefined {
+  const photo = m.photo?.at(-1)
+  if (photo) return { id: photo.file_id, size: photo.file_size ?? 0, kind: 'image', name: 'photo.jpg', mimeType: 'image/jpeg' }
+  if (!m.document) return undefined
+  const { file_id, file_size = 0, file_name = 'file', mime_type = 'application/octet-stream' } = m.document
+  return { id: file_id, size: file_size, kind: mime_type.startsWith('image/') ? 'image' : 'document', name: file_name, mimeType: mime_type }
+}
+
+/** Buttons under a message, one to a row. */
+const keyboard = (buttons: { label: string; key: string }[]): unknown => ({ inline_keyboard: buttons.map((b) => [{ text: b.label.slice(0, 60), callback_data: b.key }]) })
 
 export class TelegramChannel implements Channel {
   readonly id = 'telegram' as const
@@ -49,9 +57,7 @@ export class TelegramChannel implements Channel {
   private offset = 0
   private running = false
   private controller: AbortController | null = null
-  /** Button key -> what pressing it answers. */
-  private buttons = new Map<string, Button>()
-  private keySeq = 0
+  private readonly buttons = new Buttons()
   private username = ''
 
   constructor(private readonly http: Fetch = (...a) => fetch(...a)) {}
@@ -64,7 +70,7 @@ export class TelegramChannel implements Channel {
       signal
     })
     const data = (await res.json().catch(() => ({}))) as { ok?: boolean; result?: T; description?: string }
-    if (!data.ok) throw new Error(data.description || `Telegram ${method} failed (HTTP ${res.status})`)
+    if (!data.ok) throw new (res.status === 401 || res.status === 404 ? RefusedError : Error)(data.description || `Telegram ${method} failed (HTTP ${res.status})`)
     return data.result as T
   }
 
@@ -83,67 +89,38 @@ export class TelegramChannel implements Channel {
     this.controller = null
   }
 
-  private key(button: Button): string {
-    const key = `b${++this.keySeq}`
-    this.buttons.set(key, button)
-    if (this.buttons.size > 500) this.buttons.delete(this.buttons.keys().next().value!)
-    return key
-  }
-
   /** Handles one batch of updates (separate from poll for tests). */
   async handle(updates: Update[], events: ChannelEvents): Promise<void> {
     for (const u of updates) {
       this.offset = Math.max(this.offset, u.update_id + 1)
       if (u.callback_query) {
-        const pressed = u.callback_query.data ? this.buttons.get(u.callback_query.data) : undefined
+        const pressed = this.buttons.take(u.callback_query.data)
         void this.call('answerCallbackQuery', { callback_query_id: u.callback_query.id, text: pressed ? 'Got it' : 'That has ended' }).catch(() => {})
-        if (!pressed) continue
-        // One answer per question: drop its other buttons.
-        for (const [key, b] of this.buttons) {
-          if (pressed.kind === 'approval' && b.kind === 'approval' && b.approvalId === pressed.approvalId) this.buttons.delete(key)
-          if (pressed.kind === 'choice' && b.kind === 'choice' && b.group === pressed.group) this.buttons.delete(key)
-        }
-        if (pressed.kind === 'approval') events.answer(pressed.approvalId, pressed.answer)
-        else events.choice?.(pressed.peer, pressed.value)
+        if (pressed) deliver(pressed, events)
         continue
       }
       const m = u.message
       // Direct messages only: a bot added to a group never acts on it.
       if (!m || m.chat.type !== 'private') continue
-      const files = await this.filesOf(m).catch(() => [] as IncomingFile[])
+      const sent = attachedTo(m)
+      const file = sent && (await this.download(sent).catch(() => null))
       const text = m.text ?? m.caption ?? ''
-      if (!text && !files.length) continue
+      if (!text && !sent) continue
       events.message(
         { peer: String(m.chat.id), name: m.from?.first_name ?? m.from?.username ?? 'Telegram', ...(m.from?.username ? { username: m.from.username } : {}) },
         text,
-        { ...(m.message_id ? { messageId: String(m.message_id) } : {}), ...(files.length ? { files } : {}) }
+        { ...(m.message_id ? { messageId: String(m.message_id) } : {}), ...(file ? { files: [file] } : {}), ...(sent && !file ? { missed: [sent.name] } : {}) }
       )
     }
   }
 
-  /** The photo (largest size) or document in a message, downloaded. */
-  private async filesOf(m: NonNullable<Update['message']>): Promise<IncomingFile[]> {
-    if (m.photo?.length) {
-      const best = m.photo[m.photo.length - 1]
-      const bytes = await this.download(best)
-      return bytes ? [{ kind: 'image', name: 'photo.jpg', mimeType: 'image/jpeg', bytes }] : []
-    }
-    if (m.document) {
-      const bytes = await this.download(m.document)
-      const mimeType = m.document.mime_type ?? 'application/octet-stream'
-      const name = m.document.file_name ?? 'file'
-      return bytes ? [{ kind: mimeType.startsWith('image/') ? 'image' : 'document', name, mimeType, bytes }] : []
-    }
-    return []
-  }
-
-  private async download(file: TgFile): Promise<Uint8Array | null> {
-    if (file.file_size && file.file_size > MAX_FILE_BYTES) return null
-    const info = await this.call<{ file_path?: string }>('getFile', { file_id: file.file_id })
+  /** A message's file with its bytes; null when it's too large or Telegram no longer has it. */
+  private async download({ id, size, ...file }: ReturnType<typeof attachedTo> & object): Promise<IncomingFile | null> {
+    if (size > MAX_FILE_BYTES) return null
+    const info = await this.call<{ file_path?: string }>('getFile', { file_id: id })
     if (!info.file_path) return null
     const res = await this.http(`${API}/file/bot${this.token}/${info.file_path}`)
-    if (!res.ok) return null
-    return new Uint8Array(await res.arrayBuffer())
+    return res.ok ? { ...file, bytes: new Uint8Array(await res.arrayBuffer()) } : null
   }
 
   private async poll(events: ChannelEvents): Promise<void> {
@@ -154,8 +131,12 @@ export class TelegramChannel implements Channel {
         const updates = await this.call<Update[]>('getUpdates', { offset: this.offset, timeout: POLL_SECONDS, allowed_updates: ['message', 'callback_query'] }, this.controller.signal)
         failures = 0
         await this.handle(updates, events)
-      } catch {
+      } catch (err) {
         if (!this.running) return
+        if (err instanceof RefusedError) {
+          this.stop()
+          return events.ended?.(err.message)
+        }
         // Offline or Telegram hiccup: back off, up to a minute.
         failures++
         await new Promise((r) => setTimeout(r, Math.min(60_000, 2000 * 2 ** Math.min(failures, 5))))
@@ -216,14 +197,11 @@ export class TelegramChannel implements Channel {
   }
 
   async ask(peer: string, request: ApprovalRequest): Promise<void> {
-    const rows = approvalButtons(request).map((b) => [{ text: b.label.slice(0, 60), callback_data: this.key({ kind: 'approval', approvalId: request.id, answer: b.answer }) }])
-    await this.call('sendMessage', { chat_id: peer, text: approvalText(request).slice(0, MAX_MESSAGE), reply_markup: { inline_keyboard: rows } })
+    await this.call('sendMessage', { chat_id: peer, text: approvalText(request).slice(0, MAX_MESSAGE), reply_markup: keyboard(this.buttons.forApproval(peer, request)) })
   }
 
   async choose(peer: string, text: string, options: { label: string; value: string }[]): Promise<void> {
-    const group = `g${++this.keySeq}`
-    const rows = options.slice(0, 40).map((o) => [{ text: o.label.slice(0, 60), callback_data: this.key({ kind: 'choice', peer, value: o.value, group }) }])
-    await this.call('sendMessage', { chat_id: peer, text, reply_markup: { inline_keyboard: rows } })
+    await this.call('sendMessage', { chat_id: peer, text, reply_markup: keyboard(this.buttons.forChoice(peer, options.slice(0, 40))) })
   }
 
   async typing(peer: string): Promise<void> {

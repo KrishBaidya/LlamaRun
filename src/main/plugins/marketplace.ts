@@ -7,7 +7,7 @@ import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
 import { errorOf, request, requestJson } from '../server/client'
 import { isNewer } from '@shared/semver'
-import { inspectPlugin } from './install'
+import { discardReview, inspectPlugin } from './install'
 
 /**
  * The plugin marketplace on the LlamaRun server (/api/v1/plugins). Installing one
@@ -178,6 +178,7 @@ export async function downloadPlugin(id: string, version = 'latest', requireSign
     // The temp folder goes once the plugin installs or the review is dismissed (install.ts discardReview).
     return await inspectPlugin(file, 'zip', { bytes, signed, onInstalled: commit, recheck, temp })
   } catch (err) {
+    discardReview(file, 'zip')
     rmSync(temp, { recursive: true, force: true })
     throw err
   }

@@ -11,14 +11,21 @@ files:
   # esbuild's executable ships per architecture from resources/esbuild (below), not from node_modules.
   - '!node_modules/@esbuild/**'
   # node-pty (the chat's terminal) runs from its prebuilt binaries: not its sources and build files, the
-  # ConPTY DLL it can bring instead of Windows' own (unused), or its Windows debug symbols (53 MB).
+  # ConPTY DLL it can bring instead of Windows' own (unused), other platforms' binaries, or its Windows
+  # debug symbols (53 MB).
   - '!node_modules/node-pty/binding.gyp'
-  - '!node_modules/node-pty/{deps,scripts,src,third_party}/**'
+  - '!node_modules/node-pty/{build,deps,scripts,src,third_party,typings}/**'
   - '!node_modules/node-pty/prebuilds/*/conpty/**'
+  - '!node_modules/node-pty/prebuilds/!(${platform}-${arch})/**'
   - '!node_modules/node-pty/**/*.pdb'
   - '!node_modules/node-pty/lib/**/*.test.js'
   # Headers for building node-pty from source, which the app never does.
   - '!node_modules/node-addon-api/**'
+# Runs the compile step for the bundled Python (see the script) once a build's files are in place.
+afterPack: ./scripts/after-pack.mjs
+# The interface is in English, so Chromium's own strings are the only thing the other 53 language files (50 MB)
+# would change. Dates, numbers and spell-check still follow the user's language: src/main/locale.ts.
+electronLanguages: [en-US, en-GB]
 asar: true
 asarUnpack:
   # Cua Driver (computer use) and its runtime: the worker loads them from app.asar.unpacked so the native library is a real file.
@@ -34,7 +41,19 @@ extraResources:
   # Bundled CPython (downloaded by scripts/fetch-python.mjs) and the plugin SDK.
   - from: resources/python/${os}-${arch}
     to: python/${os}-${arch}
-    filter: ['**/*', '!**/__pycache__/**', '!**/test/**', '!**/tests/**', '!**/idlelib/**', '!**/tkinter/**', '!**/turtledemo/**']
+    # Without what the app never runs: debug symbols (89 MB), Tcl/Tk and the modules that draw with it, and CPython's own tests.
+    filter:
+      - '**/*'
+      - '!**/*.pdb'
+      - '!**/__pycache__/**'
+      - '!**/{test,tests,idlelib,tkinter,turtledemo}/**'
+      - '!tcl/**'
+      - '!Lib/turtle.py'
+      - '!DLLs/{tcl86t,tk86t}.dll'
+      - '!DLLs/{_tkinter,_test*,_ctypes_test}.pyd'
+      # Headers and link libraries for compiling extension modules: pip only installs prebuilt ones (src/main/python.ts).
+      - '!{include,libs}/**'
+      - '!**/*.{h,pxd,pxi}'
   # esbuild's executable (compiles plugin TSX panels): scripts/fetch-esbuild.mjs puts each architecture's here.
   - from: resources/esbuild/${os}-${arch}
     to: esbuild

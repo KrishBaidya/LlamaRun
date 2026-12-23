@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import type { PluginPermission } from '@shared/types'
 import { readJson, writeJson } from '../jsonFile'
 import { pythonExecutable, sdkDir, userDataPath } from '../paths'
@@ -54,7 +54,26 @@ interface Store {
 
 const safe = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, '_')
 const pathOf = (id: string): string => userDataPath('PluginTests', `${safe(id)}.json`)
-const load = (id: string): Store => ({ tools: {}, ...readJson<Partial<Store>>(pathOf(id), {}) })
+const read = (path: string): Store => ({ tools: {}, ...readJson<Partial<Store>>(path, {}) })
+
+/** Each plugin's samples as they are now; the ones in `unsaved` are written a moment after their last call. */
+const stores = new Map<string, Store>()
+const unsaved = new Set<string>()
+let saveTimer: ReturnType<typeof setTimeout> | undefined
+
+function load(id: string): Store {
+  let store = stores.get(id)
+  if (!store) stores.set(id, (store = read(pathOf(id))))
+  return store
+}
+
+/** Writes the samples recorded since the last write (also on quit). */
+export function flushSamples(): void {
+  clearTimeout(saveTimer)
+  saveTimer = undefined
+  for (const id of unsaved) writeJson(pathOf(id), load(id))
+  unsaved.clear()
+}
 
 function textOf(content: unknown[]): string {
   return content
@@ -70,12 +89,15 @@ export function recordCall(id: string, tool: string, args: Record<string, unknow
   const s = load(id)
   const sample: Sample = { at: now, args: JSON.parse(argsText), text: textOf(content), effects: effects.slice(0, 50), r: 1 as const, ...(chatId ? { chatId } : {}) }
   s.tools[tool] = [...(s.tools[tool] ?? []), sample].slice(-KEEP)
-  mkdirSync(dirname(pathOf(id)), { recursive: true })
-  writeJson(pathOf(id), s)
+  unsaved.add(id)
+  saveTimer ??= setTimeout(flushSamples, 1000)
+  saveTimer.unref?.()
 }
 
 /** A chat was deleted: every plugin's samples from it go too. */
 export function forgetChatSamples(chatId: string): void {
+  flushSamples()
+  stores.clear()
   const dir = userDataPath('PluginTests')
   let files: string[]
   try {
@@ -85,7 +107,7 @@ export function forgetChatSamples(chatId: string): void {
   }
   for (const file of files) {
     const path = join(dir, file)
-    const s = { tools: {}, ...readJson<Partial<Store>>(path, {}) } as Store
+    const s = read(path)
     let changed = false
     for (const [tool, samples] of Object.entries(s.tools)) {
       const kept = samples.filter((x) => x.chatId !== chatId)
@@ -294,7 +316,8 @@ async function runInProcess(
   const proc = spawn(
     pythonExecutable(),
     ['-I', '-X', 'utf8', '-B', '-u', join(sdkDir(), 'plugin_host.py'), '--plugin', folder, '--data', join(data, 'd'), '--grants', grants.join(','), '--watch', watchFile, ...extra],
-    { env, cwd: where.cases ? folder : data, windowsHide: true }
+    // Its prints go nowhere: a pipe nobody reads fills up, and the plugin would stop on its next print.
+    { env, cwd: where.cases ? folder : data, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }
   )
   // The plugin may ask the app for things while it loads or runs: its settings (these values); everything else gets an empty answer.
   const answers: Record<string, () => unknown> = { 'settings.register': () => values, 'settings.values': () => values }

@@ -7,7 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { api, useProfile } from '@/hooks/use-llamarun'
 import { usePluginSurfaces } from '@/hooks/use-plugin-surfaces'
 import { Icon as PluginIcon } from '@/plugin-kit/icons'
-import { cn } from '@/lib/utils'
+import { cn, errorMessage } from '@/lib/utils'
 import { SHELL } from './SplitBar'
 
 /** A rail item: an icon in a soft square with its name under it; plum when its panel is open (or a menu is). */
@@ -46,7 +46,7 @@ const SHORTCUTS: [string, string][] = [
   ['Ctrl B', 'Show or hide the side pane'],
   ['Ctrl K', 'Search all messages'],
   ['Ctrl ,', 'Settings'],
-  ['Shift Tab', 'Plan mode on or off (in the chat box)'],
+  ['Shift Tab', 'Next mode: Manual, Accept edits, Plan (in the chat box)'],
   ['/plan', 'Plan before changing anything; /plan again leaves it'],
   ['Esc', 'Stop the reply'],
   ['F1', 'This list']
@@ -211,7 +211,7 @@ export function Rail({
               key={`${b.plugin}:${b.id}`}
               title={`${b.tooltip ?? b.label} (${b.pluginName})`}
               label={b.label.length > 9 ? `${b.label.slice(0, 8)}…` : b.label}
-              onClick={() => void api.plugins.clickButton(b.plugin, b.id, { chatId }).catch((err: unknown) => toast.error(String((err as Error)?.message ?? err)))}
+              onClick={() => void api.plugins.clickButton(b.plugin, b.id, { chatId }).catch((err: unknown) => toast.error(errorMessage(err)))}
             >
               {b.icon ? <PluginIcon name={b.icon} /> : <Blocks />}
             </RailButton>

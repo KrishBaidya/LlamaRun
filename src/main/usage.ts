@@ -1,4 +1,3 @@
-import { EventEmitter } from 'node:events'
 import type { RequestUsage, TokenUsage, UsageDay } from '@shared/types'
 import { readJson, writeJson } from './jsonFile'
 import { userDataPath } from './paths'
@@ -34,7 +33,7 @@ const dayOf = (t: number): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-class UsageStore extends EventEmitter<{ changed: [] }> {
+class UsageStore {
   private data: UsageFile | null = null
   private timer: NodeJS.Timeout | null = null
 
@@ -72,7 +71,6 @@ class UsageStore extends EventEmitter<{ changed: [] }> {
     const days = Object.keys(data.days).sort()
     for (const old of days.slice(0, Math.max(0, days.length - KEEP_DAYS))) delete data.days[old]
     this.save()
-    this.emit('changed')
   }
 
   forChat(chatId: string): TokenUsage | undefined {
@@ -100,12 +98,12 @@ export const usageStore = new UsageStore()
 
 const formatCount = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
 
-/** One chat's totals as /usage shows them. */
-export function describeUsage(u: TokenUsage | undefined, title = 'This chat'): string {
-  if (!u || !u.requests) return `${title} hasn't used any tokens that were counted yet.`
+/** The chat's totals as /usage shows them. */
+export function describeUsage(u: TokenUsage | undefined): string {
+  if (!u || !u.requests) return `This chat hasn't used any tokens that were counted yet.`
   const cached = u.cachedInputTokens ? ` (${formatCount(u.cachedInputTokens)} read from the cache)` : ''
   const reasoning = u.reasoningTokens ? `, ${formatCount(u.reasoningTokens)} of them thinking` : ''
-  return `${title}: ${formatCount(u.inputTokens)} tokens in${cached}, ${formatCount(u.outputTokens)} out${reasoning}, over ${u.requests} request${u.requests === 1 ? '' : 's'}.`
+  return `This chat: ${formatCount(u.inputTokens)} tokens in${cached}, ${formatCount(u.outputTokens)} out${reasoning}, over ${u.requests} request${u.requests === 1 ? '' : 's'}.`
 }
 
 /** The chat's latest requests, each split into what it carried, for /usage. */

@@ -73,11 +73,6 @@ export function toDriverResult(r: NativeToolResult): DriverResult {
   }
 }
 
-/**
- * Where to load the SDK from. It finds its native library next to its own
- * files, and Windows can't load a DLL from inside app.asar, so the installed
- * app loads it from app.asar.unpacked (see asarUnpack in electron-builder.yml).
- */
 /** How far an interrupted action got (DriverError.ActionInterrupted's `completion`), by its enum value. */
 const COMPLETION = ['did not start', 'completed', 'may or may not have happened']
 
@@ -94,6 +89,11 @@ export function errorText(err: unknown): string {
   return e?.message ?? String(err)
 }
 
+/**
+ * Where to load the SDK from. It finds its native library next to its own
+ * files, and Windows can't load a DLL from inside app.asar, so the installed
+ * app loads it from app.asar.unpacked (see asarUnpack in electron-builder.yml).
+ */
 export function sdkSpecifier(dir: string): string {
   const unpacked = dir.replace(/app\.asar(?=[\\/])/, 'app.asar.unpacked')
   if (unpacked === dir) return '@trycua/cua-driver'

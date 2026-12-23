@@ -5,7 +5,7 @@ import { PreviewFrame, RenderedBlock } from '@/components/HtmlPreview'
 import { Button } from '@/components/ui/button'
 import { useDebounced } from '@/hooks/use-llamarun'
 import { usePluginSurfaces } from '@/hooks/use-plugin-surfaces'
-import { cn } from '@/lib/utils'
+import { cn, errorMessage } from '@/lib/utils'
 import { Icon } from '@/plugin-kit/icons'
 
 /**
@@ -16,10 +16,6 @@ import { Icon } from '@/plugin-kit/icons'
  */
 
 const api = (): typeof window.llamarun | undefined => (typeof window === 'undefined' ? undefined : window.llamarun)
-
-function errorText(err: unknown): string {
-  return String((err as Error)?.message ?? err).replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '')
-}
 
 // ------------------------------------------------------------ code blocks
 
@@ -47,7 +43,7 @@ function PluginRenderedBlock({ language, label, code, pre }: { language: string;
     let live = true
     drawBlock(language, settled).then(
       (out) => live && (setHtml(out), setError(null)),
-      (err: unknown) => live && (setHtml(null), setError(errorText(err)))
+      (err: unknown) => live && (setHtml(null), setError(errorMessage(err)))
     )
     return () => {
       live = false
@@ -102,7 +98,7 @@ export function PluginButtons({
     api()!
       .plugins.clickButton(plugin, id, context())
       .then((text) => text && onInsert?.(text))
-      .catch((err: unknown) => toast.error(errorText(err)))
+      .catch((err: unknown) => toast.error(errorMessage(err)))
       .finally(() => setBusy(null))
   }
   return (
@@ -165,7 +161,7 @@ export function PluginStatusItems({ className }: { className?: string }) {
             type="button"
             title={title}
             className={cn(cls, 'hover:bg-accent hover:text-foreground')}
-            onClick={() => void api()!.plugins.clickStatus(s.plugin, s.id).catch((err: unknown) => toast.error(errorText(err)))}
+            onClick={() => void api()!.plugins.clickStatus(s.plugin, s.id).catch((err: unknown) => toast.error(errorMessage(err)))}
           >
             {body}
           </button>

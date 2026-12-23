@@ -1,4 +1,5 @@
-import { cpSync, existsSync, lstatSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync } from 'node:fs'
+import { cp, readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 
 /**
@@ -14,7 +15,7 @@ export const PACKAGES_LIMIT = 200 * 1024 * 1024
 const DROPPED_FILE = /\.(node|exe|dll|so|dylib|bat|cmd|ps1|sh|com|msi|scr)$/i
 const DROPPED_DIR = new Set(['.bin', '.cache'])
 
-/** cpSync filter for a node_modules copy. */
+/** The files a node_modules copy keeps (a filter for cp). */
 export function keepPackageEntry(src: string): boolean {
   let st
   try {
@@ -29,19 +30,19 @@ export function keepPackageEntry(src: string): boolean {
 }
 
 /** Bytes of what a copy would carry, stopping once past `limit`. */
-export function packagesSize(dir: string, limit = PACKAGES_LIMIT): number {
+async function packagesSize(dir: string, limit = PACKAGES_LIMIT): Promise<number> {
   let total = 0
-  const visit = (d: string): void => {
-    for (const entry of readdirSync(d)) {
+  const visit = async (d: string): Promise<void> => {
+    for (const entry of await readdir(d)) {
       if (total > limit) return
       const full = join(d, entry)
       if (!keepPackageEntry(full)) continue
       const st = lstatSync(full)
-      if (st.isDirectory()) visit(full)
+      if (st.isDirectory()) await visit(full)
       else total += st.size
     }
   }
-  visit(dir)
+  await visit(dir)
   return total
 }
 
@@ -49,14 +50,13 @@ export function packagesSize(dir: string, limit = PACKAGES_LIMIT): number {
  * Copies `from`/node_modules to `to`/node_modules. A node_modules that is itself a link is not
  * copied. Throws when it is over PACKAGES_LIMIT.
  */
-export function copyPackages(from: string, to: string): void {
+export async function copyPackages(from: string, to: string): Promise<void> {
   const source = join(from, PACKAGES)
   if (!existsSync(source) || lstatSync(source).isSymbolicLink() || !lstatSync(source).isDirectory()) return
-  const size = packagesSize(source)
-  if (size > PACKAGES_LIMIT) {
+  if ((await packagesSize(source)) > PACKAGES_LIMIT) {
     throw new Error(
       `Its node_modules is over ${PACKAGES_LIMIT / 1024 / 1024} MB. Ship only the packages its panels import (npm install --omit=dev, or a prebuilt bundle).`
     )
   }
-  cpSync(source, join(to, PACKAGES), { recursive: true, filter: keepPackageEntry })
+  await cp(source, join(to, PACKAGES), { recursive: true, filter: keepPackageEntry })
 }

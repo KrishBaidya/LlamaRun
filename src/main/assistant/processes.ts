@@ -10,7 +10,6 @@ import { spawnSandboxed } from './sandbox'
 
 /** Output kept per process: the latest this many characters. */
 const KEEP = 100_000
-/** Most background processes one chat keeps at once. */
 
 export interface BackgroundProcess {
   id: string
@@ -52,9 +51,9 @@ function append(p: BackgroundProcess, chunk: string): void {
   p.log = (p.log + chunk).slice(-KEEP)
 }
 
-export function startBackground(chatId: string, command: string, cwd: string, env: NodeJS.ProcessEnv, writable?: string[]): BackgroundProcess {
+export function startBackground(chatId: string, command: string, cwd: string, env: NodeJS.ProcessEnv, sandboxed = false): BackgroundProcess {
   const mine = byChat.get(chatId) ?? new Map<string, BackgroundProcess>()
-  const child = writable && spawner === defaultSpawner ? spawnSandboxed(command, cwd, env, writable) : spawner(command, cwd, env)
+  const child = sandboxed && spawner === defaultSpawner ? spawnSandboxed(command, cwd, env) : spawner(command, cwd, env)
   const p: BackgroundProcess = { id: `bg${++counter}`, chatId, command, cwd, started: Date.now(), exitCode: null, stopped: false, written: 0, log: '', read: 0, child }
   child.stdout?.setEncoding('utf8')
   child.stderr?.setEncoding('utf8')

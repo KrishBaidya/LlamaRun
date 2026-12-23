@@ -79,12 +79,19 @@ function Surface({
   onClick: () => void
   className?: string
 }) {
+  const over = useRef(false)
+  const setOver = (inside: boolean): void => {
+    over.current = inside
+    void api.hud.setInteractive(inside)
+  }
+  // A card removed from under the pointer never sees it leave, and the window would go on catching clicks.
+  useEffect(() => () => void (over.current && api.hud.setInteractive(false)), [])
   return (
     <div
       role="button"
       tabIndex={-1}
-      onPointerEnter={() => void api.hud.setInteractive(true)}
-      onPointerLeave={() => void api.hud.setInteractive(false)}
+      onPointerEnter={() => setOver(true)}
+      onPointerLeave={() => setOver(false)}
       onClick={onClick}
       className={cn(
         'pointer-events-auto w-full cursor-default rounded-2xl border border-border/70 bg-popover/95 text-popover-foreground shadow-xl shadow-black/15 backdrop-blur-xl',

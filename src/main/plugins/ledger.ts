@@ -1,5 +1,4 @@
-import { mkdirSync, readdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { readdirSync } from 'node:fs'
 import { readJson, writeJson } from '../jsonFile'
 import { userDataPath } from '../paths'
 
@@ -59,7 +58,6 @@ function save(id: string, l: Ledger): void {
   l.requirements = l.requirements.slice(-MAX)
   l.remarks = l.remarks.slice(-MAX)
   l.signals = l.signals.slice(-MAX)
-  mkdirSync(dirname(pathOf(id)), { recursive: true })
   writeJson(pathOf(id), l)
 }
 

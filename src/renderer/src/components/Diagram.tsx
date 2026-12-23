@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useDebounced } from '@/hooks/use-llamarun'
 import { RenderedBlock } from './HtmlPreview'
 
 type Mermaid = (typeof import('mermaid'))['default']
@@ -71,16 +72,6 @@ async function loadMermaid(): Promise<Mermaid> {
   return mermaid
 }
 
-/** Waits until the text stops changing (a reply still streaming) before drawing. */
-function useSettled(value: string, ms = 200): string {
-  const [settled, setSettled] = useState(value)
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), ms)
-    return () => clearTimeout(timer)
-  }, [value, ms])
-  return settled
-}
-
 /** Diagrams never shrink below this share of their natural size; wider ones scroll sideways instead. */
 const MIN_SCALE = 0.65
 
@@ -109,7 +100,7 @@ function sized(svg: string, fit: boolean): string {
  */
 export function MermaidDiagram({ source, code }: { source: string; code: ReactNode }) {
   const id = `mermaid-${useId().replace(/[^a-zA-Z0-9]/g, '')}`
-  const text = useSettled(source.trim())
+  const text = useDebounced(source.trim(), 200)
   const [svg, setSvg] = useState<string | null>(null)
 
   useEffect(() => {

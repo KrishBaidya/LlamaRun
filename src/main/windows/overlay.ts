@@ -6,8 +6,7 @@ import { baseWebPreferences, hardenNavigation, loadPage, materialOptions } from 
 import { closeModelMenu, isModelMenu } from './modelMenu'
 
 let win: BrowserWindow | null = null
-/** Spotlight-style: a bar near the top of the screen that grows down with its content. */
-/** The overlay is never shorter than this (px); short content is padded to it. */
+/** Spotlight-style: a bar near the top of the screen that grows down with its content. Never shorter than this (px); short content is padded to it. */
 const MIN_HEIGHT = 360
 const MIN_WIDTH = 520
 const MAX_WIDTH = 860
@@ -83,7 +82,7 @@ export function createOverlay(): BrowserWindow {
     // Focus may be moving into the overlay's own model menu (a separate window); only hide
     // if it went somewhere else. The menu hides the overlay itself if you click away from both.
     setTimeout(() => {
-      if (!win || !win.isVisible() || win.webContents.isDevToolsOpened() || holdOpen) return
+      if (!win || win.isDestroyed() || !win.isVisible() || win.webContents.isDevToolsOpened() || holdOpen) return
       if (isModelMenu(BrowserWindow.getFocusedWindow())) return
       win.hide()
     }, 30)

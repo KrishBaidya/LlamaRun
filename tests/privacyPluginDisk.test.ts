@@ -54,8 +54,11 @@ class P(llamarun.Plugin):
         raise RuntimeError("could not note it")
 `
 
+const { flushSamples } = await import('../src/main/plugins/minedTests')
+
 const text = (r: { content: unknown[] }): string => toolResultToText({ content: r.content })
 const minedTests = (): string => {
+  flushSamples()
   const file = userDataPath('PluginTests', `${ID}.json`)
   return existsSync(file) ? readFileSync(file, 'utf8') : ''
 }

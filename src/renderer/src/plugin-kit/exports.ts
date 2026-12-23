@@ -1,5 +1,5 @@
 // What plugin TSX panels get from `import ... from '@llamarun/ui'`.
-// Keep sdk/ts/llamarun-plugin.d.ts in step with this list.
+// Keep sdk/ts/llamarun-plugin.d.ts in step with this list. `icons` (every Lucide icon) is added in plugin-view/main.tsx.
 export { Badge } from '@/components/ui/badge'
 export { Button } from '@/components/ui/button'
 export { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
@@ -26,5 +26,4 @@ export { Textarea } from '@/components/ui/textarea'
 export { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 export { Markdown } from '@/components/LazyMarkdown'
 export { Icon } from './icons'
-export { icons } from 'lucide-react'
 export { cn } from '@/lib/utils'

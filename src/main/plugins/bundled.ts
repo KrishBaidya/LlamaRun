@@ -1,10 +1,11 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
+import { cp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readJson, writeJson } from '../jsonFile'
 import { pluginsDir, resourcesDir, userDataPath } from '../paths'
 import { settings } from '../settings'
 import { pluginHost } from './host'
-import { installRequirements } from './install'
+import { installRequirements, putInPlace } from './install'
 import { readManifest } from './manifest'
 import { isNewer } from '@shared/semver'
 import { backupVersion } from './versions'
@@ -69,43 +70,38 @@ function needsRefresh(id: string, source: string): boolean {
   }
 }
 
-/** Replaces an installed bundled plugin with the app's newer copy, its requirements installed first. */
-async function refresh(id: string, source: string): Promise<void> {
+/** Copies a bundled plugin aside with its requirements installed, hands the folder to `use`, then clears up. */
+async function prepared(id: string, source: string, use: (staging: string) => Promise<void>): Promise<void> {
   const staging = userDataPath('PluginSetup', id)
-  rmSync(staging, { recursive: true, force: true })
-  cpSync(source, staging, { recursive: true })
+  const clear = (): Promise<void> => rm(staging, { recursive: true, force: true })
+  await clear()
   try {
+    await cp(source, staging, { recursive: true })
     await installRequirements(staging)
+    await use(staging)
+  } finally {
+    await clear()
+  }
+}
+
+/** Replaces an installed bundled plugin with the app's newer copy. */
+const refresh = (id: string, source: string): Promise<void> =>
+  prepared(id, source, async (staging) => {
     const version = readManifest(staging).version
     const before = readManifest(join(pluginsDir(), id))
-    await pluginHost.swap(id, () => {
+    await pluginHost.swap(id, async () => {
       const installed = join(pluginsDir(), id)
-      backupVersion(id, installed)
-      rmSync(installed, { recursive: true, force: true })
-      renameSync(staging, installed)
+      await backupVersion(id, installed)
+      await putInPlace(staging, installed)
       if (AUTO_GRANT.has(id)) settings.set({ pluginGrants: { ...settings.get('pluginGrants'), [id]: readManifest(installed).permissions } })
     })
     pluginHost.log('info', `Updated bundled plugin ${id} to ${version}`)
     await (await import('./selfRepair')).carryOver(id, before, readManifest(join(pluginsDir(), id)))
-  } catch (err) {
-    pluginHost.log('error', `Could not update bundled plugin ${id}; will retry next launch: ${(err as Error).message}`)
-  } finally {
-    rmSync(staging, { recursive: true, force: true })
-  }
-}
+  }).catch((err: Error) => pluginHost.log('error', `Could not update bundled plugin ${id}; will retry next launch: ${err.message}`))
 
 async function setUp(id: string, source: string): Promise<void> {
-  const staging = userDataPath('PluginSetup', id)
-  rmSync(staging, { recursive: true, force: true })
-  cpSync(source, staging, { recursive: true })
-  try {
-    pluginHost.log('info', `Setting up bundled plugin ${id}`)
-    await installRequirements(staging)
-    mkdirSync(pluginsDir(), { recursive: true })
-    renameSync(staging, join(pluginsDir(), id))
-  } finally {
-    rmSync(staging, { recursive: true, force: true })
-  }
+  pluginHost.log('info', `Setting up bundled plugin ${id}`)
+  await prepared(id, source, (staging) => putInPlace(staging, join(pluginsDir(), id)))
   if (AUTO_GRANT.has(id)) {
     const permissions = readManifest(join(pluginsDir(), id)).permissions
     settings.set({ pluginGrants: { ...settings.get('pluginGrants'), [id]: permissions } })

@@ -36,15 +36,11 @@ export interface CloudCatalog {
   groups: ModelGroup[]
 }
 
-export type CatalogSource = 'network' | 'cache' | 'snapshot'
-
 export interface LoadedCatalog {
   version: string
   /** Groups visible in this build (dev models dropped when packaged). */
   groups: ModelGroup[]
-  source: CatalogSource
-  /** When the catalog was fetched from the server (absent for the snapshot). */
-  fetchedAt?: number
+  source: 'network' | 'cache' | 'snapshot'
 }
 
 interface CacheFile {
@@ -203,7 +199,7 @@ function cached(): CacheFile | null {
 }
 
 function fromCache(entry: CacheFile): LoadedCatalog {
-  return { version: entry.catalog.version, groups: visibleGroups(entry.catalog), source: 'cache', fetchedAt: entry.at }
+  return { version: entry.catalog.version, groups: visibleGroups(entry.catalog), source: 'cache' }
 }
 
 function fallback(): LoadedCatalog {
@@ -243,7 +239,7 @@ export async function loadCloudCatalog({ force = false }: { force?: boolean } = 
       } catch (err) {
         console.warn('[models] Could not write the catalog cache:', err)
       }
-      return { version: catalog.version, groups: visibleGroups(catalog), source: 'network', fetchedAt: fresh.at }
+      return { version: catalog.version, groups: visibleGroups(catalog), source: 'network' }
     } catch (err) {
       lastFailureAt = Date.now()
       console.warn(`[models] Using ${cached() ? 'cached' : 'bundled'} model catalog:`, err instanceof Error ? err.message : err)
@@ -253,11 +249,6 @@ export async function loadCloudCatalog({ force = false }: { force?: boolean } = 
     }
   })()
   return inflight
-}
-
-/** Cloud groups visible right now, without touching the network. */
-export function cloudModelGroups(): ModelGroup[] {
-  return fallback().groups
 }
 
 /**

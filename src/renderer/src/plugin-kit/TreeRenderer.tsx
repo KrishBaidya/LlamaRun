@@ -339,7 +339,8 @@ function InputField({ p, id, value }: { p: Props; id: string; value: unknown }) 
       <Input
         id={id}
         type={type}
-        value={str(value)}
+        // A number stays one: React then leaves what is being typed ("0.0" on the way to 0.05) alone.
+        value={type === 'number' && typeof value === 'number' ? value : str(value)}
         placeholder={str(p.placeholder) || undefined}
         disabled={ctx.disabled}
         onChange={(e) => {
@@ -404,6 +405,9 @@ function ToggleField({ p, id, value, kind }: { p: Props; id: string; value: unkn
   )
 }
 
+/** Radix's Select can't have an empty value; a plugin's option can ("Any"). */
+const EMPTY_OPTION = '\u0000empty'
+
 function SelectField({ p, id, value }: { p: Props; id: string; value: unknown }) {
   const ctx = useContext(TreeContext)
   const change = useChangeCallback(p, 0)
@@ -411,9 +415,10 @@ function SelectField({ p, id, value }: { p: Props; id: string; value: unknown })
   return (
     <Field props={p}>
       <Select
-        value={str(value)}
+        value={value === '' && options.some((o) => o.value === '') ? EMPTY_OPTION : str(value)}
         disabled={ctx.disabled}
-        onValueChange={(v) => {
+        onValueChange={(picked) => {
+          const v = picked === EMPTY_OPTION ? '' : picked
           ctx.setValue(str(p.name), v)
           change(v)
         }}
@@ -423,7 +428,7 @@ function SelectField({ p, id, value }: { p: Props; id: string; value: unknown })
         </SelectTrigger>
         <SelectContent>
           {options.map((o) => (
-            <SelectItem key={o.value} value={o.value || ' '}>
+            <SelectItem key={o.value} value={o.value === '' ? EMPTY_OPTION : o.value}>
               {o.label}
             </SelectItem>
           ))}

@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { release } from 'node:os'
-import { setImmediate as nextTask } from 'node:timers/promises'
+import { setTimeout as wait } from 'node:timers/promises'
 import type { PostHog } from 'posthog-node'
 import { ANALYTICS_DEBUG, ANALYTICS_ENABLED_BUILD, POSTHOG_HOST, POSTHOG_KEY } from '@shared/constants'
 import { readJson, writeJson } from './jsonFile'
@@ -14,6 +14,11 @@ import { settings } from './settings'
  * message text, replies, file names, paths, commands or URLs. Users can turn it off in
  * Settings → General, and nothing is sent outside production builds.
  */
+
+/** How long after its first use PostHog loads. It takes about 50 ms, which the first window needs more. */
+const LOAD_AFTER_MS = 3_000
+/** The longest quitting waits for the last events to go out. */
+const SHUTDOWN_MS = 2_000
 
 type Value = string | number | boolean | null | undefined | Record<string, number>
 export type Props = Record<string, Value>
@@ -50,11 +55,15 @@ function consoleClient(): AnalyticsClient {
 }
 
 /**
- * PostHog, loaded on the task after its first use rather than during it, since the first event is sent
- * while Llama Run starts. Calls made while it loads are sent once it's ready, in order.
+ * PostHog, loaded a moment after its first use rather than during it, since the first event is sent
+ * while Llama Run starts. Calls made before it's ready are sent then, in order; quitting loads it at once.
  */
 function postHogClient(key: string): AnalyticsClient {
-  const loading = nextTask().then(() => import('posthog-node')).then(({ PostHog }) => new PostHog(key, { host: POSTHOG_HOST, flushAt: 20, flushInterval: 30_000 }))
+  const quitting = new AbortController()
+  const loading = wait(LOAD_AFTER_MS, undefined, { signal: quitting.signal })
+    .catch(() => undefined)
+    .then(() => import('posthog-node'))
+    .then(({ PostHog }) => new PostHog(key, { host: POSTHOG_HOST, flushAt: 20, flushInterval: 30_000 }))
   const send = (use: (client: PostHog) => void): void => {
     loading.then(use).catch((e) => console.warn('analytics: send failed', e))
   }
@@ -62,7 +71,10 @@ function postHogClient(key: string): AnalyticsClient {
     capture: (m) => send((client) => client.capture(m)),
     alias: (m) => send((client) => client.alias(m)),
     identify: (m) => send((client) => client.identify(m)),
-    shutdown: () => loading.then((client) => client.shutdown(), () => undefined)
+    shutdown: () => {
+      quitting.abort()
+      return loading.then((client) => client.shutdown(SHUTDOWN_MS), () => undefined)
+    }
   }
 }
 

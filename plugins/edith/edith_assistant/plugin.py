@@ -30,6 +30,8 @@ class Edith(llamarun.Plugin):
     session = ChatSession()
     _problem: Optional[str] = None
     _last_reply = ""
+    _restarting = threading.Lock()
+    _restarts = 0
 
     def on_load(self) -> None:
         self._ready = threading.Event()
@@ -48,7 +50,7 @@ class Edith(llamarun.Plugin):
         else:
             self.session = ChatSession(self.config.conversation_timeout_minutes)
         self._add_shortcut()
-        self._thread = self.start_thread(self._main, name="edith")
+        self._thread = self.start_thread(self._main, self._stopping, name="edith")
 
     @settings.on_change
     def _settings_changed(self, changed) -> None:
@@ -60,12 +62,16 @@ class Edith(llamarun.Plugin):
         if set(changed) <= LIVE_SETTINGS | {"shortcut"}:
             return
         # Microphone, models, name, voice or feedback changed: start over with the new settings.
-        self.start_thread(self._restart, name="edith-restart")
+        self._restarts += 1
+        self.start_thread(self._restart, self._restarts, name="edith-restart")
 
-    def _restart(self) -> None:
-        self.on_unload()
-        self.assistant = self.speaker = self.hud = None
-        self.on_load()
+    def _restart(self, number: int) -> None:
+        with self._restarting:
+            if number != self._restarts:
+                return  # the settings changed again since: the last restart has them all
+            self.on_unload()
+            self.assistant = self.speaker = self.hud = None
+            self.on_load()
 
     def on_unload(self) -> None:
         stopping = getattr(self, "_stopping", None)
@@ -126,13 +132,15 @@ class Edith(llamarun.Plugin):
 
     # ---------------------------------------------------------- listening thread
 
-    def _main(self) -> None:
+    def _main(self, stopping: threading.Event) -> None:
         try:
-            self._start()
+            self._start(stopping)
         except Exception as exc:
-            self._fail(f"{self.config.display_name} couldn't start: {exc}")
+            if not stopping.is_set():
+                self._fail(f"{self.config.display_name} couldn't start: {exc}")
 
-    def _start(self) -> None:
+    def _start(self, stopping: threading.Event) -> None:
+        """Listens until ``stopping`` is set. (Its own event: by the time a slow start is done, self may have been restarted.)"""
         cfg = self.config
         name = cfg.display_name
         if not permissions.has("chats"):
@@ -162,7 +170,7 @@ class Edith(llamarun.Plugin):
         if not transcriber.downloaded and not Path(cfg.whisper_model).is_dir():
             self._status("starting", "Downloading the speech recognition model (about 150 MB). This happens once.")
         transcriber.load()  # before listening, so the first question is answered quickly
-        if self._stopping.is_set():
+        if stopping.is_set():
             return
 
         # A relative custom model path is looked up in the models folder.
@@ -188,6 +196,8 @@ class Edith(llamarun.Plugin):
             timing=Timing(cfg.listen_timeout_seconds, cfg.follow_up_seconds,
                           cfg.end_silence_seconds, cfg.max_utterance_seconds),
         )
+        if stopping.is_set():
+            return
         self.start_thread(self._announce_when_listening, name="edith-ready")
         try:
             self.assistant.run()

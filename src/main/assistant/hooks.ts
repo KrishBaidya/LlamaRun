@@ -6,6 +6,7 @@ import type { HookConfig, HookEvent, HookHandler } from '@shared/types'
 import { readJson, writeJson } from '../jsonFile'
 import type { BuiltinHooks } from '../plugins/host'
 import { userDataPath } from '../paths'
+import { killTree } from './processes'
 
 /**
  * The user's own commands at points in a chat's life, like Claude Code's and
@@ -153,9 +154,13 @@ const defaultRunner: HookRunner = (command, stdin, cwd, timeoutS, env) =>
       done({ code: null, stdout: '', stderr: (err as Error).message })
       return
     }
-    const timer = setTimeout(() => proc.kill(), timeoutS * 1000)
-    proc.stdout.on('data', (d) => (stdout += d))
-    proc.stderr.on('data', (d) => (stderr += d))
+    // Out of time: what it started ends with it, and the chat goes on without waiting for that.
+    const timer = setTimeout(() => {
+      killTree(proc)
+      done({ code: null, stdout, stderr })
+    }, timeoutS * 1000)
+    proc.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d))
+    proc.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d))
     proc.on('error', (e) => {
       clearTimeout(timer)
       done({ code: null, stdout, stderr: stderr || e.message })
@@ -164,6 +169,8 @@ const defaultRunner: HookRunner = (command, stdin, cwd, timeoutS, env) =>
       clearTimeout(timer)
       done({ code, stdout, stderr })
     })
+    // A hook may end without reading its input.
+    proc.stdin.on('error', () => undefined)
     proc.stdin.end(stdin)
   })
 

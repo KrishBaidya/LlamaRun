@@ -33,6 +33,7 @@ const { setDriverTransport, askAuthorizer, DRIVER_TOOLS } = await import('../src
 const { settings } = await import('../src/main/settings')
 const { SupersededResults, toolResultImages, toolResultToText } = await import('../src/main/llm/toolPayload')
 import type { DriverResult } from '../src/main/computer/protocol'
+import { clipboardItems } from './fakes/electron'
 
 const TREE = [
   '- [0] window "Untitled - Notepad"',
@@ -468,6 +469,13 @@ describe('computer use tools', () => {
     expect(textOf(r)).toContain('blocked')
     expect(ui.asked).toHaveLength(0)
     expect(fake.batches()).toEqual([])
+  })
+
+  it("doesn't read or picture a blocked app's window either", async () => {
+    saved.computerBlockedApps = ['notepad']
+    const r = await computer.call('computer_look', { window: 77 }, ctx())
+    expect(textOf(r)).toContain('blocked')
+    expect(fake.calls.some((c) => c.tool === 'get_window_state')).toBe(false)
   })
 
   it('asks every time before typing into a password field', async () => {
@@ -1300,6 +1308,17 @@ describe('staying on track and keeping requests small', () => {
       { tool: 'hotkey', args: { keys: ['ctrl', 'v'] } }
     ])
     expect(textOf(r)).toContain('Pasted 500 characters')
+    expect(fake.clipboard).toBe('user copied this')
+  })
+
+  it('types long text when the clipboard holds an image or files, which it could not put back', async () => {
+    saved.computerAllowedApps = ['notepad']
+    clipboardItems.push({ types: ['image/png'] })
+    const seeing = { ...ctx(), screenshots: true }
+    await computer.call('computer_look', { window: 77 }, seeing)
+    await computer.call('computer_type', { window: 77, x: 5, y: 6, text: 'x'.repeat(500) }, seeing)
+    clipboardItems.length = 0
+    expect(fake.lastBatch()!.map((s) => s.tool)).toEqual(['type_text'])
     expect(fake.clipboard).toBe('user copied this')
   })
 

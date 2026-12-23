@@ -37,8 +37,16 @@ describe('command rules', () => {
       expect(decide(command, parseWithoutPowerShell(command), everything).effect, command).toBe('ask')
       expect(hardline(command), command).not.toBeNull()
     }
-    // Ordinary deletes inside a folder are up to the rules.
-    expect(hardline('Remove-Item -Recurse .\\build')).toBeNull()
+    for (const target of ['C:\\*', 'C:/', 'C:\\*.*', '"C:\\"', 'C:\\Users', 'C:\\Users\\me', 'C:\\Users\\me\\*', 'C:\\Windows', '"C:\\Program Files"', '~\\*', '$HOME\\', '$env:USERPROFILE\\*', '${env:USERPROFILE}', '.\\a, C:\\']) {
+      expect(hardline(`Remove-Item -Recurse -Force ${target}`), target).not.toBeNull()
+    }
+    for (const command of ['C:\\Windows\\System32\\shutdown.exe /s /t 0', '& "C:\\Windows\\System32\\diskpart.exe"', 'format.com D:', 'vssadmin.exe delete shadows', 'rm -rf /', 'rm -rf build ~']) {
+      expect(hardline(command), command).not.toBeNull()
+    }
+    // Ordinary deletes inside a folder are up to the rules, and so are files named like those programs.
+    for (const command of ['Remove-Item -Recurse .\\build', 'Remove-Item -Recurse C:\\Users\\me\\project', 'Remove-Item -Recurse C:\\Windows.old2\\x', 'rm -rf /tmp/build', 'rm -rf ~/build', 'type docs\\shutdown.md', 'npm run format', 'git log --format C:']) {
+      expect(hardline(command), command).toBeNull()
+    }
   })
 
   // PowerShell reads en and em dashes as "-", and any unambiguous prefix of a parameter's name.

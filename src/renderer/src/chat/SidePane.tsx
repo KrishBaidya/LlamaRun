@@ -30,13 +30,12 @@ import {
 } from '@/components/ui/alert-dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
-import { folderName } from '@/components/chat/ProjectPicker'
 import { ResizeHandle, type PaneResize } from '@/components/shell/ResizeHandle'
 import { SHELL } from '@/components/shell/SplitBar'
 import { api, useDebounced, useIpcEvent } from '@/hooks/use-llamarun'
 import { usePluginSurfaces } from '@/hooks/use-plugin-surfaces'
 import { Icon as PluginIcon } from '@/plugin-kit/icons'
-import { cn, relativeDay, relativeTime } from '@/lib/utils'
+import { cn, relativeDay, relativeTime, folderName } from '@/lib/utils'
 
 /** What the side pane shows; each rail item opens its own, like VS Code's activity bar. */
 export type PaneView = 'chats' | 'search' | 'projects' | 'routines' | 'plugins'
@@ -98,7 +97,20 @@ function FootButton({ icon, children, onClick }: { icon: ReactNode; children: Re
 
 // ------------------------------------------------------------------ chats
 
-function ChatRow({ chat, active, depth = 0, onSelect, onDelete }: { chat: ChatSummary; active: boolean; depth?: number; onSelect: () => void; onDelete: () => void }) {
+interface ChatRowProps {
+  chat: ChatSummary
+  active: boolean
+  /** How deep under the chat that started it a sub-session is. */
+  depth: number
+  onSelect: (id: string) => void
+  onDelete: (chat: ChatSummary) => void
+}
+
+/** The list arrives whole, as new objects, on every change to any chat: a row is drawn again only when what it shows changed. */
+const sameRow = (a: ChatRowProps, b: ChatRowProps): boolean =>
+  a.chat.id === b.chat.id && a.chat.title === b.chat.title && a.chat.generating === b.chat.generating && a.active === b.active && a.depth === b.depth && a.onSelect === b.onSelect && a.onDelete === b.onDelete
+
+const ChatRow = memo(function ChatRow({ chat, active, depth, onSelect, onDelete }: ChatRowProps) {
   const nested = depth > 0
   const [editing, setEditing] = useState(false)
   const [title, setTitle] = useState(chat.title)
@@ -126,7 +138,7 @@ function ChatRow({ chat, active, depth = 0, onSelect, onDelete }: { chat: ChatSu
   }
   return (
     <div className={cn(ROW, active && ROW_ON)} style={nested ? { marginInlineStart: Math.min(depth, 4) * 16 } : undefined}>
-      <button onClick={onSelect} onDoubleClick={() => setEditing(true)} className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 text-left" title={nested ? 'Sub-session' : undefined}>
+      <button onClick={() => onSelect(chat.id)} onDoubleClick={() => setEditing(true)} className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 text-left" title={nested ? 'Sub-session' : undefined}>
         {nested && <GitFork className="size-3 shrink-0 text-muted-foreground" />}
         <span className="truncate">{chat.title}</span>
         {chat.generating && <LoaderCircle className="ms-auto size-3 shrink-0 animate-spin text-muted-foreground" />}
@@ -147,14 +159,14 @@ function ChatRow({ chat, active, depth = 0, onSelect, onDelete }: { chat: ChatSu
           <DropdownMenuItem onSelect={() => void api.chats.export(chat.id)}>
             <Download /> Export…
           </DropdownMenuItem>
-          <DropdownMenuItem variant="destructive" onSelect={onDelete}>
+          <DropdownMenuItem variant="destructive" onSelect={() => onDelete(chat)}>
             <Trash2 /> Delete
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
   )
-}
+}, sameRow)
 
 /** Every chat: in a project folder grouped under it first, then the rest by day. */
 function ChatsView({ chats, activeId, onSelect, onNew, inputRef }: { chats: ChatSummary[] | null; activeId: string | null; onSelect: (id: string) => void; onNew: () => void; inputRef: React.RefObject<HTMLInputElement | null> }) {
@@ -193,7 +205,7 @@ function ChatsView({ chats, activeId, onSelect, onNew, inputRef }: { chats: Chat
                 // A chat, then its sub-sessions under it, theirs under them.
                 const rows = (chat: ChatSummary, depth: number, seen: Set<string>): ReactNode => (
                   <Fragment key={chat.id}>
-                    <ChatRow chat={chat} depth={depth} active={chat.id === activeId} onSelect={() => onSelect(chat.id)} onDelete={() => setToDelete(chat)} />
+                    <ChatRow chat={chat} depth={depth} active={chat.id === activeId} onSelect={onSelect} onDelete={setToDelete} />
                     {sessions.get(chat.id)?.filter((s) => !seen.has(s.id)).map((s) => rows(s, depth + 1, new Set([...seen, s.id])))}
                   </Fragment>
                 )

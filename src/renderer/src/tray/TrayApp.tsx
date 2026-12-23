@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowUp, Clock, MessageSquare, Power, Settings } from 'lucide-react'
 import type { ModelCatalog } from '@shared/types'
 import { AppTiles, useInstalledApps } from '@/components/AppTiles'
 import { findModel } from '@/components/chat/ModelPicker'
 import { useChatList } from '@/hooks/use-chat'
-import { api, useIpcEvent, useSettings } from '@/hooks/use-llamarun'
+import { api, useIpcEvent, useSettings, useContentHeight } from '@/hooks/use-llamarun'
 import { cn, relativeTime } from '@/lib/utils'
 
 /**
@@ -30,15 +30,7 @@ export function TrayApp() {
   useIpcEvent('tray:shown', refresh)
 
   // The window is exactly as tall as this content.
-  useLayoutEffect(() => {
-    const el = root.current
-    if (!el) return
-    const report = (): void => void api.tray.resize(Math.ceil(el.getBoundingClientRect().height))
-    report()
-    const observer = new ResizeObserver(report)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [])
+  useContentHeight(root, api.tray.resize)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -57,9 +49,12 @@ export function TrayApp() {
     const q = text.trim()
     if (!q) return
     setText('')
-    const id = await api.chats.send(null, q, model || undefined)
-    void api.app.openChat(id)
-    void api.tray.hide()
+    try {
+      open(await api.chats.send(null, q, model || undefined))
+    } catch {
+      // Not sent: the question goes back in the box. The chat window says why when it's tried there.
+      setText((now) => now || q)
+    }
   }
   const open = (id?: string | null): void => {
     void api.app.openChat(id)

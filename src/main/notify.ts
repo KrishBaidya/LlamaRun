@@ -14,10 +14,18 @@ import { openChatWindow } from './windows/chat'
 const enabled = (): boolean => settings.get('notifyWhenDone') !== false
 const away = (): boolean => typeof BrowserWindow?.getFocusedWindow === 'function' && !BrowserWindow.getFocusedWindow()
 
+/** Those on screen: one that nothing holds on to can be collected, and then a click on it does nothing. */
+const showing = new Set<Notification>()
+
 export function show(chatId: string, title: string, body: string): void {
   if (typeof Notification?.isSupported !== 'function' || !Notification.isSupported()) return
   const note = new Notification({ title, body: body.slice(0, 200), icon: iconPath() })
-  note.on('click', () => openChatWindow(chatId))
+  showing.add(note)
+  note.on('close', () => showing.delete(note))
+  note.on('click', () => {
+    showing.delete(note)
+    openChatWindow(chatId)
+  })
   note.show()
 }
 

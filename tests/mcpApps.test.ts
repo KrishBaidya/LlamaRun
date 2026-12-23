@@ -72,7 +72,12 @@ describe('the host bridge', () => {
     await bridge.handle({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'refresh', arguments: { city: 'Goa' } } })
     expect(deps.callTool).toHaveBeenCalledWith('refresh', { city: 'Goa' })
     expect(sent.at(-1)).toEqual({ jsonrpc: '2.0', id: 2, result: { content: [{ type: 'text', text: 'refresh ran' }] } })
-    await bridge.handle({ jsonrpc: '2.0', id: 3, method: 'ui/message', params: { role: 'user', content: { type: 'text', text: 'Plan a trip there' } } })
+    const message = { jsonrpc: '2.0' as const, id: 3, method: 'ui/message', params: { role: 'user', content: { type: 'text', text: 'Plan a trip there' } } }
+    gesture = false
+    await bridge.handle(message)
+    expect(deps.message).not.toHaveBeenCalled() // it would read as the user's own words
+    gesture = true
+    await bridge.handle(message)
     expect(deps.message).toHaveBeenCalledWith('Plan a trip there')
     await bridge.handle({ jsonrpc: '2.0', id: 4, method: 'ui/update-model-context', params: { content: [{ type: 'text', text: 'Viewing Goa' }] } })
     expect(deps.setContext).toHaveBeenCalledWith('Viewing Goa')

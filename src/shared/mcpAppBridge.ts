@@ -34,7 +34,7 @@ export interface BridgeDeps {
   /** ui/update-model-context: what the app wants the model to know from now on. */
   setContext(text: string): void
   requestMode(mode: DisplayMode): DisplayMode
-  /** Whether the user just clicked or typed in the app: only then may it change how it's shown. */
+  /** Whether the user just clicked or typed in the app: only then may it change how it's shown or write in the chat. */
   hasGesture(): boolean
   resized(width: number | undefined, height: number | undefined): void
   /** The app offers tools of its own (now, or changed): the host should list them again. */
@@ -156,6 +156,8 @@ export class McpAppBridge {
         const blocks = Array.isArray(content) ? content : content ? [content] : []
         const text = blocks.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n').trim()
         if (!text) throw new Error('Invalid message format')
+        // It reads as the user's own message, so it has to come from something they just did in the app.
+        if (!this.deps.hasGesture()) throw new Error('A message can only be sent right after the user clicks or types in the app')
         this.deps.message(text)
         return {}
       }

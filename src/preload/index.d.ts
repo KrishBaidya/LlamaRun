@@ -4,6 +4,7 @@ import type { AppearanceInfo, PluginViewAppState, PluginViewInit, UiNode } from 
 /** Bridge available in plugin panel windows only (src/preload/pluginView.ts). */
 export interface LlamaRunViewApi {
   platform: string
+  locale?: string
   init(): Promise<PluginViewInit>
   send(event: string, payload?: unknown, handler?: string): Promise<unknown>
   close(): Promise<void>

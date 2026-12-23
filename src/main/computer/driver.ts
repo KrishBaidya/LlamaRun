@@ -92,7 +92,8 @@ class WorkerTransport implements DriverTransport {
   private asks = new Map<number, AbortController>()
 
   private start(): Promise<UtilityProcess> {
-    this.started ??= new Promise((resolve, reject) => {
+    if (this.started) return this.started
+    const started = new Promise<UtilityProcess>((resolve, reject) => {
       const policy = userDataPath('cua-driver-policy.yaml')
       writeFileSync(policy, driverPolicy())
       // stdout is ignored (an unread pipe would block a chatty worker); stderr's tail explains a crash.
@@ -143,7 +144,11 @@ class WorkerTransport implements DriverTransport {
         }
       })
     })
-    return this.started
+    // A start that failed isn't kept: the next call tries again.
+    started.catch(() => {
+      if (this.started === started) this.started = null
+    })
+    return (this.started = started)
   }
 
   async call(tool: string, args: Record<string, unknown>): Promise<DriverResult> {

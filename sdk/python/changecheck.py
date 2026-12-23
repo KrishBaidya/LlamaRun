@@ -24,6 +24,7 @@ import re
 import sys
 import tokenize
 from collections import Counter, defaultdict
+from functools import cached_property
 
 SKIP_DIRS = {"__pycache__", ".deps", ".git", ".venv", "node_modules"}
 
@@ -190,7 +191,7 @@ class Model:
         """Everything that flows into a call's arguments, as text, and the names it reads."""
         func = self.function_of(call)
         local = self.assignments_in(func) if func else {}
-        module = self.assignments_in(self.tree)
+        module = self.module_assignments
         seen_funcs: set[str] = set()
         seen_names: set[str] = set()
         parts: list[str] = []
@@ -225,6 +226,11 @@ class Model:
     def strings_in(node) -> list[str]:
         return [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
+    @cached_property
+    def module_assignments(self) -> dict[str, list]:
+        return self.assignments_in(self.tree)
+
+    @cached_property
     def tool_params(self) -> dict[str, set[str]]:
         """Each tool method's parameters (what a model, or whoever steers it, can choose)."""
         out = {}
@@ -240,7 +246,7 @@ class Model:
 
     def reached_by_tool_param(self, call: ast.Call, names: set[str]) -> bool:
         """A tool's parameter flows into this call: directly, or through a helper the tool passes it to."""
-        tools = self.tool_params()
+        tools = self.tool_params
         func = self.function_of(call)
         if func is None:
             return False

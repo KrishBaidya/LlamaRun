@@ -1,16 +1,18 @@
 # Computer use with Cua Driver: implementation plan
 
+The plan this was built from. **Status** is kept up to date; the numbered sections below it are the original plan, and parts of them changed on the way (there is no step cap, `snapshot.ts` and `policy.ts` became part of `tools.ts`, and `browser_*` became `computer_page` and `computer_page_act`).
+
 Goal: Llama Run can operate the user's Windows PC on its own (open apps, click, type, fill forms, drive Edge/Chrome), as fast as possible, with the user in control.
 
 Upstream: [Cua Driver docs](https://cua.ai/docs/cua-driver), source in [trycua/cua](https://github.com/trycua/cua) (`libs/cua-driver`).
 
 ## Status
 
-Phases 1 and 2 are built, and so is the Ollama half of phase 3 (code in `src/main/computer/`).
+Phases 1 to 3 are built, and phase 4 mostly (code in `src/main/computer/`).
 
-- **Phase 1 is done.** `@trycua/cua-driver` 0.38.0 loads in an Electron 44 utility process, including from inside a packaged `app.asar` (the worker loads the SDK from `app.asar.unpacked`, because its native library can't be loaded from inside the archive). Measured on Linux/X11: worker start-up about 300 ms, `list_windows` about 6 ms, `type_text` about 12 ms. `get_window_state` took about 470 ms there, mostly an accessibility-bus timeout in the test VM. These timings still need checking on Windows.
-- **Phase 2 is done.** There are 11 `computer_*` tools. Each action also returns what changed in the window (Cua's `since` diff). Superseded window states are pruned from later requests. Computer-use replies get their own step cap (default 50). Apps need approval once per reply, or can be set to always allowed; there's a blocked-apps list, and typing into a password field always asks. A "Using …" card has a stop button, plus Ctrl+Alt+Esc. A **Settings → Computer use** page holds all of this.
-- **Phase 3 is half done.** Local (Ollama) models that can see images get the newest screenshot. Cloud models get text only until the server accepts image parts in tool results.
+- **Phase 1 is done.** `@trycua/cua-driver` loads in an Electron utility process, including from inside a packaged `app.asar` (the worker loads the SDK from `app.asar.unpacked`, because its native library can't be loaded from inside the archive). Measured on Linux/X11: worker start-up about 300 ms, `list_windows` about 6 ms, `type_text` about 12 ms. `get_window_state` took about 470 ms there, mostly an accessibility-bus timeout in the test VM. These timings still need checking on Windows.
+- **Phase 2 is done.** There are 14 `computer_*` tools. Each action also returns what changed in the window (Cua's `since` diff). Superseded window states are pruned from later requests. Apps need approval once per reply, or can be set to always allowed; there's a blocked-apps list, and typing into a password field always asks. A "Using …" card has a stop button, plus Ctrl+Alt+Esc. A **Settings → Computer use** page holds all of this.
+- **Phase 3 is done.** Models that can see images, local (Ollama) and cloud, get the newest screenshot.
 - **Phase 4 is built but not checked against a live attached browser:** `computer_page` and `computer_page_act` over Cua's CDP browser tools, attaching to the user's signed-in Edge/Chrome after an approval card. Decisions and findings are in [browser-tools.md](browser-tools.md).
 - **Phase 5 is not started:** arm64 builds and `llamarun.computer` for plugins.
 

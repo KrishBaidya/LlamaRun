@@ -1,3 +1,5 @@
+import { EXIT_PLAN } from './exitPlan'
+
 /** Tools that only read and look things up: what helpers get in plan mode. */
 export const READ_ONLY_TOOLS = [
   'read_file',
@@ -14,9 +16,6 @@ export const READ_ONLY_TOOLS = [
   'todo_update',
   'wait'
 ]
-
-/** The tool that shows the plan and asks to leave plan mode (exitPlan.ts). */
-const EXIT_PLAN = 'exit_plan'
 
 /**
  * What a chat in plan mode may still run: read, look up, plan out loud, ask, hand read-only tasks

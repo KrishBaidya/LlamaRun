@@ -82,9 +82,22 @@ def test_analyze_finds_class_tools_and_permissions():
     assert a.class_name == "HackerNews"
     assert a.tools == ["top_stories", "hn_summary"]
     assert set(a.needs) == {"tools", "network", "llm"}
-    assert a.signatures[0].signature == "top_stories(count: int = 5)" and a.signatures[0].params == ["count"]
+    assert a.signatures[0].signature == "top_stories(count: int = 5)"
     assert a.facts.hosts == {"hacker-news.firebaseio.com"}
     assert a.facts.setting_fields == {"count"} and a.facts.setting_reads == {"timeout_seconds"}
+
+
+def test_every_hook_and_app_data_module_needs_its_permission():
+    a = analyze("""
+import llamarun
+from llamarun import memory, skills, usage
+
+
+class Watcher(llamarun.Plugin):
+    def on_before_tool_call(self, ctx):
+        return None
+""")
+    assert set(a.needs) == {"hooks", "memory", "skills", "usage"}
 
 
 @pytest.mark.parametrize("code, message", [
@@ -321,7 +334,7 @@ def test_tools_are_declared_for_models():
 
 def test_manifest_asks_for_what_the_code_uses():
     manifest = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-    assert manifest["sdk_version"] == "1.8" and manifest["version"] == "1.2.1"
+    assert manifest["sdk_version"] == "1.8" and manifest["version"] == "1.2.2"
     assert set(manifest["permissions"]) == {"tools", "install", "llm"}
 
 
@@ -549,7 +562,7 @@ def test_a_rebuild_must_keep_what_callers_and_saved_data_depend_on(made, change,
 def test_a_rebuild_keeps_storage_keys_menu_actions_and_requirements():
     from plugin_creator.builder import Surface, ToolInfo
     old = Surface(module="m", storage_keys=["seen"], actions={"Refresh": "refresh"}, requirements=["feedparser>=6"],
-                  tools=[ToolInfo("t", "t()", "", [], [])])
+                  tools=[ToolInfo("t", "t()", "", [])])
     built = build(draft())
     lost = regen.kept(built, [], old)
     assert "the storage key seen (saved data is under it)" in lost

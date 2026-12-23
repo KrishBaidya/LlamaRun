@@ -29,6 +29,7 @@ class Speaker:
         self._stop = threading.Event()
         self._idle = threading.Event()
         self._idle.set()
+        self._queueing = threading.Lock()  # so "nothing left to say" is never decided while a sentence is being added
         self._thread = threading.Thread(target=self._run, name="edith-speaker", daemon=True)
         self._thread.start()
 
@@ -38,8 +39,9 @@ class Speaker:
         self._stop.clear()
         for s in sentences:
             if s.strip():
-                self._idle.clear()
-                self._queue.put(s)
+                with self._queueing:
+                    self._idle.clear()
+                    self._queue.put(s)
 
     def stop(self) -> None:
         """Stop speaking now and drop anything queued."""
@@ -78,8 +80,9 @@ class Speaker:
                     speak(text)
                 except Exception as exc:
                     self._log(f"speaking failed: {exc}")
-            if self._queue.empty():
-                self._idle.set()
+            with self._queueing:
+                if self._queue.empty():
+                    self._idle.set()
 
     def _engine(self) -> Callable[[str], None]:
         if sys.platform == "win32":

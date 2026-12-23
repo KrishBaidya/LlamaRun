@@ -15,7 +15,7 @@ const rank = (m: ModelInfo | undefined): number => TIER_RANK[m?.tier ?? 'free'] 
 export async function sideModel(chatModel: string, minContext = 0, cloud?: { groups: ModelGroup[] } | null): Promise<string> {
   if (!isCloudModel(chatModel)) return chatModel
   // A caller asking more than once (compaction, part by part) passes the cloud catalog it read once.
-  const catalog = cloud !== undefined ? cloud : await modelCatalog().catch(() => null)
+  const catalog = cloud !== undefined ? cloud : await modelCatalog({ waitForLocal: false }).catch(() => null)
   const models = catalog?.groups.flatMap((g) => g.models) ?? []
   const chat = models.find((m) => m.id === chatModel)
   const fits = models.filter(

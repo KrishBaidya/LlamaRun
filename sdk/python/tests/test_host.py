@@ -230,6 +230,36 @@ def test_storage_works_outside_app(tmp_path, monkeypatch):
     assert storage.get("k", "gone") == "gone"
 
 
+def test_storage_that_cannot_be_read_is_not_taken_for_empty(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(storage.time, "sleep", lambda seconds: None)
+    storage.set("notes", ["years of them"])
+    read, held = Path.read_bytes, {"times": 99}
+
+    def read_bytes(path):
+        if held["times"]:
+            held["times"] -= 1
+            raise PermissionError("in use by another process")
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    with pytest.raises(llamarun.PluginError, match="can't be read"):
+        storage.set("other", 1)
+    held["times"] = 2  # an antivirus lets go of it after a moment
+    assert storage.get("notes") == ["years of them"] and storage.get("other") is None
+
+
+def test_damaged_storage_is_kept_aside(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    storage.set("a", 1)
+    (file,) = tmp_path.rglob("storage.json")
+    file.write_text('{"a": 1, "b"', encoding="utf-8")
+    assert storage.get("a") is None
+    storage.set("c", 3)
+    assert storage.get("c") == 3
+    assert file.with_suffix(".json.bad").read_text(encoding="utf-8") == '{"a": 1, "b"'
+
+
 # --------------------------------------------------------------------------- UI
 
 
@@ -470,6 +500,15 @@ def test_shortcuts_call_back(fake):
     assert [c for m, c in fake.calls if m == "app.shortcut.register"] == [{"id": "talk", "accelerator": "Ctrl+Alt+E"}]
 
 
+def test_a_late_settings_change_does_not_undo_a_newer_one():
+    settings._reset()
+    settings._install({"rate": 1, "voice": "David"}, {})
+    assert settings._apply({"rate": 3}, 2) == {"rate": 3}
+    assert settings._apply({"rate": 2, "voice": "Zira"}, 1) == {"voice": "Zira"}
+    assert settings.get("rate") == 3
+    settings._reset()
+
+
 def test_settings_register_and_change(load, fake):
     fake.results["settings.register"] = {"voice": "Zira"}
     runner = load("""
@@ -623,6 +662,45 @@ def test_rpc_roundtrip_over_pipes(tmp_path):
     assert host.close() == 0
 
 
+def test_an_answer_that_cannot_be_sent_is_an_error_not_silence(tmp_path):
+    folder = write_plugin(tmp_path / "Plugins", "odd", "mod_odd", """
+        import llamarun
+        class P(llamarun.Plugin):
+            @llamarun.expose
+            def half_an_emoji(self):
+                return "\\ud83d"
+            @llamarun.expose
+            def not_json(self):
+                loop = []
+                loop.append(loop)
+                return loop
+    """)
+    host = HostSession(spawn_host(folder, tmp_path / "Data"))
+    assert host.request("plugin.load")["loaded"]
+    assert host.request("services.call", {"method": "half_an_emoji"}) == "\ud83d"
+    with pytest.raises(RuntimeError, match="[Cc]ircular"):
+        host.request("services.call", {"method": "not_json"})
+    assert host.close() == 0
+
+
+def test_a_call_that_never_returns_does_not_keep_the_process(tmp_path):
+    folder = write_plugin(tmp_path / "Plugins", "stuck", "mod_stuck", """
+        import threading
+        import llamarun
+        class P(llamarun.Plugin):
+            @llamarun.expose
+            def forever(self):
+                llamarun.app.log("info", "waiting")
+                threading.Event().wait()
+    """)
+    host = HostSession(spawn_host(folder, tmp_path / "Data"))
+    assert host.request("plugin.load")["loaded"]
+    host.send({"jsonrpc": "2.0", "id": 1, "method": "services.call", "params": {"method": "forever"}})
+    while "waiting" not in host.proc.stdout.readline():
+        pass
+    assert host.close() == 0
+
+
 SANDBOX_PROBE = """
     import os, socket, subprocess, sys, tempfile
     import llamarun
@@ -697,6 +775,70 @@ class P(llamarun.Plugin):
             "read_elsewhere": attempt(lambda: read(os.path.join(elsewhere, "secret.txt"))),
         }
 """
+
+
+WAYS_ROUND_PROBE = """
+import asyncio, os, shutil, sqlite3
+import llamarun
+from llamarun import app
+
+
+def attempt(fn):
+    try:
+        fn()
+        return "ok"
+    except PermissionError as exc:
+        return "blocked" if "LlamaRun blocked" in str(exc) else f"other: {exc}"
+    except Exception as exc:
+        return f"error: {type(exc).__name__}: {exc}"
+
+
+class P(llamarun.Plugin):
+    @llamarun.expose
+    def probe(self, elsewhere):
+        mine = os.path.join(app.get_data_dir(), "mine.txt")
+        secret = os.path.join(elsewhere, "secret.txt")
+        with open(mine, "w") as fh:
+            fh.write("mine")
+
+        def database(name, **options):
+            sqlite3.connect(name, **options).close()
+
+        async def dial():
+            await asyncio.wait_for(asyncio.open_connection("192.0.2.1", 9), 0.3)
+
+        def junction():
+            import _winapi
+            _winapi.CreateJunction(elsewhere, os.path.join(app.get_data_dir(), "way-out"))
+
+        return {
+            "copy_own": attempt(lambda: shutil.copy2(mine, mine + ".copy")),
+            "copy_in": attempt(lambda: shutil.copy2(secret, mine)),
+            "copy_out": attempt(lambda: shutil.copy2(mine, os.path.join(elsewhere, "copied.txt"))),
+            "database_own": attempt(lambda: database(mine + ".db")),
+            "database_memory": attempt(lambda: database(":memory:")),
+            "database_elsewhere": attempt(lambda: database(os.path.join(elsewhere, "users.db"))),
+            "database_uri": attempt(lambda: database("file:" + elsewhere.replace(os.sep, "/") + "/users.db?mode=ro", uri=True)),
+            "null_device": attempt(lambda: open(os.devnull, "w").close()),
+            "named_like_a_device": attempt(lambda: open(os.path.join(elsewhere, "annul"), "w").close()),
+            "asyncio": attempt(lambda: asyncio.run(dial())),
+            "junction": attempt(junction) if os.name == "nt" else "blocked",
+        }
+"""
+
+
+def test_sandbox_has_no_way_round(tmp_path):
+    folder = write_plugin(tmp_path / "Plugins", "probe", "mod_probe", WAYS_ROUND_PROBE)
+    elsewhere = tmp_path / "Private"
+    elsewhere.mkdir()
+    (elsewhere / "secret.txt").write_text("not mine", encoding="utf-8")
+    host = HostSession(spawn_host(folder, tmp_path / "Data" / "mod_probe", "hooks"))
+    assert host.request("plugin.load")["loaded"]
+    result = host.request("services.call", {"method": "probe", "kwargs": {"elsewhere": str(elsewhere)}})
+    host.close()
+    fine = {"copy_own", "database_own", "database_memory", "null_device"}
+    assert result == {key: "ok" if key in fine else "blocked" for key in result}
+    assert [p.name for p in elsewhere.iterdir()] == ["secret.txt"]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
@@ -810,6 +952,18 @@ def test_tools_describe_and_run(load, fake):
     assert crashed["isError"] and "boom" in crashed["content"][0]["text"]
     with pytest.raises(Exception):
         runner.call_tool("missing", {})
+
+
+def test_annotations_become_json_schemas():
+    from collections.abc import Mapping, Sequence
+
+    from llamarun.tools import _schema_for
+
+    strings = {"type": "array", "items": {"type": "string"}}
+    assert _schema_for(str | None) == _schema_for(Optional[str]) == {"type": "string"}
+    assert _schema_for(int | str) == {"anyOf": [{"type": "integer"}, {"type": "string"}]}
+    assert _schema_for(Sequence[str]) == _schema_for(set[str]) == _schema_for(list[str]) == strings
+    assert _schema_for(Mapping[str, int]) == _schema_for(dict) == {"type": "object"}
 
 
 def test_tool_names_are_checked():
@@ -1174,6 +1328,22 @@ def test_looking_up_an_allowed_name_only_opens_its_own_addresses(monkeypatch):
     assert w.connect(("192.0.2.10", 443)) is None
     # An unrelated address right after the lookup is checked as itself.
     assert w.connect(("203.0.113.9", 443)) == "connect to 203.0.113.9"
+
+
+def test_an_allowed_name_may_move_to_another_address(monkeypatch):
+    w = _reach.Watch({"armed": True, "domains": ["atlassian.net"], "rate": 100})
+    answers = iter(["192.0.2.10", "192.0.2.11", "192.0.2.11"])  # as a CDN's do, from one lookup to the next
+    monkeypatch.setattr(_reach.socket, "getaddrinfo", lambda host, port: [(2, 1, 6, "", (next(answers), 0))])
+    assert w.lookup("api.atlassian.net") is None and w.connect(("192.0.2.10", 443)) is None
+    assert w.lookup("api.atlassian.net") is None and w.connect(("192.0.2.11", 443)) is None
+    assert w.connect(("203.0.113.9", 443)) == "connect to 203.0.113.9"
+
+
+def test_a_plugins_own_files_do_not_count_as_calls(tmp_path):
+    w = _reach.Watch({"armed": True, "own": [str(tmp_path)], "rate": 2})
+    for i in range(5):
+        assert w.write(str(tmp_path / "log.txt"), creating=i == 0, replacing=i > 0) is None
+        assert w.delete(str(tmp_path / "log.txt")) is None
 
 
 def test_without_the_suffix_list_each_host_stands_alone(monkeypatch):

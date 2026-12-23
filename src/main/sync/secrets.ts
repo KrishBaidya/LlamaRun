@@ -5,13 +5,18 @@ import type { McpServerConfig } from '@shared/types'
 const SECRET = /key|token|secret|passw|pwd|auth|credential|cookie|session|bearer|pat$|^pat|_pat_|dsn|hook|private|signature|conn(ection)?_?str/i
 const SECRET_FLAG = /^--?[\w-]*(key|token|secret|passw|pwd|auth|credential|dsn|webhook)[\w-]*$/i
 const SECRET_FLAG_VALUE = /^(--?[\w-]*(?:key|token|secret|passw|pwd|auth|credential|dsn|webhook)[\w-]*=).+$/i
-/** Values that are credentials whatever they're called: well-known token prefixes, JWTs, and long unbroken random-looking strings. */
+/** Values that are credentials whatever they're called: well-known token prefixes, JWTs, and unbroken random-looking strings. */
 const TOKEN_LIKE = /^(gh[pousr]_|github_pat_|glpat-|sk-|sk_live_|rk_live_|xox[abprs]-|AKIA|AIza|ya29\.|eyJ[\w-]+\.[\w-]+\.)/
 export const looksLikeToken = (value: string): boolean => {
   const v = value.trim()
   if (TOKEN_LIKE.test(v)) return true
-  // 32+ characters of letters, digits and -_ with both letters and digits, no path separators or dots: an API key's shape, not a word or path.
-  return /^[A-Za-z0-9_-]{32,}$/.test(v) && /\d/.test(v) && /[A-Za-z]/.test(v)
+  // One run of the characters keys are made of (base64's too), with no path separators.
+  if (!/^[\w=+.-]{20,}$/.test(v) || !/\d/.test(v)) return false
+  if (/^(?=.*[a-z])[0-9a-f]+$/i.test(v)) return true
+  const lower = /[a-z]/.test(v)
+  const upper = /[A-Z]/.test(v)
+  // Both cases and digits together in 20 characters, or 32 of either case with digits: a key's shape, not a word, version or file name.
+  return (lower && upper) || (v.length >= 32 && (lower || upper) && !v.includes('.'))
 }
 const isUrl = (value: string): boolean => /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim())
 
@@ -47,8 +52,8 @@ function redactUrl(url: string | null | undefined): string | null | undefined {
 
 /**
  * Whether a URL carries a credential where it can't be blanked without breaking the address: a path
- * segment or fragment shaped like a key (https://mcp.example.com/s/<token>/sse). Such a server stays on
- * the computer it was added on.
+ * segment, fragment or part of the host shaped like a key (https://mcp.example.com/s/<token>/sse).
+ * Such a server stays on the computer it was added on.
  */
 export function urlHasPathSecret(url: string | null | undefined): boolean {
   if (!url) return false
@@ -61,7 +66,8 @@ export function urlHasPathSecret(url: string | null | undefined): boolean {
         return p
       }
     })
-    return parts.some((p) => p && looksLikeToken(p))
+    // In a host, words joined by hyphens are a name (my-team-tools-production-2), however long.
+    return parts.some(looksLikeToken) || u.hostname.split('.').some((p) => !p.includes('-') && looksLikeToken(p))
   } catch {
     return false
   }

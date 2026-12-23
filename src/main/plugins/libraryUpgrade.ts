@@ -256,9 +256,12 @@ async function importsIn(root: string, tops: string[]): Promise<string[]> {
     if (existsSync(dir) && statSync(dir).isDirectory()) for (const i of await capabilityImports(dir)) found.add(i)
     else if (existsSync(`${dir}.py`)) {
       const tmp = mkdtempSync(join(tmpdir(), 'llamarun-imports-'))
-      cpSync(`${dir}.py`, join(tmp, `${top}.py`))
-      for (const i of await capabilityImports(tmp)) found.add(i)
-      rmSync(tmp, { recursive: true, force: true })
+      try {
+        cpSync(`${dir}.py`, join(tmp, `${top}.py`))
+        for (const i of await capabilityImports(tmp)) found.add(i)
+      } finally {
+        rmSync(tmp, { recursive: true, force: true })
+      }
     }
   }
   return [...found]
@@ -272,6 +275,16 @@ export async function stageWheel(registry: Registry, deps: string, plan: Upgrade
   const { installed, candidate } = plan
   if (!installed || !candidate) throw new Error('nothing to stage')
   const staging = mkdtempSync(join(tmpdir(), 'llamarun-wheel-'))
+  try {
+    return { staging, reasons: await stageInto(staging, registry, deps, installed, candidate) }
+  } catch (err) {
+    rmSync(staging, { recursive: true, force: true })
+    throw err
+  }
+}
+
+/** Installs the candidate into `staging`; returns why it can't replace the installed release, if anything. */
+async function stageInto(staging: string, registry: Registry, deps: string, installed: Installed, candidate: NonNullable<UpgradePlan['candidate']>): Promise<string[]> {
   await registry.installWheel(installed.name, candidate.release.version, candidate.file, staging)
   const files = walk(staging)
   const distInfo = files.map((f) => f.split('/')[0]).find((d) => d.endsWith('.dist-info'))
@@ -287,7 +300,7 @@ export async function stageWheel(registry: Registry, deps: string, plan: Upgrade
       { files, entryPoints: entryPointsOf(read('entry_points.txt')), imports: await importsIn(staging, newTops) }
     )
   )
-  return { staging, reasons }
+  return reasons
 }
 
 /** Swaps the installed release's files in .deps for the staged ones (the caller has backed the folder up). */

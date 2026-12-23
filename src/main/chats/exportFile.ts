@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs'
-import { extname } from 'node:path'
+import { extname, join } from 'node:path'
 import { app, BrowserWindow, dialog } from 'electron'
 import { chatStore } from './store'
 import { chatToHtml, chatToMarkdown, exportName } from './export'
@@ -11,7 +11,7 @@ export async function exportChat(chatId: string): Promise<string | null> {
   const parent = BrowserWindow.getFocusedWindow()
   const options = {
     title: 'Export chat',
-    defaultPath: `${app.getPath('documents')}\\${exportName(chat, 'html')}`,
+    defaultPath: join(app.getPath('documents'), exportName(chat, 'html')),
     filters: [
       { name: 'Web page (one file)', extensions: ['html'] },
       { name: 'Markdown', extensions: ['md'] }

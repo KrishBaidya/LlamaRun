@@ -18,6 +18,7 @@ interface Props {
   mode?: ChatMode
   onModeChange?: (mode: ChatMode) => void
   busy: boolean
+  /** Resolving to null, or failing, means it wasn't sent: the box gets its text and files back. */
   onSend: (text: string, attachments: ChatAttachment[]) => Promise<unknown> | void
   onStop: () => void
   placeholder?: string
@@ -32,6 +33,8 @@ interface Props {
   size?: 'default' | 'hero'
   /** While busy: Enter queues the text (sent when the reply ends) instead of being ignored. */
   onQueue?: (text: string) => void
+  /** The reply waits for an answer (a plan to approve): Enter sends the text as that answer, though the reply is busy. */
+  answering?: boolean
   /** Shown above the prompt (the queued messages). */
   above?: ReactNode
   /** A decision the box asks for before the prompt (the plan to approve), above everything else. */
@@ -64,6 +67,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
     className,
     size = 'default',
     onQueue,
+    answering,
     above,
     sheet,
     plugins,
@@ -99,10 +103,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
   )
 
   const send = (value: string, attachments: ChatAttachment[]): void => {
+    const putBack = (): void => {
+      setText((now) => now || text)
+      setCommand((now) => now ?? command)
+      files.putBack(attachments)
+    }
     setText('')
     setCommand(null)
-    files.clear()
-    void onSend(value, attachments)
+    if (attachments.length) files.clear()
+    onSend(value, attachments)?.then((sent) => sent === null && putBack(), putBack)
   }
   const slash = useSlashMenu(text, setText, (c) => {
     setCommand(c)
@@ -114,6 +123,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
 
   const submit = (): void => {
     if (!canSend) return
+    // An answer is text only: attached files wait in the box for the next message.
+    if (answering) return void (full() && send(full(), []))
     if (busy) {
       // Files can't go into a running reply; they wait in the box.
       if (!onQueue || files.items.length || !full()) return
@@ -166,7 +177,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
               ? command.args
                 ? `${command.args.replace(/^\[|\]$/g, '')}, or Enter to run it`
                 : 'Enter to run it'
-              : busy && onQueue
+              : busy && onQueue && !answering
                 ? 'Add a follow-up: it is sent when the reply finishes'
                 : placeholder
         }
@@ -227,7 +238,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
         {busy && onQueue && text.trim() && !files.items.length && (
           <button
             type="button"
-            title="Queue (Enter): sent when the reply finishes"
+            title={answering ? 'Send (Enter)' : 'Queue (Enter): sent when the reply finishes'}
             onClick={submit}
             className="grid size-8 shrink-0 place-items-center rounded-[12px] border border-(--glass-edge) text-foreground hover:bg-accent"
           >

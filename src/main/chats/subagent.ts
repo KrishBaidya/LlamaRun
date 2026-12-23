@@ -241,6 +241,8 @@ const inboxFile = (): string => userDataPath("agent-answers.json");
 export class Agents extends EventEmitter<{
   event: [ChatEvent];
   finished: [chatId: string];
+  /** A background agent stopped working and none is left in its chat. */
+  idle: [chatId: string];
 }> {
   /** Working agents, by `<chat>/<agent>`. */
   private controllers = new Map<string, AbortController>();
@@ -659,6 +661,7 @@ export class Agents extends EventEmitter<{
       if (background) {
         const files = changedFiles(chat.id, reply.id);
         if (files.length) reply.changedFiles = files;
+        if (![...this.controllers.keys()].some((k) => k.startsWith(`${chat.id}/`))) this.emit("idle", chat.id);
       }
       agent.updatedAt = Date.now();
       this.changed(chat, agent, [reply]);

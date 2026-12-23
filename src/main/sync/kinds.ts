@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { chatWentToCloud } from '@shared/chatSync'
 import type { Chat, ChatAttachment, ChatMessage, McpServerConfig, Settings, ToolImage } from '@shared/types'
@@ -182,7 +182,9 @@ export const skillsAdapter: SyncAdapter = {
   kind: 'skills',
   list: () => {
     const out: LocalRecord[] = []
-    for (const skill of ownSkills()) {
+    const skills = ownSkills()
+    for (const folder of skillCache.keys()) if (!skills.some((s) => s.folder === folder)) skillCache.delete(folder)
+    for (const skill of skills) {
       if (!SKILL_NAME.test(skill.id)) continue
       const id = idOf('skill', skill.id)
       let bytes = 0
@@ -238,8 +240,11 @@ export const skillsAdapter: SyncAdapter = {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         if (KEEP.has(entry.name) || entry.isSymbolicLink()) continue
         const full = join(dir, entry.name)
-        if (entry.isDirectory()) sweep(full)
-        else if (!wanted.has(full)) rmSync(full, { force: true })
+        if (entry.isDirectory()) {
+          sweep(full)
+          // An emptied folder goes too: a file of that name may be what comes in its place.
+          if (!readdirSync(full).length) rmdirSync(full)
+        } else if (!wanted.has(full)) rmSync(full, { force: true })
       }
     }
     sweep(root)
@@ -262,7 +267,7 @@ export const skillsAdapter: SyncAdapter = {
     const skill = ownSkills().find((s) => idOf('skill', s.id) === id)
     if (skill && existsSync(skill.folder)) skillStore.remove(skill.id)
   },
-  changed: () => skillStore.changed()
+  changed: () => void skillStore.changed()
 }
 
 // ---- Plugins --------------------------------------------------------------------------
@@ -533,11 +538,13 @@ export function localOnlyChats(): Chat[] {
 
 export const chatsAdapter: SyncAdapter = {
   kind: 'chats',
-  list: () =>
-    chatStore
+  list: () => {
+    for (const id of syncedCache.keys()) if (!chatStore.get(id)) syncedCache.delete(id)
+    return chatStore
       .everyChat()
       .filter((c) => saved(c) && chatSyncs(c))
-      .map((c) => ({ id: c.id, updatedAt: c.updatedAt, payload: syncedPayload(c) })),
+      .map((c) => ({ id: c.id, updatedAt: c.updatedAt, payload: syncedPayload(c) }))
+  },
   // A chat that stopped syncing (it can't, but just in case) isn't deleted elsewhere.
   exists: (id) => {
     const chat = chatStore.get(id)

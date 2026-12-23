@@ -83,7 +83,7 @@ function SkillCard({ skill }: { skill: SkillInfo }) {
           <Switch
             checked={skill.enabled}
             aria-label={`Use ${skill.name}`}
-            onCheckedChange={(v) => void api.skills.setEnabled(skill.id, v)}
+            onCheckedChange={(v) => void api.skills.setEnabled([skill.id], v)}
           />
         </div>
       </CardHeader>
@@ -156,9 +156,7 @@ function SkillGroupCard({ group }: { group: SkillGroup }) {
   const [open, setOpen] = useState(false)
   const on = group.skills.filter((s) => s.enabled).length
   const others = group.skills.filter((s) => s !== group.lead)
-  const setAll = (v: boolean): void => {
-    for (const s of group.skills) if (s.enabled !== v) void api.skills.setEnabled(s.id, v)
-  }
+  const setAll = (v: boolean): void => void api.skills.setEnabled(group.skills.map((s) => s.id), v)
   return (
     <Card className={cn('gap-3 py-4', open && 'col-span-full', !on && 'opacity-70')}>
       <CardHeader className="px-4">

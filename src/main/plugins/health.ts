@@ -19,7 +19,7 @@ export const FAILING_AFTER = 3
 
 const safe = (id: string): string => id.replace(/[^A-Za-z0-9_.-]/g, '_')
 const pathOf = (id: string): string => userDataPath('PluginHealth', `${safe(id)}.json`)
-const cache = new Map<string, PluginHealth>()
+const cache = new Map<string, PluginHealth | null>()
 
 export interface FailureDetail {
   part?: string
@@ -38,8 +38,7 @@ export function onFailure(listener: Listener): () => void {
 export function healthOf(id: string): PluginHealth | null {
   if (!cache.has(id)) {
     const saved = readJson<PluginHealth | null>(pathOf(id), null)
-    if (!saved || !Array.isArray(saved.events)) return null
-    cache.set(id, saved)
+    cache.set(id, Array.isArray(saved?.events) ? saved : null)
   }
   return cache.get(id) ?? null
 }

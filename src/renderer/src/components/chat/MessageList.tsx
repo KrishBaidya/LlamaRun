@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Blocks, Bot, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FoldVertical, GitCompare, GitFork, ListTodo, Loader2, MessageCircleQuestion, Mic, Pencil, RotateCcw, ShieldQuestion, Sparkles, Wand2, Wrench } from 'lucide-react'
-import type { AgentRef, ApprovalAnswer, ApprovalRequest, ChatCompaction, ChatMessage, MessagePart, ToolPart } from '@shared/types'
+import type { AgentRef, ApprovalAnswer, ApprovalRequest, ChatCompaction, ChatMessage, MessagePart, ToolPart, ModelCatalog } from '@shared/types'
 import { Markdown } from '@/components/LazyMarkdown'
 import { shownOffline } from '@shared/offlineMessage'
 import { Button } from '@/components/ui/button'
@@ -8,7 +8,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { api, useProfile } from '@/hooks/use-llamarun'
-import { cn } from '@/lib/utils'
+import { cn, errorMessage } from '@/lib/utils'
 import { PluginButtons, PluginToolCardBody, usePluginToolCard } from '@/components/plugins/surfaces'
 import { AttachmentTile } from './attachments'
 import { McpAppInline } from './McpApp'
@@ -18,6 +18,7 @@ import { modelName, useModelCatalog } from './ModelPicker'
 import { formatTokens, withoutImageMarks } from '@shared/text'
 import { BUILTIN_SERVER, argHint, commandLine, planTitle } from '@shared/planState'
 import { agentTurnPictures, inlinePictures, type InlinePictures } from '@shared/toolPictures'
+import { toast } from 'sonner'
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
@@ -105,7 +106,7 @@ const UserMessage = memo(function UserMessage({
           changesAfter={!!changesAfter}
           onCancel={() => setEditing(false)}
           onSave={(text, undo) => {
-            void editMessage(chatId, message.id, text, undo).then((sent) => sent && setEditing(false))
+            editMessage(chatId, message.id, text, undo).then((sent) => sent && setEditing(false), (err: unknown) => toast.error(errorMessage(err)))
           }}
         />
       </div>
@@ -252,7 +253,7 @@ function thinkingTitle(text: string): string {
 }
 
 /** The model's thinking between tool calls: its latest heading, the rest on click. */
-function ThinkingNote({ text }: { text: string }) {
+const ThinkingNote = memo(function ThinkingNote({ text }: { text: string }) {
   const [open, setOpen] = useState(false)
   const trimmed = text.trim()
   if (!trimmed) return null
@@ -267,7 +268,7 @@ function ThinkingNote({ text }: { text: string }) {
       {open && <div className="mt-1 border-s border-border ps-3 opacity-90"><Markdown text={trimmed} /></div>}
     </div>
   )
-}
+})
 
 /** A finished tool call's result in a few words: "142 lines", "2 images". */
 function resultMeta(part: ToolPart): string {
@@ -278,18 +279,29 @@ function resultMeta(part: ToolPart): string {
   return lines > 1 ? `${lines} lines` : ''
 }
 
+const sameItems = (a: readonly unknown[] = [], b: readonly unknown[] = []): boolean => a.length === b.length && a.every((item, i) => item === b[i])
+
+/** A reply still streaming draws itself on every update; a call in it that didn't change isn't drawn again. (Its pictures come as new lists each time.) */
+const sameCall = (a: ToolCardProps, b: ToolCardProps): boolean => a.part === b.part && sameItems(a.inline?.images, b.inline?.images) && sameItems(a.inline?.earlier, b.inline?.earlier)
+
+interface ToolCardProps {
+  part: ToolPart
+  /** The pictures it shows without being opened (see inlinePictures). */
+  inline?: InlinePictures
+}
+
 /**
  * One tool call in a reply, where it happened: a pill with its name and status; its input and result a
- * click away. `inline`: the pictures it shows without being opened (see inlinePictures).
+ * click away.
  */
-function ToolCard({ part, inline }: { part: ToolPart; inline?: InlinePictures }) {
+const ToolCard = memo(function ToolCard({ part, inline }: ToolCardProps) {
   const panel = useAgentPanel()
   const openChat = useOpenChat()
   const session = openChat && SESSION_TOOLS.includes(part.name) && part.status !== 'error' ? (part.session ?? (typeof part.args?.id === 'string' ? part.args.id : undefined)) : undefined
   if (session) return <SessionPill part={part} onOpen={() => openChat!(session)} />
   const agent = panel && isAgentCall(part) ? agentIdOf(part, panel.agents) : undefined
   return agent ? <AgentPill part={part} onOpen={() => panel!.open(agent)} /> : <ToolPill part={part} inline={inline} />
-}
+}, sameCall)
 
 const isAgentCall = (part: ToolPart): boolean => part.name === 'agent_run' || part.name === 'agent_message'
 
@@ -302,7 +314,7 @@ function AgentPictures({ part }: { part: ToolPart }) {
   return images.length ? <ToolImages images={images} strip /> : null
 }
 
-function ToolPill({ part, inline }: { part: ToolPart; inline?: InlinePictures }) {
+const ToolPill = memo(function ToolPill({ part, inline }: ToolCardProps) {
   const [open, setOpen] = useState(false)
   // The plugin that offers the tool may draw its card (SDK 1.6); the details stay a click away.
   const drawn = usePluginToolCard(part)
@@ -400,7 +412,7 @@ function ToolPill({ part, inline }: { part: ToolPart; inline?: InlinePictures })
       )}
     </div>
   )
-}
+}, sameCall)
 
 /**
  * agent_run, agent_message in the chat window: the sub-agent's name and state, and the pictures its
@@ -452,7 +464,7 @@ function SessionPill({ part, onOpen }: { part: ToolPart; onOpen: () => void }) {
  * A background sub-agent's or sub-session's answer, back in the main conversation, or (in a
  * sub-session) what the chat that started it asked: one line, the text a click away.
  */
-function AgentNote({ agent, text }: { agent: AgentRef; text: string }) {
+const AgentNote = memo(function AgentNote({ agent, text }: { agent: AgentRef; text: string }) {
   // In a sub-session, what its parent asked is the point of the turn: shown open.
   const [open, setOpen] = useState(agent.kind === 'parent')
   const openAgent = useAgentPanel()?.open
@@ -483,7 +495,7 @@ function AgentNote({ agent, text }: { agent: AgentRef; text: string }) {
       )}
     </div>
   )
-}
+})
 
 /** A prompt as typed, with a leading /command (as picked in the box) drawn as the plum command token. */
 function PromptText({ text }: { text: string }) {
@@ -516,7 +528,7 @@ function RepairLine({ message }: { message: ChatMessage }) {
     try {
       await api.plugins.undoChange(repair.pluginId, repair.version)
     } catch (err) {
-      setError(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err))
+      setError(errorMessage(err))
     } finally {
       setBusy(false)
     }
@@ -587,6 +599,7 @@ const AssistantMessage = memo(function AssistantMessage({
   message,
   isLast,
   busy,
+  catalog,
   onRetry,
   planInPanel
 }: {
@@ -595,11 +608,12 @@ const AssistantMessage = memo(function AssistantMessage({
   message: ChatMessage
   isLast: boolean
   busy?: boolean
+  /** For the name of the model that wrote it. */
+  catalog: ModelCatalog | null
   onRetry?: () => void
   /** The side panel shows the plan and its to-do list, so the thread leaves them out. */
   planInPanel?: boolean
 }) {
-  const catalog = useModelCatalog()
   const streaming = message.status === 'streaming'
   // Replies with parts show text and tool calls in the order they happened; older ones keep the chip row.
   const parts = message.parts?.length ? message.parts : null
@@ -756,7 +770,7 @@ function ChangedFiles({ chatId, message }: { chatId: string; message: ChatMessag
           variant="ghost"
           className="h-6 px-2 text-xs"
           title="Undo this reply's file edits."
-          onClick={() => undoFileChanges(chatId, message.id).catch((e: unknown) => setError(String(e instanceof Error ? e.message : e)))}
+          onClick={() => undoFileChanges(chatId, message.id).catch((e: unknown) => setError(errorMessage(e)))}
         >
           <RotateCcw className="size-3" /> Undo file changes
         </Button>
@@ -772,7 +786,7 @@ function SuggestionsCard({ chatId, message }: { chatId: string; message: ChatMes
   const s = message.suggestions!
   const keep = (what: 'skill' | number | 'dismiss'): void => {
     setError(null)
-    api.chats.keepSuggestion(chatId, message.id, what).catch((e: unknown) => setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e)))
+    api.chats.keepSuggestion(chatId, message.id, what).catch((e: unknown) => setError(errorMessage(e)))
   }
   return (
     <div className="flex flex-col gap-2 rounded-[12px] border border-border/70 bg-card px-3.5 py-3 text-sm">
@@ -998,6 +1012,10 @@ function CompactionDivider({ compaction }: { compaction: ChatCompaction }) {
   )
 }
 
+/** What a click opens or closes changes the thread's height within this long (ms). */
+const CLICK_MS = 300
+const atEnd = (el: HTMLElement): boolean => el.scrollHeight - el.scrollTop - el.clientHeight < 48
+
 /**
  * Thread timeline in T3 Code's layout: centered column, user turns as
  * right-aligned bubbles, assistant turns as plain full-width markdown.
@@ -1036,9 +1054,13 @@ export function MessageList({
   planInPanel?: boolean
 }) {
   const scroller = useRef<HTMLDivElement>(null)
+  const column = useRef<HTMLDivElement>(null)
+  /** Follow the reply as it grows: true while the thread is scrolled to its end. */
   const stick = useRef(true)
+  /** When something in the thread was last clicked. */
+  const clickedAt = useRef(0)
+  const catalog = useModelCatalog()
   const last = messages[messages.length - 1]
-  const lastLength = last?.content.length ?? 0
   // Which prompts started plan mode: the reply after them was written in plan mode and the one before wasn't.
   const planStarts = useMemo(() => {
     let before = false
@@ -1061,26 +1083,38 @@ export function MessageList({
     return out
   }, [messages])
 
+  // Whatever makes the thread longer (text, tool calls, thinking, a picture or diagram that loads late) keeps its end in view.
   useEffect(() => {
     const el = scroller.current
-    if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [messages.length, lastLength, busy, approval?.id])
+    if (!el || !column.current) return
+    const observer = new ResizeObserver(() => {
+      // Except what the user just opened or closed: that stays where they clicked it.
+      if (performance.now() - clickedAt.current < CLICK_MS) stick.current = atEnd(el)
+      else if (stick.current) el.scrollTop = el.scrollHeight
+    })
+    observer.observe(column.current)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
 
-  // New turn from the user: always jump to the bottom.
+  // New turn from the user, or another chat: always jump to the end.
   useEffect(() => {
-    if (last?.role === 'user') stick.current = true
+    if (last?.role !== 'user') return
+    stick.current = true
+    clickedAt.current = 0
+    scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
   }, [last?.id, last?.role])
 
   return (
     <div
       ref={scroller}
       onScroll={(e) => {
-        const el = e.currentTarget
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+        stick.current = atEnd(e.currentTarget)
       }}
+      onClickCapture={() => (clickedAt.current = performance.now())}
       className={cn('min-h-0 flex-1 overflow-x-hidden overflow-y-auto', compact ? 'px-4' : 'px-6', className)}
     >
-      <div className={cn('mx-auto flex w-full flex-col', compact ? 'max-w-3xl gap-4 py-3' : 'max-w-[680px] gap-6 pt-[18px] pb-6')}>
+      <div ref={column} className={cn('mx-auto flex w-full flex-col', compact ? 'max-w-3xl gap-4 py-3' : 'max-w-[680px] gap-6 pt-[18px] pb-6')}>
         {messages.map((m, i) => (
           <Fragment key={m.id}>
             {m.role === 'user' && m.agent ? (
@@ -1088,7 +1122,7 @@ export function MessageList({
             ) : m.role === 'user' ? (
               <UserMessage message={m} chatId={chatId} busy={busy} changesAfter={changesAfter[i]} planStart={planStarts[i]} />
             ) : (
-              m.repair ? <RepairLine message={m} /> : <AssistantMessage chatId={chatId} undoChatId={undoChatId} message={m} isLast={i === messages.length - 1} busy={busy} onRetry={onRetry} planInPanel={planInPanel} />
+              m.repair ? <RepairLine message={m} /> : <AssistantMessage chatId={chatId} undoChatId={undoChatId} message={m} isLast={i === messages.length - 1} busy={busy && i === messages.length - 1} catalog={catalog} onRetry={onRetry} planInPanel={planInPanel} />
             )}
             {compaction?.throughMessageId === m.id && <CompactionDivider compaction={compaction} />}
           </Fragment>

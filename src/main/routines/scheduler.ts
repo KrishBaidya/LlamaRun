@@ -60,13 +60,13 @@ export async function runRoutine(routine: Routine): Promise<void> {
     // Its turns deny every question themselves (nobody is watching), and so does what they start.
     const started = chatService.ask(chatId ?? null, routine.prompt, { model: routine.model, turn: { routine: true } })
     chatId = started.chatId
-    if (!routine.chatId) routineStore.update(routine.id, { chatId })
+    if (!routine.chatId) patch(routine.id, { chatId })
     const reply = await started.done
     const status = reply.status === 'done' ? 'done' : reply.status === 'cancelled' ? 'stopped' : 'error'
-    routineStore.update(routine.id, { lastStatus: status })
+    patch(routine.id, { lastStatus: status })
     report(routine, chatId, reply)
   } catch {
-    routineStore.update(routine.id, { lastStatus: 'error' })
+    patch(routine.id, { lastStatus: 'error' })
     if (chatId) takeNotices(chatId)
   } finally {
     running.delete(routine.id)

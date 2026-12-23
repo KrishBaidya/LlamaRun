@@ -16,4 +16,4 @@ packages = ["llamarun"]
 py-modules = ["plugin_host"]
 
 [tool.setuptools.package-data]
-llamarun = ["py.typed"]
+llamarun = ["py.typed", "public_suffix_list.dat"]

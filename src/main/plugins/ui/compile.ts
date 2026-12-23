@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { builtinModules, createRequire } from 'node:module'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import reactPackage from 'react/package.json'
+import tailwindTheme from 'tailwindcss/theme.css?raw'
+import tailwindUtilities from 'tailwindcss/utilities.css?raw'
 import themeCss from '../../../renderer/src/theme-inline.css?raw'
 
 /**
@@ -26,7 +28,7 @@ export const PANEL_MODULES = [
 export const HOST_REACT_ABI = `react@${reactPackage.version}`
 
 /** Bumped when compile options change, so old cached bundles are rebuilt. */
-const COMPILER_VERSION = 2
+const COMPILER_VERSION = 3
 
 /** Files a bundle may carry inline: images, fonts, media, 3D scenes and WebAssembly. */
 const INLINE = [
@@ -131,8 +133,7 @@ async function bundle(folder: string, entry: string, options: CompileOptions): P
       target: 'chrome130',
       jsx: 'automatic',
       minify: !options.dev,
-      sourcemap: 'inline',
-      sourcesContent: !!options.dev,
+      sourcemap: options.dev && 'inline',
       metafile: true,
       logLevel: 'silent',
       // No NODE_PATH, and the plugin's tsconfig is ignored (its "paths" could point anywhere).
@@ -241,15 +242,8 @@ async function utilities(sources: string[]): Promise<string> {
       if (token && token.length < 120 && /^[!-]?[a-z@[]/.test(token)) candidates.add(token)
     }
   }
-  const { compile } = (await import('tailwindcss')) as typeof import('tailwindcss')
-  const load = async (id: string, base: string): Promise<{ path: string; base: string; content: string }> => {
-    const file = id.startsWith('.') ? resolve(base, id) : require_.resolve(id.endsWith('.css') ? id : `${id}.css`)
-    return { path: file, base: dirname(file), content: readFileSync(file, 'utf8') }
-  }
-  const compiler = await compile(
-    `@import "tailwindcss/theme.css" layer(theme);\n@import "tailwindcss/utilities.css" layer(utilities);\n${themeCss}`,
-    { base: __dirname, loadStylesheet: load }
-  )
+  const { compile } = await import('tailwindcss')
+  const compiler = await compile(`@layer theme {\n${tailwindTheme}\n}\n@layer utilities {\n${tailwindUtilities}\n}\n${themeCss}`)
   return compiler.build([...candidates])
 }
 

@@ -31,15 +31,15 @@ describe('globToRegExp', () => {
 })
 
 describe('globFiles', () => {
-  it('finds by name anywhere, newest first, skipping node_modules', () => {
-    const page = globFiles(root, '*.ts')
+  it('finds by name anywhere, newest first, skipping node_modules', async () => {
+    const page = await globFiles(root, '*.ts')
     expect(page.lines).toEqual(['src/deep/util.ts', 'src/app.ts'])
   })
-  it('searches node_modules when the pattern names it', () => {
-    expect(globFiles(root, 'node_modules/**/*.ts').lines).toEqual(['node_modules/pkg/index.ts'])
+  it('searches node_modules when the pattern names it', async () => {
+    expect((await globFiles(root, 'node_modules/**/*.ts')).lines).toEqual(['node_modules/pkg/index.ts'])
   })
-  it('pages', () => {
-    const page = globFiles(root, '*', 1, 2)
+  it('pages', async () => {
+    const page = await globFiles(root, '*', 1, 2)
     expect(page.total).toBe(4)
     expect(page.lines).toHaveLength(2)
     expect(formatPage('Files', page, 1, 'none')).toContain('read on with offset 3')
@@ -47,8 +47,8 @@ describe('globFiles', () => {
 })
 
 describe('listDir', () => {
-  it('puts folders first and shows sizes', () => {
-    const page = listDir(root)
+  it('puts folders first and shows sizes', async () => {
+    const page = await listDir(root)
     expect(page.lines[0]).toBe('node_modules/')
     expect(page.lines[1]).toBe('src/')
     expect(page.lines).toContain('notes.md (43 B)')

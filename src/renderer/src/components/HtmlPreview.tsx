@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useDebounced } from '@/hooks/use-llamarun'
 import { Check, Code2, Copy, Eye, Maximize2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -138,7 +139,9 @@ export function RenderedBlock({
 }
 
 /** An ```html block shown as a live page that grows to fit its content. */
-export function HtmlPreview({ html, code, offline = false }: { html: string; code: ReactNode; offline?: boolean }) {
+export function HtmlPreview({ html: latest, code, offline = false }: { html: string; code: ReactNode; offline?: boolean }) {
+  // A page still being written changes with every token, and each change starts it afresh: wait until it settles.
+  const html = useDebounced(latest, 400)
   return (
     <RenderedBlock label="HTML" source={html} code={code} framed large={<PreviewFrame html={html} fill offline={offline} className="h-full rounded-lg" />}>
       <PreviewFrame html={html} offline={offline} />

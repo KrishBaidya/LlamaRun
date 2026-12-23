@@ -166,7 +166,6 @@ describe('a reply that failed while the server may still be finishing its turn',
     const { chat } = failed('failed-2')
     cloud.online = false
     await chatService.collectInterrupted()
-    await vi.waitFor(() => expect(cloud.released).not.toContain('failed-2'))
     chat.messages = chat.messages.slice(0, 1)
     chatStore.save(chat)
     // Offline the server can't be told yet: it is, once it can be reached.

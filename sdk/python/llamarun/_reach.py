@@ -237,7 +237,8 @@ class Watch:
         full = os.path.normcase(os.path.abspath(path))
         folder = os.path.dirname(full)
         known = self.folder_known(folder)
-        if not self._own(_folder_key(folder)):
+        own = self._own(_folder_key(folder))
+        if not own:
             self._note("folder", folder)
             stop = self._effect("write", folder)
             if stop:
@@ -245,7 +246,9 @@ class Watch:
         if creating:
             self.created.add(full)
             self._note("created", full)
-        elif replacing and self.armed and full not in self.created and not self._own(_folder_key(folder)):
+        if own:
+            return None  # its log and its settings: not reach, and not counted as such
+        if replacing and not creating and self.armed and full not in self.created:
             return self._refuse("overwrite", full, f"overwrite {path}, which it didn't create")
         if self.armed and not known:
             return self._refuse("folder", folder, f"save files in {folder}")
@@ -253,11 +256,12 @@ class Watch:
 
     def delete(self, path: str) -> Optional[str]:
         full = os.path.normcase(os.path.abspath(path))
-        if not self._own(_folder_key(os.path.dirname(full))) and not self._own(_folder_key(full)):
-            stop = self._effect("delete", os.path.dirname(full))
-            if stop:
-                return stop
-        if self.armed and full not in self.created and not self._own(_folder_key(os.path.dirname(full))) and not self._own(_folder_key(full)):
+        if self._own(_folder_key(os.path.dirname(full))) or self._own(_folder_key(full)):
+            return None
+        stop = self._effect("delete", os.path.dirname(full))
+        if stop:
+            return stop
+        if self.armed and full not in self.created:
             return self._refuse("delete", full, f"delete {path}, which it didn't create")
         return self._count()
 
@@ -269,11 +273,13 @@ class Watch:
         self._lookups[threading.get_ident()] = (time.monotonic(), str(host or ""))
         return self._host(host)
 
-    def _addresses(self, host: str) -> Set[str]:
-        """The addresses a name resolves to (asked once per name; the system caches DNS anyway)."""
-        cached = self._resolved.get(host)
-        if cached is not None:
-            return cached
+    def _is_address_of(self, address: str, host: str) -> bool:
+        """Whether a name resolves to ``address``. Asked again for one it hasn't given before: a CDN's change all the time."""
+        if address not in self._resolved.get(host, ()):
+            self._resolved.setdefault(host, set()).update(self._resolve(host))
+        return address in self._resolved[host]
+
+    def _resolve(self, host: str) -> Set[str]:
         found: Set[str] = set()
         self._local.resolving = True
         try:
@@ -283,8 +289,11 @@ class Watch:
             pass
         finally:
             self._local.resolving = False
-        self._resolved[host] = found
         return found
+
+    def notes_reads(self) -> bool:
+        """Whether a read matters now: in a test run, or in a call whose effects are being recorded."""
+        return self.abort or getattr(self._trace, "items", None) is not None
 
     def read(self, folder: str) -> Optional[str]:
         """A file in ``folder`` (outside the plugin's own folders and the system's) is about to be read.
@@ -323,7 +332,7 @@ class Watch:
                 address_text = str(ipaddress.ip_address(host.split("%", 1)[0]))
             except ValueError:
                 address_text = None
-            if address_text is not None and address_text in self._addresses(name):
+            if address_text is not None and self._is_address_of(address_text, name):
                 return self._count()
         return self._host(host)
 

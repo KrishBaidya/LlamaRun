@@ -329,6 +329,10 @@ function AvailableServers() {
   // New search: show what is already cached for it, fetch otherwise.
   useEffect(() => {
     directory.query = search
+    // An answer still on its way is for the search before this one.
+    requestId.current++
+    setLoading(false)
+    setRefreshing(false)
     const cached = directory.results.get(search)
     setState(cached ?? null)
     setError(null)

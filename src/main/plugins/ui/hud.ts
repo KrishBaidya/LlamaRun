@@ -164,7 +164,9 @@ class HudHost {
     if (empty) {
       // Let the cards fade out before hiding the window.
       this.hideTimer = setTimeout(() => {
-        if (!win.isDestroyed()) win.hide()
+        if (win.isDestroyed()) return
+        win.hide()
+        this.setInteractive(false)
       }, 400)
     } else {
       this.place(win)

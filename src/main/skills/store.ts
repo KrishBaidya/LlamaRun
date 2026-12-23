@@ -6,12 +6,12 @@ import { homedir } from 'node:os'
 import { delimiter, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import type { SkillInfo, SkillLocation, SlashCommand } from '@shared/types'
 import { askApproval } from '../assistant/approval'
+import { killTree } from '../assistant/processes'
 import { readJson } from '../jsonFile'
 import { pythonExecutable, userDataPath } from '../paths'
+import { pipInstall } from '../python'
 import { settings } from '../settings'
 import { parseFrontMatter } from './frontMatter'
-
-export { parseFrontMatter } from './frontMatter'
 
 /**
  * Where skills are installed: the cross-agent folder from the Agent Skills
@@ -91,22 +91,6 @@ export function missingPackage(stderr: string): string | null {
   return PIP_NAMES[top] ?? top
 }
 
-/** pip install into <folder>/.deps with the bundled Python; prebuilt wheels only, like plugin installs. */
-function pipInstall(folder: string, packages: string[]): Promise<{ ok: boolean; output: string }> {
-  return new Promise((done) => {
-    const proc = spawn(
-      pythonExecutable(),
-      ['-s', '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--only-binary=:all:', '--target', join(folder, '.deps'), ...packages],
-      { windowsHide: true, env: { ...process.env, PYTHONNOUSERSITE: '1' } }
-    )
-    let output = ''
-    proc.stdout.on('data', (d) => (output += d))
-    proc.stderr.on('data', (d) => (output += d))
-    proc.on('error', (e) => done({ ok: false, output: e.message }))
-    proc.on('close', (code) => done({ ok: code === 0, output: output.trim().split('\n').slice(-5).join('\n') }))
-  })
-}
-
 /** A skill's name as a /command: lowercase, with hyphens for spaces. */
 export function commandName(name: string): string {
   return name.trim().toLowerCase().replace(/[^a-z0-9_:.-]+/g, '-').replace(/^-+|-+$/g, '') || 'skill'
@@ -140,7 +124,28 @@ export function cut(text: string, limit = MAX_READ_CHARS): string {
   return text.length <= limit ? text : `${text.slice(0, limit)}\n…[truncated ${text.length - limit} characters]`
 }
 
-/** Installed skills: Skills/<id>/SKILL.md, read fresh each time (they are small and few). */
+/** Reads a small file through `parse`, again only once it has changed on disk. */
+function cachedRead<T>(parse: (path: string) => T): (path: string) => T | null {
+  const cache = new Map<string, { stamp: string; value: T }>()
+  return (path) => {
+    const st = statSync(path, { throwIfNoEntry: false })
+    if (!st) {
+      cache.delete(path)
+      return null
+    }
+    const stamp = `${st.mtimeMs}:${st.size}`
+    const known = cache.get(path)
+    if (known?.stamp === stamp) return known.value
+    const value = parse(path)
+    cache.set(path, { stamp, value })
+    return value
+  }
+}
+
+const readHeader = cachedRead((file) => parseFrontMatter(readFileSync(file, 'utf8')).data)
+const readMeta = cachedRead((file) => readJson<SkillMeta>(file, {}))
+
+/** Installed skills: Skills/<id>/SKILL.md, looked up again each time (other apps write to these folders too). */
 class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
   /** The skills/ folders of turned-on plugins (set by the plugin host). */
   private pluginRoots: () => { dir: string; plugin: string }[] = () => []
@@ -158,11 +163,12 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
       if (!existsSync(dir)) continue
       for (const id of readdirSync(dir)) {
         const folder = join(dir, id)
-        const file = join(folder, 'SKILL.md')
-        if (skills.has(id) || !existsSync(file)) continue
-        const { data } = parseFrontMatter(readFileSync(file, 'utf8'))
-        const meta = readJson<SkillMeta>(join(folder, SKILL_META), {})
-        const files = listFiles(folder)
+        const data = skills.has(id) ? null : readHeader(join(folder, 'SKILL.md'))
+        if (!data) continue
+        const meta = readMeta(join(folder, SKILL_META)) ?? {}
+        // Walking the folder is the slow part, and most uses of the list never look at the files.
+        let found: string[] | undefined
+        const files = (): string[] => (found ??= listFiles(folder))
         const name = data.name || id
         skills.set(id, {
           id,
@@ -181,9 +187,15 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
           source: meta.source,
           installedAt: meta.installedAt,
           requirementsError: meta.requirementsError,
-          scripts: files.filter((f) => extname(f).toLowerCase() === '.py'),
-          files,
-          hasRequirements: existsSync(join(folder, 'requirements.txt'))
+          get scripts() {
+            return files().filter((f) => extname(f).toLowerCase() === '.py')
+          },
+          get files() {
+            return files()
+          },
+          get hasRequirements() {
+            return existsSync(join(folder, 'requirements.txt'))
+          }
         })
       }
     }
@@ -305,7 +317,7 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
       if (answer === 'always') this.setTrusted(skill.id, true)
     }
     stillAsked()
-    let result = await this.spawnScript(skill, full, args, stdin)
+    let result = await this.spawnScript(skill, full, args, stdin, signal)
     // Skills written for Claude expect its sandbox's packages (pypdf, openpyxl…). Offer to add the missing one.
     const missing = missingPackage(result.err)
     if (missing) {
@@ -317,16 +329,21 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
       }, signal)
       if (answer !== 'deny') {
         if (answer === 'always') this.setTrusted(skill.id, true)
-        const installed = await pipInstall(skill.folder, [missing])
-        if (!installed.ok) return cut(`${result.text}\n\nInstalling ${missing} failed:\n${installed.output}`, MAX_OUTPUT_CHARS)
+        try {
+          await pipInstall(join(skill.folder, '.deps'), [missing], signal)
+        } catch (err) {
+          const why = (err as Error).message.split('\n').slice(-5).join('\n')
+          return cut(`${result.text}\n\nInstalling ${missing} failed:\n${why}`, MAX_OUTPUT_CHARS)
+        }
         stillAsked()
-        result = await this.spawnScript(skill, full, args, stdin)
+        result = await this.spawnScript(skill, full, args, stdin, signal)
       }
     }
     return result.text
   }
 
-  private spawnScript(skill: SkillInfo, full: string, args: string[], stdin?: string): Promise<{ text: string; err: string }> {
+  private spawnScript(skill: SkillInfo, full: string, args: string[], stdin?: string, signal?: AbortSignal): Promise<{ text: string; err: string }> {
+    if (signal?.aborted) return Promise.reject(new Error('Stopped'))
     const cwd = skillWorkspace()
     mkdirSync(cwd, { recursive: true })
     const paths = [join(skill.folder, '.deps'), skill.folder, process.env.PYTHONPATH].filter(Boolean)
@@ -346,18 +363,27 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
       let out = ''
       let err = ''
       let timedOut = false
+      const stop = (): void => killTree(proc)
       const timer = setTimeout(() => {
         timedOut = true
-        proc.kill()
+        stop()
       }, SCRIPT_TIMEOUT_MS)
-      proc.stdout.on('data', (d) => (out += d))
-      proc.stderr.on('data', (d) => (err += d))
-      proc.on('error', (e) => {
+      signal?.addEventListener('abort', stop, { once: true })
+      const ended = (): void => {
         clearTimeout(timer)
+        signal?.removeEventListener('abort', stop)
+      }
+      proc.stdout.setEncoding('utf8').on('data', (d: string) => (out += d))
+      proc.stderr.setEncoding('utf8').on('data', (d: string) => (err += d))
+      // A script that ends without reading its input closes the pipe: not an error.
+      proc.stdin.on('error', () => {})
+      proc.on('error', (e) => {
+        ended()
         fail(e)
       })
       proc.on('close', (code) => {
-        clearTimeout(timer)
+        ended()
+        if (signal?.aborted) return fail(new Error('Stopped'))
         const parts = [`exit code: ${code}`]
         if (out.trim()) parts.push(`stdout:\n${out.trim()}`)
         if (err.trim()) parts.push(`stderr:\n${err.trim()}`)
@@ -368,12 +394,14 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
     })
   }
 
-  setEnabled(id: string, enabled: boolean): void {
+  setEnabled(ids: string[], enabled: boolean): SkillInfo[] {
     const disabled = { ...settings.get('skillsDisabled') }
-    if (enabled) delete disabled[id]
-    else disabled[id] = true
+    for (const id of ids) {
+      if (enabled) delete disabled[id]
+      else disabled[id] = true
+    }
     settings.set({ skillsDisabled: disabled })
-    this.changed()
+    return this.changed()
   }
 
   /** The user opened the skill here: scripts that came from another computer may now run (asking first, as always). */
@@ -407,8 +435,11 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
     this.setTrusted(id, false)
   }
 
-  changed(): void {
-    this.emit('changed', this.list())
+  /** Tells the app the skills changed, and returns them as they are now. */
+  changed(): SkillInfo[] {
+    const list = this.list()
+    this.emit('changed', list)
+    return list
   }
 
   /**
@@ -423,7 +454,7 @@ class SkillStore extends EventEmitter<{ changed: [SkillInfo[]] }> {
     if (!oneLine) throw new Error('Give the skill a description: it decides when the skill is loaded')
     const folder = join(skillsDir(), id)
     mkdirSync(folder, { recursive: true })
-    writeFileSync(join(folder, 'SKILL.md'), `---\nname: ${id}\ndescription: ${oneLine}\n---\n\n${body.trim()}\n`, 'utf8')
+    writeFileSync(join(folder, 'SKILL.md'), `---\nname: ${id}\ndescription: ${JSON.stringify(oneLine)}\n---\n\n${body.trim()}\n`, 'utf8')
     writeFileSync(join(folder, SKILL_META), JSON.stringify({ source: 'Llama Run', createdBy: 'model', installedAt: Date.now() } satisfies SkillMeta, null, 2))
     this.changed()
     return this.list().find((s) => s.id === id)!

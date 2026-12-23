@@ -23,8 +23,6 @@ class Command:
     icon: str
     run: Callable[[], None]
     aliases: Tuple[str, ...] = ()
-    #: Ends the session or loses unsaved work: Llama Run confirms it first, even when the user picked it.
-    confirm: bool = False
 
 
 def _core(action: str) -> Callable[[], None]:
@@ -35,9 +33,9 @@ COMMANDS: List[Command] = [
     Command("lock", "Lock", "Lock this PC", "lock", _core("lock"), ("lock screen", "lock computer")),
     Command("sleep", "Sleep", "Put this PC to sleep", "moon", _core("sleep"), ("suspend",)),
     Command("hibernate", "Hibernate", "Hibernate this PC", "snowflake", _core("hibernate")),
-    Command("restart", "Restart", "Restart this PC now", "rotate-cw", _core("restart"), ("reboot",), True),
-    Command("shutdown", "Shut down", "Turn this PC off now", "power", _core("shutdown"), ("power off", "turn off"), True),
-    Command("signout", "Sign out", "Sign out of Windows", "log-out", _core("signout"), ("log off", "logout", "log out"), True),
+    Command("restart", "Restart", "Restart this PC now", "rotate-cw", _core("restart"), ("reboot",)),
+    Command("shutdown", "Shut down", "Turn this PC off now", "power", _core("shutdown"), ("power off", "turn off")),
+    Command("signout", "Sign out", "Sign out of Windows", "log-out", _core("signout"), ("log off", "logout", "log out")),
     Command("recycle", "Empty Recycle Bin", "Windows asks before deleting", "trash-2", desktop.empty_recycle_bin, ("empty trash",)),
 ]
 _BY_ID: Dict[str, Command] = {c.id: c for c in COMMANDS}
@@ -109,10 +107,6 @@ def search_commands(query: str, limit: int = 3) -> List[Tuple[float, Command]]:
 
 def search_settings(query: str, limit: int = 3) -> List[Tuple[float, str]]:
     return fuzzy.rank(query, SETTINGS_PAGES, key=lambda name: name, limit=limit, minimum=55)
-
-
-def settings_uri(name: str) -> str:
-    return "ms-settings:" + SETTINGS_PAGES[name]
 
 
 def open_settings(name: str) -> None:

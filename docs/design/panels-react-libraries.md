@@ -1,6 +1,6 @@
 # React libraries and more of Electron in plugin panels
 
-This design was revised after a Codex review of the first proposal. It is built in phases. Phase 1 is in this branch.
+This design was revised after a Codex review of the first proposal. It is built in phases. Phase 1 is built.
 
 ## What changed after the review
 - **LlamaRun never runs npm.** The first proposal ran `npm ci` at install time. That still reads a plugin's `.npmrc`, follows lockfile registries and can pick up the user's registry credentials, and installed Windows builds have no `node` or `npm` anyway. Plugin authors (or Plugin Creator on their machine) install packages themselves. A plugin ships the packages its panels use in its own `node_modules`, and LlamaRun only bundles what is already there.
@@ -8,7 +8,7 @@ This design was revised after a Codex review of the first proposal. It is built 
 - **Permissions get typed scopes**, compared by value on install, update, repair and sync. A permission name alone is not enough: adding a host to `network` has to ask again (phase 2).
 - **The fixes below for problems that already exist** come first.
 
-## Phase 1 (this branch)
+## Phase 1 (built)
 1. **Plugin identity.**
    - Two plugins never share browser storage or a data folder. A plugin's data folder is named after its id (`PluginData/<id>`, lowercase, anything but letters and digits as `-`), as Claude Code names plugin data folders. An id that would share a folder with an installed plugin's (`notes.pro` and `notes_pro`, `Notes` and `notes`) isn't installed. Panels keep the partition name every release has used, so their storage stays; the ids that would share one are the ones refused.
    - Python module names are de-duplicated without regard to case. A module stays with the plugin that had it first, even while that plugin's plugin.json doesn't load.
@@ -34,7 +34,7 @@ This design was revised after a Codex review of the first proposal. It is built 
    - A plugin's `node_modules` now travels with installs, backups and saved versions, so offline rollback keeps its libraries.
    - It is refused if it holds links, native addons (`.node`) or executables, or if it is larger than 200 MB.
 7. **Gaps in the existing Python openers.**
-   - `app.open_url` opens only http and https links, and only when the plugin has the `network` permission.
+   - `app.open_url` opens only http, https and mailto links, and only when the plugin has the `network` permission.
    - `app.open_path` checks containment on the real path, after links are resolved.
 8. **Types.** `sdk/ts/tsconfig.panels.json` is a preset that maps `@llamarun/ui` and `@llamarun/plugin` to the SDK declarations. A plugin that installs `@types/react` and extends the preset gets full IDE types outside the LlamaRun repo.
 

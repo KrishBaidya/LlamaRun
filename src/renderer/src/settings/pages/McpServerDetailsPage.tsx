@@ -11,6 +11,7 @@ import { api } from '@/hooks/use-llamarun'
 import { errorMessage } from '@/lib/utils'
 import { Page } from '../components'
 import { McpConfigDialog } from '../McpConfigDialog'
+import { toast } from 'sonner'
 
 /** The server's README in the app's own theme; it grows with its content and the page scrolls. */
 function ReadmeViewer({ id, repositoryUrl }: { id: string; repositoryUrl?: string }) {
@@ -73,7 +74,12 @@ export function McpServerDetailsPage() {
   }, [id, server])
 
   const install = async (): Promise<void> => {
-    if (server) setConfig(await api.mcp.configFromDirectory(server))
+    if (!server) return
+    try {
+      setConfig(await api.mcp.configFromDirectory(server))
+    } catch (err) {
+      toast.error(errorMessage(err))
+    }
   }
 
   return (

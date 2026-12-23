@@ -5,6 +5,7 @@ import type { PluginViewAppState, PluginViewInit, UiNode } from '@shared/types'
 import { TitleBar } from '@/components/TitleBar'
 import { Toaster } from '@/components/ui/sonner'
 import { applyAppearance, errorMessage } from '@/lib/utils'
+import { loadAllIcons } from '@/plugin-kit/icons'
 import { TreeRenderer, useTreeValues } from '@/plugin-kit/TreeRenderer'
 import { PanelContext, panelStore } from './runtime'
 
@@ -66,7 +67,9 @@ function TsxView({ init }: { init: PluginViewInit }) {
       link.href = init.stylesheet
       document.head.appendChild(link)
     }
-    loadScript(init.bundle!)
+    // A panel can import any icon, so they're there before its code runs.
+    loadAllIcons()
+      .then(() => loadScript(init.bundle!))
       .then(() => {
         const mod = (window as unknown as { __llamarunPanel?: { default?: ComponentType } }).__llamarunPanel
         if (!mod?.default) throw new Error('The panel file must `export default` a React component.')

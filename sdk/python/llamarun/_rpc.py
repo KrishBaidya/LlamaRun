@@ -137,11 +137,3 @@ def set_default_plugin(ctx: Optional[PluginContext]) -> None:
     """Identity used by threads that have none bound. The host runs one plugin per process."""
     global _default
     _default = ctx
-
-
-def bind_plugin(ctx: Optional[PluginContext]) -> contextvars.Token:
-    return _current.set(ctx)
-
-
-def unbind_plugin(token: contextvars.Token) -> None:
-    _current.reset(token)

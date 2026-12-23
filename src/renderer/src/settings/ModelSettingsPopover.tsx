@@ -1,4 +1,5 @@
 import { useEffect, useState, type ComponentType } from 'react'
+import { toast } from 'sonner'
 import { AudioLines, FileText, Gauge, Image, Type, Video } from 'lucide-react'
 import { thinkingChoices, thinkingLabel } from '@shared/thinking'
 import type { ModelContextInfo, ModelInfo, ModelModality, ThinkingChoice } from '@shared/types'
@@ -91,6 +92,10 @@ function About({ model }: { model: ModelInfo }) {
   )
 }
 
+/** The share of the context window a chat may fill before it is compacted (%). */
+const MIN_COMPACT = 50
+const MAX_COMPACT = 95
+
 /**
  * One model's settings: its model card, how hard it thinks by default (a chat
  * can choose its own in the chat box), and its context window and when to
@@ -118,9 +123,10 @@ export function ModelSettingsPopover({ model }: { model: ModelInfo }) {
     const next = { ...(settings?.modelContext ?? {}) }
     const t = Number(tokens)
     const p = Number(percent)
+    if (percent && (p < MIN_COMPACT || p > MAX_COMPACT)) return void toast.error(`Compact at takes ${MIN_COMPACT} to ${MAX_COMPACT}%.`)
     const entry = {
       ...(t > 0 ? { contextTokens: Math.round(t) } : {}),
-      ...(p >= 50 && p <= 95 ? { compactAtPercent: Math.round(p) } : {}),
+      ...(percent ? { compactAtPercent: Math.round(p) } : {}),
       ...(thinking !== DEFAULT && choices.includes(thinking as ThinkingChoice) ? { thinking: thinking as ThinkingChoice } : {})
     }
     if (Object.keys(entry).length) next[model.id] = entry
@@ -151,7 +157,8 @@ export function ModelSettingsPopover({ model }: { model: ModelInfo }) {
           {override?.contextTokens ? `${formatTokens(override.contextTokens)}*` : model.contextWindow ? formatTokens(model.contextWindow) : 'ctx'}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="max-h-[80vh] w-80 overflow-y-auto text-sm" onClick={(e) => e.stopPropagation()}>
+      {/* Clicks and keys stay in here: the model's card under it would take them as picking the model. */}
+      <PopoverContent className="max-h-[80vh] w-80 overflow-y-auto text-sm" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
         <div className="flex flex-col gap-3">
           <div>
             <div className="font-medium">{model.name}</div>

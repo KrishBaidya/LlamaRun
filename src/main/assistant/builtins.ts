@@ -11,7 +11,7 @@ import { describeRoutine, routineStore } from '../routines/store'
 import { MAX_TOOL_RESULT_CHARS } from '../llm/toolPayload'
 import { renderHtml } from './render'
 import * as processes from './processes'
-import { sandboxNote, sandboxOn, spawnSandboxed } from './sandbox'
+import { prepareSandbox, sandboxNote, sandboxOn, spawnSandboxed } from './sandbox'
 import { formatPage, globFiles, grepFiles, listDir, SPILLED } from './search'
 import { webSearch } from './webSearch'
 import { generateImage } from './imageGen'
@@ -239,7 +239,7 @@ const FILE_TOOLS: McpToolInfo[] = [
     'file_grep',
     'Search the text of files under a folder for a regular expression; returns "path:line: text" for each matching line. Binary files and files over 5 MB are skipped.',
     {
-      pattern: { type: 'string', description: 'A JavaScript regular expression, e.g. "TODO|FIXME" or "def \w+\(".' },
+      pattern: { type: 'string', description: 'A JavaScript regular expression, e.g. "TODO|FIXME" or "def \\w+\\(".' },
       path: { type: 'string', description: 'Folder (or file) to search: absolute, or relative to the skill workspace folder. Default: the workspace.' },
       include: { type: 'string', description: 'Only files matching this glob, e.g. "*.py".' },
       ignore_case: { type: 'boolean' },
@@ -296,7 +296,6 @@ const TASK_TOOLS: McpToolInfo[] = [
   )
 ]
 
-/** Scheduled prompts, like Hermes' cron and OpenCode's /schedule. */
 /** In a routine's run: the way it reaches the user, who isn't watching. */
 const NOTIFY_TOOLS: McpToolInfo[] = [
   tool(
@@ -307,6 +306,7 @@ const NOTIFY_TOOLS: McpToolInfo[] = [
   )
 ]
 
+/** Scheduled prompts, like Hermes' cron and OpenCode's /schedule. */
 const ROUTINE_TOOLS: McpToolInfo[] = [
   tool(
     'routine_create',
@@ -442,21 +442,21 @@ export function htmlToText(html: string): string {
     .trim()
 }
 
-async function webFetch(target: string): Promise<string> {
+async function webFetch(target: string, signal?: AbortSignal): Promise<string> {
   const url = new URL(/^https?:\/\//.test(target) ? target : `https://${target}`)
   const repo = url.hostname === 'github.com' ? url.pathname.split('/').filter(Boolean) : []
   // A repository (or folder) page: its README, as Markdown.
   if (repo.length === 2 || (repo.length > 3 && repo[2] === 'tree')) {
     const [owner, name, , ref, ...path] = repo
     const api = `https://api.github.com/repos/${owner}/${name}/readme${path.length ? `/${path.join('/')}` : ''}${ref ? `?ref=${ref}` : ''}`
-    const res = await fetch(api, { headers: { Accept: 'application/vnd.github.raw', 'User-Agent': 'LlamaRun' } })
+    const res = await fetch(api, { headers: { Accept: 'application/vnd.github.raw', 'User-Agent': 'LlamaRun' }, signal })
     if (res.ok) return cut(`README of ${url.href}:\n\n${await res.text()}`, MAX_PAGE_CHARS)
   }
   if (url.hostname === 'github.com' && repo[2] === 'blob') {
     url.hostname = 'raw.githubusercontent.com'
     url.pathname = `/${[...repo.slice(0, 2), ...repo.slice(3)].join('/')}`
   }
-  const res = await fetch(url, { headers: { 'User-Agent': 'LlamaRun' }, redirect: 'follow' })
+  const res = await fetch(url, { headers: { 'User-Agent': 'LlamaRun' }, redirect: 'follow', signal })
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url.href}`)
   const type = res.headers.get('content-type') ?? ''
   const body = await res.text()
@@ -595,16 +595,21 @@ async function readFile(pathArg: string, context: ToolContext, offsetArg?: unkno
     // Only replies still running need theirs.
     if (recentReads.size > 20) recentReads.delete(recentReads.keys().next().value!)
   }
-  if (reads?.get(key) === state) return result(`${path} is unchanged since you read it earlier in this reply.`)
-  reads?.set(key, state)
+  // Said once: asked again, it reads in full, for a sub-agent that never saw the first read or once that result was cleared.
+  if (reads?.get(key) === state) {
+    reads.delete(key)
+    return result(`${path} is unchanged since you read it earlier in this reply. If you no longer have its text, call this again.`)
+  }
   const bytes = readFileSync(path)
   const type = IMAGE_TYPES[extname(path).toLowerCase()]
   if (type) {
     const image = nativeImage.createFromBuffer(bytes)
     if (image.isEmpty()) throw new Error(`${path} is not an image Llama Run can open`)
+    reads?.set(key, state)
     return imageResult(`${path}: image`, image, type === 'image/jpeg')
   }
   const { text, pages } = await documentText(path, '', bytes)
+  reads?.set(key, state)
   return result(numbered(pages ? `${path} (${pages} pages)` : path, text, offset, limit))
 }
 
@@ -651,12 +656,12 @@ async function searchTool(name: string, args: Record<string, unknown>, context: 
   const offset = offsetOf(args)
   if (name === 'file_list') {
     const dir = await searchRoot(args, context)
-    return result(formatPage(dir, listDir(dir, offset, SEARCH_PAGE), offset, `${dir} is empty.`))
+    return result(formatPage(dir, await listDir(dir, offset, SEARCH_PAGE), offset, `${dir} is empty.`))
   }
   if (name === 'file_glob') {
     const root = await searchRoot(args, context)
     const pattern = str(args, 'pattern')
-    return result(formatPage(`Files matching ${pattern} in ${root}, newest first`, globFiles(root, pattern, offset, SEARCH_PAGE), offset, `No files match ${pattern} in ${root}.`))
+    return result(formatPage(`Files matching ${pattern} in ${root}, newest first`, await globFiles(root, pattern, offset, SEARCH_PAGE), offset, `No files match ${pattern} in ${root}.`))
   }
   const root = await searchRoot(args, context, true)
   const pattern = str(args, 'pattern')
@@ -671,13 +676,12 @@ async function searchTool(name: string, args: Record<string, unknown>, context: 
   return result(formatPage(`Lines matching /${pattern}/ in ${root}`, page, offset, `Nothing matches /${pattern}/ in ${root}.`))
 }
 
-async function editFile(args: Record<string, unknown>, context: ToolContext): Promise<McpToolResult> {
-  const path = resolve(baseOf(context), str(args, 'path').trim())
-  if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`${path} does not exist`)
-  let from = typeof args.old_string === 'string' ? args.old_string : ''
-  let to = typeof args.new_string === 'string' ? args.new_string : ''
-  if (!from) throw new Error('old_string is empty; use write_file for a new file')
-  const text = readFileSync(path, 'utf8')
+/** What an edit makes of the file as it is now: its new text, where the first change is and how many there are. Throws when it can't be made. */
+function applyEdit(path: string, from: string, to: string, all: boolean): { edited: string; to: string; at: number; count: number } {
+  const bytes = readFileSync(path)
+  const text = bytes.toString('utf8')
+  // Written back as UTF-8, a file in another encoding would lose every character that isn't plain ASCII.
+  if (!Buffer.from(text, 'utf8').equals(bytes)) throw new Error(`${path} isn't UTF-8 text, so edit_file would damage it. Change it with run_command in its own encoding.`)
   // Models write \n; Windows files often have \r\n.
   if (!text.includes(from) && text.includes('\r\n') && text.includes(from.replace(/\r?\n/g, '\r\n'))) {
     from = from.replace(/\r?\n/g, '\r\n')
@@ -685,10 +689,22 @@ async function editFile(args: Record<string, unknown>, context: ToolContext): Pr
   }
   const count = text.split(from).length - 1
   if (!count) throw new Error(`old_string is not in ${path}. Read the file again and copy the text exactly.`)
-  if (count > 1 && args.replace_all !== true) throw new Error(`old_string appears ${count} times in ${path}. Add surrounding text to make it unique, or set replace_all.`)
-  await approveFile(path, true, context.chatId, false, context.project, context.signal)
+  if (count > 1 && !all) throw new Error(`old_string appears ${count} times in ${path}. Add surrounding text to make it unique, or set replace_all.`)
   const at = text.indexOf(from)
-  const edited = args.replace_all === true ? text.split(from).join(to) : text.slice(0, at) + to + text.slice(at + from.length)
+  return { edited: all ? text.split(from).join(to) : text.slice(0, at) + to + text.slice(at + from.length), to, at, count }
+}
+
+async function editFile(args: Record<string, unknown>, context: ToolContext): Promise<McpToolResult> {
+  const path = resolve(baseOf(context), str(args, 'path').trim())
+  if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`${path} does not exist`)
+  const from = typeof args.old_string === 'string' ? args.old_string : ''
+  if (!from) throw new Error('old_string is empty; use write_file for a new file')
+  const edit = (): ReturnType<typeof applyEdit> => applyEdit(path, from, typeof args.new_string === 'string' ? args.new_string : '', args.replace_all === true)
+  // An edit that can't be made fails before the user is asked about it.
+  edit()
+  await approveFile(path, true, context.chatId, false, context.project, context.signal)
+  // Made on the file as it is now: another edit, or the user, may have changed it while the question was open.
+  const { edited, to, at, count } = edit()
   recordChange(context.chatId, context.messageId, path)
   writeFileSync(path, edited, 'utf8')
   // The first change with a few lines either side, so the model sees it landed without reading the file again.
@@ -840,7 +856,7 @@ export async function approveCommand(command: string, cwd: string, chatId: strin
   if (answer === 'deny') throw new Error('The user denied this command. Ask them how to continue.')
   // Saying yes for good or for the chat lets it write in those folders for the rest of the chat.
   if ((answer === 'always' || answer === 'chat') && chatId && known.length) allowFolders(chatId, known.map((w) => dirname(w)))
-  if (answer === 'always' && proposed.length) settings.set({ commandRules: [...rules, ...proposed.map((pattern) => ({ pattern, effect: 'allow' as const }))] })
+  if (answer === 'always' && proposed.length) settings.set({ commandRules: [...commandRules(), ...proposed.map((pattern) => ({ pattern, effect: 'allow' as const }))] })
   if (answer === 'chat' && chatId) chatRules.set(chatId, [...(chatRules.get(chatId) ?? []), ...proposed])
 }
 
@@ -853,8 +869,9 @@ async function runCommand(command: string, cwdArg?: string, chatId?: string, bac
   // Sandboxed, a command may change files only in the workspace and the chat's folder.
   const writable = sandboxOn() ? [...new Set([skillWorkspace(), base])] : undefined
   await approveCommand(command, cwd, chatId, background, writable, base, signal)
+  if (writable) await prepareSandbox(writable)
   if (background) {
-    const p = processes.startBackground(chatId!, command, cwd, commandEnv(), writable)
+    const p = processes.startBackground(chatId!, command, cwd, commandEnv(), Boolean(writable))
     // A moment for it to fail fast or print its first lines (a URL, a port).
     await new Promise((r) => setTimeout(r, 1500))
     return `Started ${p.id} in the background. ${processes.output(chatId, p.id)}`
@@ -866,7 +883,7 @@ async function runCommand(command: string, cwdArg?: string, chatId?: string, bac
   if (signal?.aborted) throw new Error('Stopped')
   // It runs until it ends, however long that takes; stopping the reply ends it (and what it started).
   return new Promise((done, fail) => {
-    const proc = writable ? spawnSandboxed(command, cwd, commandEnv(), writable) : spawn(shell, args, { cwd, windowsHide: true, env: commandEnv() })
+    const proc = writable ? spawnSandboxed(command, cwd, commandEnv()) : spawn(shell, args, { cwd, windowsHide: true, env: commandEnv() })
     let out = ''
     let stopped = false
     const stop = (): void => {
@@ -874,15 +891,17 @@ async function runCommand(command: string, cwdArg?: string, chatId?: string, bac
       processes.killTree(proc)
     }
     signal?.addEventListener('abort', stop, { once: true })
-    proc.stdout?.on('data', (d) => (out += d))
-    proc.stderr?.on('data', (d) => (out += d))
+    // Decoded as a stream: a character split over two chunks stays one.
+    proc.stdout?.setEncoding('utf8').on('data', (d: string) => (out += d))
+    proc.stderr?.setEncoding('utf8').on('data', (d: string) => (out += d))
     proc.on('error', (e) => {
       signal?.removeEventListener('abort', stop)
       fail(e)
     })
     proc.on('close', (code) => {
       signal?.removeEventListener('abort', stop)
-      done(cut(`exit code: ${code}\n${out.trim()}${stopped ? '\n(stopped)' : ''}`, MAX_OUTPUT_CHARS))
+      // All of it: a long result is saved to a file and shown as its start and end (chats/spill.ts).
+      done(`exit code: ${code}\n${out.trim()}${stopped ? '\n(stopped)' : ''}`)
     })
     proc.stdin?.end()
   })
@@ -998,7 +1017,7 @@ export async function callBuiltinTool(name: string, args: Record<string, unknown
       case 'web_search':
         return result(await webSearch(str(args, 'query'), await auth.validToken()))
       case 'web_fetch':
-        return result(await webFetch(str(args, 'url')))
+        return result(await webFetch(str(args, 'url'), context.signal))
       case 'read_file':
         return await readFile(str(args, 'path'), context, args.offset, args.limit)
       case 'write_file':

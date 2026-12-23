@@ -3,16 +3,18 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { userData } from './helpers'
 
-const { encodeCommand, spawnSandboxed } = await import('../src/main/assistant/sandbox')
+const { encodeCommand, prepareSandbox, spawnSandboxed } = await import('../src/main/assistant/sandbox')
 
-const run = (command: string, cwd: string, writable: string[]): Promise<{ code: number | null; out: string }> =>
-  new Promise((done) => {
-    const p = spawnSandboxed(command, cwd, process.env, writable)
+const run = async (command: string, cwd: string, writable: string[]): Promise<{ code: number | null; out: string }> => {
+  await prepareSandbox(writable)
+  return new Promise((done) => {
+    const p = spawnSandboxed(command, cwd, process.env)
     let out = ''
     p.stdout?.on('data', (d) => (out += d))
     p.stderr?.on('data', (d) => (out += d))
     p.on('close', (code) => done({ code, out }))
   })
+}
 
 describe('sandboxed command encoding', () => {
   it('encodes commands for -EncodedCommand', () => {

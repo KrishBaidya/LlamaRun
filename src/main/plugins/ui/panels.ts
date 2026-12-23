@@ -3,6 +3,7 @@ import { basename, join, normalize, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, net, screen, session, shell, systemPreferences, type WebContents } from 'electron'
 import type { PluginViewAppState, PluginViewInit, UiNode } from '@shared/types'
+import { localeArguments } from '../../locale'
 import { iconPath, userDataPath } from '../../paths'
 import { appearance, chromeOptions, materialOptions, trackThemeForTitlebar } from '../../windows/load'
 import { aumidFor, commandLine, driftOf, fitBounds, pluginApps, withoutDrift, type AppBounds, type AppPanelHint } from '../apps'
@@ -14,7 +15,6 @@ import { addViewed, viewerResponse } from './viewer'
 import { opensAsDocument } from '../permissions'
 
 const ORIGIN = `${PANEL_SCHEME}://view`
-
 
 export interface PanelPlugin {
   id: string
@@ -42,6 +42,8 @@ interface PanelEntry {
   untrack?: () => void
   /** How much bigger Windows made it than asked (its frame), taken off saved bounds so they don't creep. */
   drift?: AppBounds
+  /** Settles once its TSX panel is compiled, or has failed to. */
+  compiling?: Promise<void>
 }
 
 type EventSender = (pluginId: string, viewId: string, event: string, payload: unknown, handler?: string) => Promise<unknown>
@@ -223,6 +225,17 @@ async function compileFor(entry: PanelEntry): Promise<void> {
   const forPlugin = compiled.get(entry.plugin.id) ?? new Map<string, CompiledPanel>()
   forPlugin.set(name, result)
   compiled.set(entry.plugin.id, forPlugin)
+}
+
+/** Compiles the entry's TSX panel, if it has one. What went wrong is shown in the window. */
+async function compile(entry: PanelEntry): Promise<void> {
+  if (!entry.tsx) return
+  entry.error = undefined
+  try {
+    await compileFor(entry)
+  } catch (err) {
+    entry.error = (err as Error).message
+  }
 }
 
 function appStateFor(entry: PanelEntry): PluginViewAppState {
@@ -434,6 +447,7 @@ export async function openPanel(plugin: PanelPlugin, params: Record<string, unkn
     webPreferences: {
       session: pluginSession(plugin.id),
       preload: join(__dirname, '../preload/pluginView.js'),
+      additionalArguments: localeArguments(),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -451,6 +465,8 @@ export async function openPanel(plugin: PanelPlugin, params: Record<string, unkn
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   win.webContents.on('will-attach-webview', (e) => e.preventDefault())
+  // A page that objects to closing (an editor with unsaved text) closes anyway: it never holds up quitting.
+  win.webContents.on('will-prevent-unload', (e) => e.preventDefault())
 
   const entry: PanelEntry = {
     plugin,
@@ -481,14 +497,9 @@ export async function openPanel(plugin: PanelPlugin, params: Record<string, unkn
     }
   })
 
-  if (entry.tsx) {
-    try {
-      await compileFor(entry)
-    } catch (err) {
-      entry.error = (err as Error).message
-    }
-  }
-  if (!win.isDestroyed()) await win.loadURL(shellUrl())
+  // The page loads while the panel compiles (or its cached bundle is checked); its init call waits for the bundle.
+  entry.compiling = compile(entry)
+  await Promise.all([entry.compiling, win.loadURL(shellUrl())])
 }
 
 function send(entry: PanelEntry | undefined, channel: string, payload: unknown): void {
@@ -540,6 +551,7 @@ export function closePanel(pluginId: string, viewId: string): void {
 }
 
 export function closePluginPanels(pluginId: string): void {
+  compiled.delete(pluginId)
   generation.set(pluginId, (generation.get(pluginId) ?? 0) + 1)
   for (const entry of [...panels.values()]) if (entry.plugin.id === pluginId) closePanel(pluginId, entry.viewId)
 }
@@ -551,12 +563,7 @@ export async function reloadPluginPanels(pluginId: string, plugin?: PanelPlugin)
   for (const entry of panels.values()) {
     if (entry.plugin.id !== pluginId || !entry.tsx) continue
     if (plugin) entry.plugin = plugin
-    entry.error = undefined
-    try {
-      await compileFor(entry)
-    } catch (err) {
-      entry.error = (err as Error).message
-    }
+    await compile(entry)
     if (!entry.win.isDestroyed()) entry.win.webContents.reload()
   }
 }
@@ -611,7 +618,13 @@ export function registerPanelIpc(onEvent: EventSender, actions: PanelAppActions)
     }
     actions.notify(entry.plugin.id, String(title ?? '').slice(0, 200), String(body ?? '').slice(0, 1000))
   })
-  ipcMain.handle('pluginView:init', (e) => initFor(entryFor(e.sender)))
+  ipcMain.handle('pluginView:init', async (e) => {
+    const entry = entryFor(e.sender)
+    // The theme goes ahead, for the spinner shown while the panel compiles.
+    send(entry, 'pluginView:appearance', appearance())
+    await entry.compiling
+    return initFor(entry)
+  })
   ipcMain.handle('pluginView:event', (e, event: unknown, payload: unknown, handler: unknown) => {
     const entry = entryFor(e.sender)
     if (typeof event !== 'string' || !event || (event.startsWith('$') && event !== '$callback')) {

@@ -56,10 +56,10 @@ export function ClaudePlugins() {
       .catch((err) => toast.error(errorMessage(err)))
       .finally(() => setBusy(false))
   }
-  const cancel = (): void => {
-    if (staged) void api.bundles.cancel(staged.token)
-    setStaged(null)
-  }
+  const cancel = (): void => setStaged(null)
+  // A download that wasn't installed is thrown away: cancelled, or the page left. (After an install there is nothing to cancel.)
+  const token = staged?.token
+  useEffect(() => () => void (token && api.bundles.cancel(token)), [token])
 
   return (
     <Card>

@@ -41,7 +41,10 @@ describe('Telegram', () => {
     )
     expect(events.message).toHaveBeenCalledWith({ peer: '42', name: 'Krish', username: 'krish' }, 'hello', {})
     expect(events.message).toHaveBeenCalledTimes(1)
-    expect(events.answer).toHaveBeenCalledWith('ap1', 'deny')
+    expect(events.answer).toHaveBeenCalledWith('42', 'ap1', 'deny')
+    // One answer per question: its other buttons end with it.
+    await tg.handle([{ update_id: 8, callback_query: { id: 'q2', data: keyboard.inline_keyboard[0][0].callback_data } }], events)
+    expect(events.answer).toHaveBeenCalledTimes(1)
     // The / menu is set for that one chat, not for everyone who opens the bot.
     await tg.setCommands([{ command: 'new', description: 'x' }], '42')
     expect(calls.find((c) => c.method === 'setMyCommands')).toEqual({ method: 'setMyCommands', body: { commands: [{ command: 'new', description: 'x' }], scope: { type: 'chat', chat_id: 42 } } })
@@ -196,7 +199,6 @@ describe('the channel hub', () => {
   const port = {
     ask: vi.fn(async (_chatId: string | undefined, text: string) => ({ chatId: 'chat-9', done: Promise.resolve({ status: 'done', content: `You said: ${text}` }) })),
     busy: vi.fn(() => false),
-    queue: vi.fn(),
     stop: vi.fn(),
     compact: vi.fn(async () => undefined),
     usage: () => '1,000 tokens',
@@ -321,7 +323,6 @@ describe('the channel hub', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(sent.at(-1)!.text).toContain('Queued')
     expect(port.ask).not.toHaveBeenCalled()
-    expect(port.queue).not.toHaveBeenCalled()
     port.busy.mockReturnValue(false)
     await run
     expect(port.ask).toHaveBeenLastCalledWith('chat-9', 'and this', 'Telegram', { attachments: [expect.objectContaining({ kind: 'image' })] })

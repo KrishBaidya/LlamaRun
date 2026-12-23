@@ -9,14 +9,13 @@ background and cached, so searching never waits on it.
 from __future__ import annotations
 
 import json
-import threading
-import time
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
 from llamarun import app as _app
 
 from . import fuzzy
+from .background import BackgroundList
 
 REFRESH_SECONDS = 15 * 60
 
@@ -67,55 +66,16 @@ def launch(app: App) -> None:
     _app.launch_app(app.app_id)
 
 
-class AppIndex:
-    """The cached app list, refreshed in the background."""
+class AppIndex(BackgroundList[App]):
+    """The installed apps."""
 
     def __init__(self, load: Callable[[], List[App]] = read_start_apps, *, cached: Optional[List[App]] = None,
                  on_update: Optional[Callable[[List[App]], None]] = None) -> None:
-        self._load = load
-        self._apps: List[App] = list(cached or [])
-        self._on_update = on_update
-        self._lock = threading.Lock()
-        self._loading = False
-        self._thread: Optional[threading.Thread] = None
-        self._loaded_at = 0.0
-
-    @property
-    def apps(self) -> List[App]:
-        return self._apps
-
-    def refresh(self, *, wait: bool = False) -> None:
-        with self._lock:
-            if self._loading:
-                if wait and self._thread is not None:
-                    self._thread.join()
-                return
-            self._loading = True
-
-        def run() -> None:
-            try:
-                apps = self._load()
-                if apps:
-                    self._apps = apps
-                    if self._on_update:
-                        self._on_update(apps)
-            finally:
-                self._loaded_at = time.monotonic()
-                self._loading = False
-
-        if wait:
-            run()
-        else:
-            self._thread = threading.Thread(target=run, name="quick-launch-apps", daemon=True)
-            self._thread.start()
-
-    def refresh_if_stale(self) -> None:
-        if not self._loading and time.monotonic() - self._loaded_at > REFRESH_SECONDS:
-            self.refresh()
+        super().__init__(lambda: load() or None, name="quick-launch-apps", stale_after=REFRESH_SECONDS, items=cached, on_update=on_update)
 
     def search(self, query: str, limit: int = 8) -> List[tuple]:
         self.refresh_if_stale()
-        return fuzzy.rank(query, self._apps, key=lambda a: a.name, limit=limit, minimum=30)
+        return fuzzy.rank(query, self.items, key=lambda a: a.name, limit=limit, minimum=30)
 
     def find(self, name: str) -> Optional[App]:
         best = self.search(name, limit=1)

@@ -212,8 +212,8 @@ export async function runCode(args: Record<string, unknown>, tools: ToolBridge, 
         killTree(proc)
       }
       context.signal?.addEventListener('abort', stop, { once: true })
-      proc.stdout.on('data', (d) => (out += d))
-      proc.stderr.on('data', (d) => (err += d))
+      proc.stdout.setEncoding('utf8').on('data', (d: string) => (out += d))
+      proc.stderr.setEncoding('utf8').on('data', (d: string) => (err += d))
       proc.on('error', (e) => {
         clearTimeout(timer)
         context.signal?.removeEventListener('abort', stop)

@@ -146,18 +146,18 @@ describe('earlier plugin versions', () => {
     const folder = install('kept_versions', '1.0.0')
     for (const v of ['1.0.0', '1.1.0', '1.2.0', '1.3.0']) {
       writeFileSync(join(folder, 'plugin.json'), JSON.stringify(manifest(v)))
-      backupVersion('kept_versions', folder)
+      await backupVersion('kept_versions', folder)
       await new Promise((r) => setTimeout(r, 15))
     }
     expect(listVersions('kept_versions').map((v) => v.version)).toEqual(['1.3.0', '1.2.0', '1.1.0'])
   })
 
-  it('replace a folder’s files but keep its installed packages', () => {
+  it('replace a folder’s files but keep its installed packages', async () => {
     const folder = install('replaced')
     const source = join(pluginsDir(), '..', 'replacement')
     mkdirSync(source, { recursive: true })
     writeFileSync(join(source, 'plugin.json'), JSON.stringify(manifest('2.0.0')))
-    replaceFolder(folder, source)
+    await replaceFolder(folder, source)
     expect(existsSync(join(folder, 'word_count.py'))).toBe(false)
     expect(existsSync(join(folder, '.deps', 'kept.txt'))).toBe(true)
   })

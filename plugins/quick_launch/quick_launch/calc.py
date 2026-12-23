@@ -32,20 +32,35 @@ _BINOPS = {
 }
 _UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 _MAX_POWER = 10_000
+_MAX_BITS = 14_000  # about 4,200 digits: Python writes out no whole number longer than 4,300
 
 
 class CalcError(ValueError):
     pass
 
 
+def _join_thousands(text: str) -> str:
+    """``1,000,000`` as ``1000000``, but not in ``max(5,100)``, where a comma separates two numbers."""
+    out, separates = [], []
+    for i, ch in enumerate(text):
+        if ch == "(":
+            separates.append(text[:i].rstrip().endswith(("min", "max")))
+        elif ch == ")" and separates:
+            separates.pop()
+        elif ch == "," and not any(separates) and text[i - 1:i].isdigit() and re.match(r"\d{3}\b", text[i + 1:]):
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
 def _prepare(text: str) -> str:
     s = text.strip().lower()
     s = s.replace("×", "*").replace("÷", "/").replace("−", "-").replace("^", "**")
-    s = re.sub(r"(?<=\d),(?=\d{3}\b)", "", s)  # 1,000,000
+    s = _join_thousands(s)
     s = re.sub(r"(\d+(?:\.\d+)?)\s*%\s*of\s+", r"(\1/100)*", s)  # 15% of 80
     s = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(.a-z])", r"(\1/100)", s)  # 20%, but 7 % 2 stays modulo
     s = re.sub(r"(\d+)\s*!", r"fact(\1)", s)
-    s = re.sub(r"(\d)\s*(\(|pi\b|e\b|sqrt|[a-z]{2,}\()", r"\1*\2", s)  # 2pi, 3(4+1)
+    s = re.sub(r"(?<![a-z\d.])(\d[\d.]*)\s*(\(|pi\b|e\b|sqrt|[a-z]{2,}\()", r"\1*\2", s)  # 2pi, 3(4+1), but not log10(5)
     return s
 
 
@@ -58,7 +73,7 @@ def _eval(node: ast.AST) -> float:
         return _CONSTS[node.id]
     if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
         left, right = _eval(node.left), _eval(node.right)
-        if isinstance(node.op, ast.Pow) and abs(right) > _MAX_POWER:
+        if isinstance(node.op, ast.Pow) and (abs(right) > _MAX_POWER or (isinstance(left, int) and abs(left) > 1 and right * math.log2(abs(left)) > _MAX_BITS)):
             raise CalcError("That power is too large")
         return _BINOPS[type(node.op)](left, right)
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY:
@@ -73,7 +88,7 @@ def _eval(node: ast.AST) -> float:
 
 def evaluate(text: str) -> float:
     """The value of an arithmetic expression; raises :class:`CalcError` if it isn't one."""
-    s = _prepare(text)
+    s = _prepare(text) if len(text) <= 300 else ""
     if not s or len(s) > 300:
         raise CalcError("Not a calculation")
     try:
@@ -86,6 +101,8 @@ def evaluate(text: str) -> float:
         raise CalcError(str(exc) or "Can't calculate that") from exc
     if isinstance(value, complex) or (isinstance(value, float) and (math.isnan(value) or math.isinf(value))):
         raise CalcError("Can't calculate that")
+    if isinstance(value, int) and value.bit_length() > _MAX_BITS:
+        raise CalcError("That number is too long")
     return value
 
 

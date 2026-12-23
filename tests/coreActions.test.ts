@@ -262,6 +262,23 @@ describe('the Windows calls plugins once made with native code', () => {
     for (const a of ALL) expect(decide(a, 'user').effect).toBe('run')
   })
 
+  it('asks the model before Windows contacts another computer to draw an icon', async () => {
+    const link = file('photo.png')
+    const f = fakes({ answer: 'deny', real: { [link]: '\\\\host\\share\\photo.png' } })
+    for (const target of ['\\\\host\\share\\a.exe', link]) {
+      await expect(performAction({ kind: 'shell_icon', target }, { caller: 'model', chatId: 'c1' }, f.deps), target).rejects.toThrow(/didn't allow/)
+    }
+    expect(f.desktop).toEqual([])
+    await performAction({ kind: 'shell_icon', target: file('a.exe') }, { caller: 'model', chatId: 'c1' }, f.deps)
+    expect(f.desktop).toHaveLength(1)
+  })
+
+  it('says so when a program could not be started', async () => {
+    const f = fakes()
+    f.deps.spawn = () => Promise.reject(new Error("nope.exe couldn't start"))
+    await expect(performAction({ kind: 'launch_app', appId: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe!App', args: 'x' }, { caller: 'user' }, f.deps)).rejects.toThrow(/couldn't start/)
+  })
+
   it('asks the model every time before it reads or changes the clipboard, pastes, switches windows or empties the Recycle Bin', async () => {
     const effects = Object.fromEntries(ALL.map((a) => [a.kind, decide(a, 'model').effect]))
     expect(effects).toEqual({

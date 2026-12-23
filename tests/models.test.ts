@@ -10,7 +10,7 @@ const electronApp = { getPath: () => dir, isPackaged: false, getAppPath: () => '
 vi.mock('electron', () => ({ app: electronApp }))
 
 const { BASE_SERVER_URL } = await import('@shared/constants')
-const { loadCloudCatalog, cloudModelGroups, isCloudModel, parseCatalog, resetModelCatalog, FRESH_MS } = await import(
+const { loadCloudCatalog, isCloudModel, parseCatalog, resetModelCatalog, FRESH_MS } = await import(
   '../src/main/llm/models'
 )
 
@@ -153,10 +153,11 @@ describe('cloud model catalog', () => {
     expect(ids(fromCache.groups)).toEqual(['gemini-9-ultra']) // still filtered
   })
 
-  it('hides dev models from the snapshot when packaged and shows them in development', () => {
-    expect(ids(cloudModelGroups())).toContain('gpt-4o-mini')
+  it('hides dev models from the snapshot when packaged and shows them in development', async () => {
+    fetchMock.mockRejectedValue(new TypeError('offline'))
+    expect(ids((await loadCloudCatalog()).groups)).toContain('gpt-4o-mini')
     electronApp.isPackaged = true
-    expect(ids(cloudModelGroups())).not.toContain('gpt-4o-mini')
+    expect(ids((await loadCloudCatalog()).groups)).not.toContain('gpt-4o-mini')
     // Still routed to the cloud backend (which can reject it) rather than to Ollama.
     expect(isCloudModel('gpt-4o-mini')).toBe(true)
   })

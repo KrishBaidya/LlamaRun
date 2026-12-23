@@ -58,7 +58,7 @@ describe('the review after a long task', () => {
 
   it('sends no skill the user turned off', async () => {
     const skill = skillStore.create('sugar-log', 'Tracks blood sugar readings after meals', 'Steps.')
-    skillStore.setEnabled(skill.id, false)
+    skillStore.setEnabled([skill.id], false)
     const { chat, reply } = task()
     await reviewTask(chat, reply, 'local-llama')
     expect(lastPrompt()).not.toContain('blood sugar')

@@ -1,6 +1,6 @@
-import { createReadStream, readdirSync, statSync, type Dirent } from 'node:fs'
+import type { Dirent } from 'node:fs'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 
 /**
  * Finding files without a shell, like OpenCode's glob/grep/list and Hermes'
@@ -8,9 +8,9 @@ import { createInterface } from 'node:readline'
  * capped and paged so a big folder never floods the context.
  */
 
-/** Folders nobody means when they search a project: skipped unless the pattern names them. */
 /** The skill workspace's folder of saved tool results (see chats/spill.ts). */
 export const SPILLED = '.llamarun-results'
+/** Folders nobody means when they search a project: skipped unless the pattern names them. */
 const SKIPPED = new Set(['node_modules', '.git', '.hg', '.svn', '__pycache__', '.venv', 'venv', '.next', 'dist', 'out', 'build', '.cache'])
 /** Files grep doesn't open: binaries and anything this large is not text worth matching. */
 const MAX_GREP_BYTES = 5 * 1024 * 1024
@@ -62,16 +62,17 @@ export function globToRegExp(glob: string): RegExp {
 
 /**
  * Every file under root (relative, /-separated), skipping SKIPPED folders unless
- * `include` mentions them. Newest-first ordering is left to callers.
+ * `include` mentions them. Newest-first ordering is left to callers. Folder by
+ * folder without blocking, so the windows keep responding while it runs.
  */
-function* walk(root: string, include = '', deadline = Date.now() + 20_000): Generator<{ rel: string; full: string; dirent: Dirent }, boolean> {
+async function* walk(root: string, include = '', deadline = Date.now() + 20_000): AsyncGenerator<{ rel: string; full: string; dirent: Dirent }, boolean> {
   const stack = ['']
   let seen = 0
   while (stack.length) {
     const dir = stack.pop()!
     let entries: Dirent[]
     try {
-      entries = readdirSync(join(root, dir), { withFileTypes: true })
+      entries = await readdir(join(root, dir), { withFileTypes: true })
     } catch {
       continue
     }
@@ -92,47 +93,44 @@ function* walk(root: string, include = '', deadline = Date.now() + 20_000): Gene
 }
 
 /** Paths under root matching the glob, newest first, one page of them. */
-export function globFiles(root: string, pattern: string, offset = 0, limit = 200): Page {
-  const re = globToRegExp(pattern.includes('/') || pattern.startsWith('**') ? pattern : `**/${pattern}`)
-  const found: { rel: string; time: number }[] = []
+export async function globFiles(root: string, pattern: string, offset = 0, limit = 200): Promise<Page> {
+  const re = pathPattern(pattern)
+  const found: Promise<{ rel: string; time: number }>[] = []
   const it = walk(root, pattern)
-  let step = it.next()
-  while (!step.done) {
+  let step = await it.next()
+  for (; !step.done; step = await it.next()) {
     const { rel, full, dirent } = step.value
-    if (dirent.isFile() && re.test(rel)) {
-      let time = 0
-      try {
-        time = statSync(full).mtimeMs
-      } catch {
-        /* gone since the listing */
-      }
-      found.push({ rel, time })
-    }
-    step = it.next()
+    if (dirent.isFile() && re.test(rel)) found.push(modifiedAt(full).then((time) => ({ rel, time })))
   }
-  found.sort((a, b) => b.time - a.time || a.rel.localeCompare(b.rel))
-  return { lines: found.slice(offset, offset + limit).map((f) => f.rel), total: found.length, partial: step.value === false }
+  const files = await Promise.all(found)
+  files.sort((a, b) => b.time - a.time || a.rel.localeCompare(b.rel))
+  return { lines: files.slice(offset, offset + limit).map((f) => f.rel), total: files.length, partial: step.value === false }
 }
 
+/** When a file last changed; 0 when it's gone since the listing. */
+const modifiedAt = (path: string): Promise<number> =>
+  stat(path).then(
+    (s) => s.mtimeMs,
+    () => 0
+  )
+
+/** A glob for relative paths; one without a folder matches at any depth. */
+const pathPattern = (glob: string): RegExp => globToRegExp(glob.includes('/') || glob.startsWith('**') ? glob : `**/${glob}`)
+
 /** One folder's entries: folders first (with a /), then files with their size. */
-export function listDir(dir: string, offset = 0, limit = 200): Page {
-  const entries = readdirSync(dir, { withFileTypes: true })
-  const rows = entries
-    .map((e) => {
-      const folder = e.isDirectory()
-      let size = ''
-      if (!folder) {
-        try {
-          size = ` (${formatSize(statSync(join(dir, e.name)).size)})`
-        } catch {
-          /* unreadable */
-        }
-      }
-      return { folder, line: folder ? `${e.name}/` : `${e.name}${size}` }
+export async function listDir(dir: string, offset = 0, limit = 200): Promise<Page> {
+  const rows = await Promise.all(
+    (await readdir(dir, { withFileTypes: true })).map(async (e) => {
+      if (e.isDirectory()) return { folder: true, line: `${e.name}/` }
+      const size = await stat(join(dir, e.name)).then(
+        (s) => ` (${formatSize(s.size)})`,
+        () => '' // unreadable
+      )
+      return { folder: false, line: `${e.name}${size}` }
     })
-    .sort((a, b) => Number(b.folder) - Number(a.folder) || a.line.localeCompare(b.line))
-    .map((r) => r.line)
-  return { lines: rows.slice(offset, offset + limit), total: rows.length, partial: false }
+  )
+  rows.sort((a, b) => Number(b.folder) - Number(a.folder) || a.line.localeCompare(b.line))
+  return { lines: rows.slice(offset, offset + limit).map((r) => r.line), total: rows.length, partial: false }
 }
 
 function formatSize(bytes: number): string {
@@ -151,6 +149,20 @@ export interface GrepOptions {
   limit?: number
 }
 
+/** A text file's lines; none for one that is binary, too large, locked or gone since the listing, so the others are still searched. */
+async function textLines(path: string): Promise<string[]> {
+  try {
+    if ((await stat(path)).size > MAX_GREP_BYTES) return []
+    const text = await readFile(path, 'utf8')
+    if (text.includes('\u0000')) return []
+    const lines = text.split(/\r\n|\n|\r/)
+    if (!lines.at(-1)) lines.pop()
+    return lines
+  } catch {
+    return []
+  }
+}
+
 /** Lines matching a regular expression in the files under root ("path:line: text"), one page of them. */
 export async function grepFiles(root: string, pattern: string, options: GrepOptions = {}): Promise<Page> {
   let re: RegExp
@@ -159,31 +171,23 @@ export async function grepFiles(root: string, pattern: string, options: GrepOpti
   } catch (err) {
     throw new Error(`Not a valid regular expression: ${(err as Error).message}`)
   }
-  const only = options.include ? globToRegExp(options.include.includes('/') || options.include.startsWith('**') ? options.include : `**/${options.include}`) : null
+  const only = options.include ? pathPattern(options.include) : null
   const offset = options.offset ?? 0
   const limit = options.limit ?? 100
   const context = Math.max(0, Math.min(5, options.context ?? 0))
   const lines: string[] = []
   let total = 0
   const it = walk(root, options.include ?? '')
-  let step = it.next()
-  while (!step.done) {
+  let step = await it.next()
+  for (; !step.done; step = await it.next()) {
     const { rel, full, dirent } = step.value
-    step = it.next()
     if (!dirent.isFile() || BINARY.test(rel) || (only && !only.test(rel))) continue
-    try {
-      if (statSync(full).size > MAX_GREP_BYTES) continue
-    } catch {
-      continue
-    }
     const before: string[] = []
     let after = 0
     let n = 0
-    const reader = createInterface({ input: createReadStream(full, { encoding: 'utf8' }), crlfDelay: Infinity })
-    for await (const raw of reader) {
+    for (const raw of await textLines(full)) {
       n++
       const line = raw.length > 400 ? `${raw.slice(0, 400)}…` : raw
-      if (line.includes('\u0000')) break
       if (re.test(raw)) {
         total++
         if (total > offset && lines.length < limit) {

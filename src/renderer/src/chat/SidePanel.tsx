@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { memo, Suspense, useMemo, useState } from "react";
 import {
   AlertCircle,
   Bot,
@@ -28,11 +28,10 @@ import { Markdown } from "@/components/LazyMarkdown";
 import { Button } from "@/components/ui/button";
 import { MessageList, formatDuration, undoFileChanges } from "@/components/chat/MessageList";
 import { modelName, useModelCatalog } from "@/components/chat/ModelPicker";
-import { folderName } from "@/components/chat/ProjectPicker";
 import { api } from "@/hooks/use-llamarun";
-import { cn } from "@/lib/utils";
+import { cn, folderName, errorMessage } from "@/lib/utils";
 import { ResizeHandle, type PaneResize } from "@/components/shell/ResizeHandle";
-import { TerminalView } from "@/components/terminal/TerminalView";
+import { TerminalView } from "@/components/terminal/lazy";
 import {
   filesOf,
   planOf,
@@ -406,9 +405,7 @@ function ChangesTab({
                 type="button"
                 className="inline-flex items-center gap-1 hover:text-foreground"
                 onClick={() =>
-                  undoFileChanges(chatId, m.id).catch((e: unknown) =>
-                    setError(e instanceof Error ? e.message : String(e)),
-                  )
+                  undoFileChanges(chatId, m.id).catch((e: unknown) => setError(errorMessage(e)))
                 }
               >
                 <RotateCcw className="size-3" /> Undo
@@ -554,7 +551,9 @@ export const SidePanel = memo(function SidePanel({
           onBack={() => onAgent(null)}
         />
       ) : tab === "terminal" ? (
-        <TerminalView chatId={chat?.id ?? null} folder={project} />
+        <Suspense fallback={null}>
+          <TerminalView chatId={chat?.id ?? null} folder={project} />
+        </Suspense>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-3.5">
           {tab === "plan" && (

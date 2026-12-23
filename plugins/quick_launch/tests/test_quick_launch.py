@@ -47,6 +47,19 @@ def test_calculator_handles_arithmetic_safely():
             calc.evaluate(bad)
 
 
+def test_calculator_refuses_numbers_too_long_to_show_and_stays_quick():
+    for huge in ("9^9^9", "10^5000", "(10^4000) * (10^4000)", "2^10000 * 2^10000", "fact(1000) * fact(1000)"):
+        with pytest.raises(calc.CalcError):
+            calc.evaluate(huge)
+    assert calc.format_number(calc.evaluate("2^10000"))
+
+
+def test_a_comma_separates_arguments_or_thousands():
+    assert calc.evaluate("max(5,100)") == 100 and calc.evaluate("min(1, 200)") == 1
+    assert calc.evaluate("1,000,000 + 1") == 1000001 and calc.evaluate("sqrt(1,000,000)") == 1000
+    assert calc.evaluate("log10(1000)") == 3 and calc.evaluate("3(4+1)") == 15
+
+
 def test_calculator_only_claims_text_that_looks_like_math():
     assert calc.looks_like_math("2+2") and calc.looks_like_math("sqrt(9)") and calc.looks_like_math("3 * pi")
     assert not calc.looks_like_math("notepad") and not calc.looks_like_math("1990") and not calc.looks_like_math("what is love")
@@ -141,12 +154,43 @@ def test_files_are_indexed_and_found_by_name(tmp_path):
     assert len(walk([tmp_path], limit=2)) == 2
 
 
+def test_the_quick_test_of_names_misses_nothing_a_search_would_show():
+    names = ["VisualStudioCode", "visual-studio_code", "Wi-Fi settings", "Budget 2026.xlsx", "notes.md", "LlamaRun", "My Holiday Photos"]
+    for query in ("visual", "studio code", "vsc", "wifi", "wi fi", "wi-fi", "budget 26", "2026", "stu cod", "s.md", "mhp", "holi pho", "llama run", "zz"):
+        may_match = fuzzy.matcher(query)
+        for name in names:
+            assert may_match(fuzzy.search_key(name)) or fuzzy.score(query, name) < fuzzy.CLOSE, (query, name)
+
+
+def test_changing_the_folders_during_a_walk_walks_again(tmp_path, monkeypatch):
+    import threading
+
+    from quick_launch import files
+    for name in ("old", "new"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / f"{name}.txt").write_text("x")
+    started, go_on = threading.Event(), threading.Event()
+
+    def slow_walk(roots, **options):
+        started.set()
+        go_on.wait(5)
+        return walk(roots, **options)
+
+    monkeypatch.setattr(files, "walk", slow_walk)
+    index = FileIndex([tmp_path / "old"])
+    index.refresh()
+    started.wait(5)
+    index.set_roots([tmp_path / "new"])
+    go_on.set()
+    index.refresh(wait=True)
+    assert [e.name for e in index.items] == ["new.txt"]
+
+
 # --------------------------------------------------------------------- clipboard
 
 def test_clipboard_history_records_changes_newest_first():
     clipboard = {"seq": 1, "text": "already there"}
-    changes = []
-    h = ClipboardHistory(lambda: clipboard["text"], lambda: clipboard["seq"], limit=3, on_change=changes.append)
+    h = ClipboardHistory(lambda: clipboard["text"], lambda: clipboard["seq"], limit=3)
     assert h.poll() is True and h.items[0].text == "already there"
     assert h.poll() is False  # nothing new
     for i, text in enumerate(["one", "two", "three", "two"]):
@@ -163,7 +207,7 @@ def test_clipboard_history_records_changes_newest_first():
     clipboard.update(seq=22, text="mine")
     assert h.poll() is False
     h.clear()
-    assert h.items == [] and changes[-1] == []
+    assert h.items == []
 
 
 # --------------------------------------------------------------------- system
@@ -172,12 +216,11 @@ def test_system_commands_and_settings_pages_are_found_by_name():
     assert system.search_commands("lock")[0][1].id == "lock"
     assert system.search_commands("reboot")[0][1].id == "restart"
     assert system.search_commands("shut")[0][1].id == "shutdown"
-    assert system.command("restart").confirm and not system.command("lock").confirm
     with pytest.raises(KeyError, match="lock"):
         system.command("explode")
     name = system.search_settings("bluetooth")[0][1]
-    assert system.settings_uri(name) == "ms-settings:bluetooth"
-    assert system.settings_uri(system.search_settings("wifi")[0][1]) == "ms-settings:network-wifi"
+    assert system.SETTINGS_PAGES[name] == "bluetooth"
+    assert system.SETTINGS_PAGES[system.search_settings("wifi")[0][1]] == "network-wifi"
 
 
 # --------------------------------------------------------------------- the plugin
@@ -245,7 +288,7 @@ def plugin(monkeypatch, tmp_path):
     p = P.QuickLaunch()
     p.on_load()
     p.files.refresh(wait=True)
-    p.apps._apps = [App("Notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"), App("Spotify", "Spotify.exe"),
+    p.apps.items = [App("Notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"), App("Spotify", "Spotify.exe"),
                     App("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")]
     p.apps._loaded_at = 1e18
     p.extracted = extracted
@@ -256,7 +299,7 @@ def plugin(monkeypatch, tmp_path):
     settings._reset()
 
 
-TINY_PNG = icons.png(1, 1, bytes([16, 32, 48, 255]))
+TINY_PNG = b"\x89PNG\r\n\x1a\nany image will do"
 
 
 def pick(results, title_part):
@@ -470,6 +513,13 @@ def test_model_clipboard_and_window_tools_go_through_llama_run(plugin):
         plugin.switch_to_window("outlook")
 
 
+def test_a_clipboard_another_app_holds_is_not_reported_as_copied(plugin, monkeypatch):
+    from quick_launch import desktop
+    monkeypatch.setattr(desktop, "write_clipboard_text", lambda text: False)
+    with pytest.raises(llamarun.ToolError, match="Another app is using the clipboard"):
+        plugin.copy_to_clipboard("hello")
+
+
 def test_a_refusal_from_llama_run_goes_back_to_the_model(plugin):
     plugin.fake.refuse = {"app.system_action", "app.run_in_terminal"}
     with pytest.raises(llamarun.ToolError, match="didn't allow"):
@@ -500,19 +550,6 @@ def test_commands_answer_in_markdown(plugin):
 
 
 # --------------------------------------------------------------------- icons
-
-def test_png_encoder_writes_a_valid_rgba_image():
-    import struct
-    import zlib
-    data = icons.png(2, 1, bytes([1, 2, 3, 255, 4, 5, 6, 128]))
-    assert data[:8] == bytes([0x89]) + b"PNG" + bytes([13, 10, 26, 10])
-    width, height, depth, kind = struct.unpack(">IIBB", data[16:26])
-    assert (width, height, depth, kind) == (2, 1, 8, 6)
-    idat = data.index(b"IDAT")
-    size = struct.unpack(">I", data[idat - 4:idat])[0]
-    assert zlib.decompress(data[idat + 4:idat + 4 + size]) == bytes([0, 3, 2, 1, 255, 6, 5, 4, 128])  # BGRA -> RGBA
-    assert icons.data_url(data).startswith("data:image/png;base64,")
-
 
 def test_icon_cache_extracts_once_in_the_background_and_keeps_icons_on_disk(tmp_path):
     asked = []

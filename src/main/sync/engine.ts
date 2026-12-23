@@ -107,6 +107,8 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
   private again = false
   private applyingDepth = 0
   private error: string | undefined
+  /** Why a pulled record couldn't be written here this round (a locked file, say). */
+  private unwritten: string | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
   private interval: ReturnType<typeof setInterval> | undefined
   private skipped = new Set<string>()
@@ -229,6 +231,7 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
     // Every request, retry and local write of this round belongs to this account: once someone else
     // signs in (or nobody is), the round stops where it is.
     this.still = () => this.account() === account
+    this.unwritten = undefined
     try {
       for (const kind of ORDER) {
         const adapter = this.adapters.get(kind)
@@ -246,7 +249,7 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
         }
       }
       this.state.lastSyncedAt = Date.now()
-      this.error = undefined
+      this.error = this.unwritten
     } catch (err) {
       if (err instanceof SessionChangedError) {
         // Not this round's account anymore: the next round starts for whoever is signed in now.
@@ -284,6 +287,10 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
     const seen = new Set<string>()
     let after = this.state.cursors[kind] ?? 0
     let pulled = false
+    // Records that couldn't be written here don't stop the others; the next round pulls again from the
+    // first page that had one.
+    const failed = new Set<string>()
+    let retryFrom: number | undefined
     for (;;) {
       const page = await requestJson<PullPage>(`/api/v1/sync/${kind}?after=${after}`, { auth: 'required', timeoutMs: 60_000, still: this.still })
       this.check()
@@ -298,7 +305,14 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
           break
         }
         seen.add(record.id)
-        if (await this.merge(adapter, record, locals, known, stamps, held)) pulled = true
+        try {
+          if (await this.merge(adapter, record, locals, known, stamps, held)) pulled = true
+        } catch (err) {
+          if (err instanceof SessionChangedError) throw err
+          failed.add(record.id)
+          retryFrom ??= after
+          this.unwritten ??= `Couldn’t save something that synced: ${err instanceof Error ? err.message : String(err)}`
+        }
       }
       if (interrupted) {
         this.persist()
@@ -309,7 +323,7 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
       // A page the server filtered down to nothing still moves the cursor: keep going while it does.
       const moved = page.cursor > after
       after = page.cursor
-      this.state.cursors[kind] = after
+      this.state.cursors[kind] = retryFrom ?? after
       this.persist()
       if (!page.more || (!page.records.length && !moved)) break
     }
@@ -322,6 +336,7 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
     const pushes: { record: { id: string; updatedAt: number; deleted?: boolean; data?: string }; hash: string | null }[] = []
     for (const local of locals.values()) {
       if (held.has(local.id)) continue // another account's: stays here, never uploaded to this one
+      if (failed.has(local.id)) continue // the account's version isn't here yet: this one must not replace it
       if (local.tooLarge) {
         this.skipped.add(`${kind}:${local.id}`)
         continue
@@ -344,7 +359,7 @@ export class SyncEngine extends EventEmitter<{ changed: [SyncStatus] }> {
       pushes.push({ record: { id: local.id, updatedAt: Math.max(local.updatedAt || Date.now(), (k?.updatedAt ?? 0) + 1), data }, hash })
     }
     for (const [id, k] of Object.entries(known)) {
-      if (locals.has(id) || (k.hash !== OBSOLETE && adapter.exists?.(id))) continue
+      if (locals.has(id) || failed.has(id) || (k.hash !== OBSOLETE && adapter.exists?.(id))) continue
       if (full && !seen.has(id)) delete known[id]
       else pushes.push({ record: { id, updatedAt: Math.max(Date.now(), k.updatedAt + 1), deleted: true }, hash: null })
     }

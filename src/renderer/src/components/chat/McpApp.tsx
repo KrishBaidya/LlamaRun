@@ -1,11 +1,12 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode, useMemo } from 'react'
 import { AlertCircle, AppWindow, Loader2, Maximize2, Minimize2, PanelRightOpen, ShieldQuestion, X } from 'lucide-react'
 import type { McpAppRef, McpAppResource } from '@shared/types'
 import { appCsp } from '@shared/mcpApps'
 import { Button } from '@/components/ui/button'
 import { api, useSettings } from '@/hooks/use-llamarun'
 import { McpAppBridge, type DisplayMode, type HostContext } from '@shared/mcpAppBridge'
-import { cn } from '@/lib/utils'
+import { userLocale } from '@/lib/locale'
+import { cn, errorMessage } from '@/lib/utils'
 
 /**
  * MCP Apps: an MCP server's own interface for a tool (a dashboard, an editor,
@@ -30,7 +31,8 @@ export function McpAppPanelProvider({ chatId, children }: { chatId: string | nul
   const [open, setOpen] = useState<PanelState['open']>(null)
   // A different chat closes the panel.
   useEffect(() => setOpen(null), [chatId])
-  return <PanelContext.Provider value={{ chatId, open, show: setOpen }}>{children}</PanelContext.Provider>
+  const panel = useMemo(() => ({ chatId, open, show: setOpen }), [chatId, open])
+  return <PanelContext.Provider value={panel}>{children}</PanelContext.Provider>
 }
 
 const isDark = (): boolean => document.documentElement.classList.contains('dark')
@@ -84,7 +86,7 @@ function AppFrame({
 }) {
   const { chatId } = useAppPanel()
   // The chat hands over a new object on every update; the view restarts only when the call itself differs.
-  const key = JSON.stringify([given.server, given.uri, given.tool, given.args, given.result])
+  const key = useMemo(() => JSON.stringify([given.server, given.uri, given.tool, given.args, given.result]), [given])
   const [app, setApp] = useState(given)
   useEffect(() => setApp(given), [key]) // eslint-disable-line react-hooks/exhaustive-deps
   const onModeRef = useRef(onMode)
@@ -106,7 +108,7 @@ function AppFrame({
     api.mcpApps
       .resource(app.server, app.uri)
       .then((r) => live && setResource(r))
-      .catch((err: Error) => live && setError(err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')))
+      .catch((err: Error) => live && setError(errorMessage(err)))
     return () => {
       live = false
     }
@@ -120,7 +122,7 @@ function AppFrame({
       displayMode: mode,
       containerDimensions: mode === 'inline' ? { maxHeight: INLINE_MAX_HEIGHT } : { height: frame.current?.clientHeight ?? 600, width: frame.current?.clientWidth ?? 600 },
       styles: { variables: themeVariables() },
-      locale: navigator.language,
+      locale: userLocale ?? navigator.language,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
     }
     const b = new McpAppBridge(app, resource.csp, {

@@ -84,14 +84,14 @@ export class SupersededResults {
   }
 }
 
+/** A sub-agent's answer (it carries the agent's id): the model always gets all of it, never a preview or a cut. */
+export const keptWhole = (result: McpToolResult): boolean => Boolean(result.agent)
+
 /**
  * A tool result as text for the model. Images and other binary content become
  * a short placeholder instead of base64 the model can't use, and long output is
  * truncated, since every later round sends all earlier results again.
  */
-/** A sub-agent's answer (it carries the agent's id): the model always gets all of it, never a preview or a cut. */
-export const keptWhole = (result: McpToolResult): boolean => Boolean(result.agent)
-
 export function toolResultToText(result: McpToolResult, limit = keptWhole(result) ? Infinity : MAX_TOOL_RESULT_CHARS): string {
   const parts = result.content.map((c) => {
     const item = c as { type?: string; text?: string; mimeType?: string; resource?: { uri?: string; text?: string } }

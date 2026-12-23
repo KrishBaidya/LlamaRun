@@ -37,6 +37,8 @@ export class JsonRpcPeer {
     const rl = createInterface({ input, crlfDelay: Infinity })
     rl.on('line', (line) => this.onLine(line))
     rl.on('close', () => this.close(new RpcError('plugin host exited')))
+    // Writing to a process that just ended fails; its exit is what tells the callers.
+    output.on('error', () => {})
   }
 
   request<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -66,12 +68,13 @@ export class JsonRpcPeer {
   }
 
   private onLine(line: string): void {
-    let msg: RpcMessage
+    let msg: RpcMessage | null
     try {
       msg = JSON.parse(line)
     } catch {
       return
     }
+    if (!msg || typeof msg !== 'object') return
     if (msg.method) {
       if (msg.id === undefined || msg.id === null) this.onNotification(msg.method, msg.params ?? {})
       else void this.handleRequest(msg)

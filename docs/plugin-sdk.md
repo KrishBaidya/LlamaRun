@@ -851,8 +851,8 @@ mcp.list_servers() -> list[McpServer]                          # name, state, to
 mcp.add_server(name=None, *, directory_id=None, command=None, args=None, env=None, url=None, reason="") -> McpServer | None
 
 plugins.installed() -> list[InstalledPlugin]                   # id, name, module, state, error, tools, granted
-plugins.install(folder, *, reason="") -> InstalledPlugin | None
-plugins.search_marketplace(query) -> MarketplaceResults         # available=False until the marketplace opens
+plugins.install(folder, *, reason="", prompt="") -> InstalledPlugin | None
+plugins.search_marketplace(query) -> MarketplaceResults         # available=False when it can't be reached
 ```
 
 - `add_server` lets the user type the server's environment variables (API keys) into the dialog, so plugins and models never see them. It returns once the server has tried to connect; check `state` and `error`. New MCP tools reach the model from the next message.

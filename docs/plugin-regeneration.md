@@ -8,7 +8,7 @@ up, so the host rebuilds the plugin instead once any of these is true
 - more than 30% of its lines changed by those patches;
 - a patch for the same failure or ask failed the checks twice.
 
-The host side is built. Plugin Creator lives outside this repository and needs two additions.
+Both sides are built: the host's here, and Plugin Creator's in `plugins/plugin_creator`.
 
 ## 1. Say what a plugin was built from
 
@@ -64,9 +64,3 @@ The call may take up to 10 minutes. Raise an exception to decline: the repair th
 4. if all pass: installs it with no prompt, as one line in chat ("Llama Run changed X: rebuilt
    from its requirements · Undo"); the old version is kept, the new one is watched while it runs
    (reach), and the patch count starts over. Otherwise it waits in the plugin's Fix list.
-
-## Not built yet
-
-- The service itself (Plugin Creator's code). Until it exists, `shouldRegenerate` is noted but
-  repairs keep patching (`regeneratePlugin` returns "Plugin Creator has no regenerate service").
-- Plugin Creator's own tests for `regenerate`.

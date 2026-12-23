@@ -6,7 +6,7 @@
 // themselves because it is the same plugin.
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, relative, resolve } from 'node:path'
 import { app, globalShortcut, Menu, nativeImage, shell, Tray, type ShortcutDetails } from 'electron'
 import type { PluginAppInfo, PluginAppPermission } from '@shared/types'
@@ -75,7 +75,6 @@ export function parseCommandLine(line: string): string[] {
   if (started) args.push(current)
   return args
 }
-
 
 /** What finding app shortcuts reads. Faked in tests. */
 export interface ShortcutScan {
@@ -399,6 +398,8 @@ export interface InstalledApp {
   /** The .ico its shortcuts and window use. */
   icon: string
   iconHash: string
+  /** What that icon was made from (see iconSource), so checking for a new one doesn't mean drawing it. */
+  iconSource?: string
   /** The command its shortcuts run, so they are rewritten when Llama Run moves (another install folder). */
   launch?: string
   /** The AppUserModelID its shortcuts carry, so they are rewritten when it changes. */
@@ -570,12 +571,20 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
     const record = this.get(spec.id)
     if (!record) return false
     const granted = record.granted.filter((p) => spec.permissions.includes(p))
-    const iconHash = this.iconFor(spec).hash
+    const iconSource = this.iconSource(spec)
+    // Llama Run's own icon is tried again each time: the plugin's may have been unreadable for a moment.
+    const iconChanged = (record.iconSource !== iconSource || record.iconHash === 'default') && record.iconHash !== this.iconFor(spec).hash
     // Its AppUserModelID too (a profile's ids changed): shortcuts carry it. Records from before kept the plain one.
     const aumidChanged = (record.aumid ?? aumidFor(spec.id, undefined)) !== aumidFor(spec.id)
-    const rewrite = record.name !== spec.name || record.iconHash !== iconHash || record.launch !== this.launchFor(spec.id) || aumidChanged
+    const rewrite = record.name !== spec.name || iconChanged || record.launch !== this.launchFor(spec.id) || aumidChanged
     const changed = rewrite || granted.length !== record.granted.length || record.shortcut !== spec.shortcut
-    if (!changed) return false
+    if (!changed) {
+      if (record.iconSource !== iconSource) {
+        record.iconSource = iconSource
+        this.save(spec.id)
+      }
+      return false
+    }
     const next: InstalledApp = { ...record, name: spec.name, granted }
     if (spec.shortcut) next.shortcut = spec.shortcut
     else delete next.shortcut
@@ -698,6 +707,13 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
     return commandLine(this.deps.launcher().target, this.argsFor(id))
   }
 
+  /** Its icon file's contents, and the name and id a drawn initial is made from. */
+  private iconSource(spec: AppSpec): string {
+    const hash = createHash('sha1').update(`${spec.id}\n${spec.name}\n${spec.iconFile ?? ''}\n`)
+    const file = spec.iconFile ? this.deps.files.read(spec.iconFile) : null
+    return (file ? hash.update(file) : hash).digest('hex').slice(0, 16)
+  }
+
   private iconFor(spec: AppSpec): { bytes: Buffer | null; hash: string } {
     const bytes = (spec.iconFile ? this.deps.toIco(spec.iconFile) : null) ?? this.deps.monogram?.(spec.name, spec.id) ?? null
     return { bytes, hash: bytes ? createHash('sha1').update(bytes).digest('hex').slice(0, 16) : 'default' }
@@ -730,6 +746,7 @@ export class PluginApps extends EventEmitter<{ changed: [string] }> {
     if (previous?.icon && previous.icon !== icon && this.isOurs(previous.icon)) this.deps.files.remove(previous.icon)
     record.icon = icon
     record.iconHash = hash
+    record.iconSource = this.iconSource(spec)
 
     const { target } = this.deps.launcher()
     const args = this.argsFor(spec.id).map(quote).join(' ')
@@ -774,8 +791,10 @@ const realDeps: AppDeps = {
       }
     },
     write: (path, data) => {
+      // Beside it first: a crash halfway never leaves a truncated file.
       mkdirSync(dirname(path), { recursive: true })
-      writeFileSync(path, data)
+      writeFileSync(`${path}.tmp`, data)
+      renameSync(`${path}.tmp`, path)
     },
     remove: (path) => rmSync(path, { force: true })
   },
@@ -834,8 +853,7 @@ export interface ExtrasDeps {
   registerShortcut(accelerator: string, onPress: () => void): boolean
   unregisterShortcut(accelerator: string): void
   addTray(icon: string, name: string, open: () => void, hide: () => void): { destroy(): void }
-  /** Sets the jump list of the taskbar button with this AppUserModelID (null clears it). */
-  /** Returns false when Windows refused it (it is tried again on the next sync). */
+  /** Sets the jump list of the taskbar button with this AppUserModelID (null clears it). False when Windows refused it (it is tried again on the next sync). */
   setJumpList?(aumid: string, tasks: JumpTask[] | null): boolean
   /** What a jump-list task runs, before its arguments. */
   launcher?(): { target: string; args: string[] }
@@ -903,7 +921,6 @@ export class AppExtras {
       const key = JSON.stringify(tasks)
       if (this.jumpLists.get(a.id) === key) continue
       // Only a list Windows took is remembered, so a failed one is written again next time.
-      // A failed update keeps what last worked, so the next refresh tries again.
       if (setJumpList(aumidFor(a.id), tasks.length ? tasks : null)) this.jumpLists.set(a.id, key)
     }
   }

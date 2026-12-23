@@ -3,10 +3,9 @@ import * as ReactDOM from 'react-dom'
 import * as JsxRuntime from 'react/jsx-runtime'
 import * as ReactDOMClient from 'react-dom/client'
 import { createRoot } from 'react-dom/client'
-import { icons } from 'lucide-react'
 import '@/styles.css'
 import * as UiKit from '@/plugin-kit/exports'
-import { setIconSet } from '@/plugin-kit/icons'
+import { allIcons } from '@/plugin-kit/icons'
 import { applySystemTheme } from '@/lib/utils'
 import { panelReact } from '@shared/panelReact'
 import { PluginViewApp } from './PluginViewApp'
@@ -40,11 +39,16 @@ Object.assign(window, {
     'react/jsx-dev-runtime': { Fragment: JsxRuntime.Fragment, jsxDEV: (type: React.ElementType, props: object, key?: React.Key) => JsxRuntime.jsx(type, props, key) },
     'react-dom': ReactDOM,
     'react-dom/client': ReactDOMClient,
-    '@llamarun/ui': UiKit,
+    '@llamarun/ui': {
+      ...UiKit,
+      // Loaded before a panel's bundle runs (TsxView in PluginViewApp.tsx).
+      get icons() {
+        return allIcons
+      }
+    },
     '@llamarun/plugin': Runtime
   }
 })
 
-setIconSet(icons)
 applySystemTheme()
 createRoot(document.getElementById('root')!).render(<PluginViewApp />)

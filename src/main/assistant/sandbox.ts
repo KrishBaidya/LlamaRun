@@ -1,6 +1,7 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { userDataPath } from '../paths'
 import { settings } from '../settings'
 
@@ -25,49 +26,40 @@ const dir = (): string => userDataPath('sandbox')
 const launcher = (): string => join(dir(), 'cmd-low.exe')
 const sandboxTemp = (): string => join(dir(), 'tmp')
 
-/** Folders labelled low this run, so each is labelled once. */
-const labelled = new Set<string>()
+const run = promisify(execFile)
 
-export type Labeller = (path: string, inherit: boolean) => void
-const defaultLabeller: Labeller = (path, inherit) => {
-  execFileSync('icacls', [path, '/setintegritylevel', inherit ? '(OI)(CI)low' : 'low'], { windowsHide: true, stdio: 'ignore' })
+/** What was labelled low this run, so each file or folder is labelled once. */
+const labelled = new Map<string, Promise<unknown>>()
+
+/** Labels a file, or a folder with everything in it, as low integrity (which takes a while for a big project). */
+function label(path: string, folder: boolean): Promise<unknown> {
+  let done = labelled.get(path)
+  if (!done) {
+    done = run('icacls', [path, '/setintegritylevel', folder ? '(OI)(CI)low' : 'low'], { windowsHide: true })
+    done.catch(() => labelled.delete(path)) // tried again next time
+    labelled.set(path, done)
+  }
+  return done
 }
-const label: Labeller = defaultLabeller
 
-/** The low-integrity launcher and temp folder, made on first use. */
-function prepareSandbox(): string {
+/** Before a sandboxed command starts: makes the low-integrity launcher and temp folder on first use, and lets such commands write in `writable`. */
+export async function prepareSandbox(writable: string[]): Promise<void> {
   mkdirSync(sandboxTemp(), { recursive: true })
-  if (!existsSync(launcher())) {
-    copyFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe'), launcher())
-  }
-  if (!labelled.has(launcher())) {
-    label(launcher(), false)
-    labelled.add(launcher())
-  }
-  allowWrites(sandboxTemp())
-  return launcher()
-}
-
-/** Lets sandboxed commands write in a folder (and everything inside it) from now on. */
-function allowWrites(folder: string): void {
-  if (labelled.has(folder)) return
-  label(folder, true)
-  labelled.add(folder)
+  if (!existsSync(launcher())) copyFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe'), launcher())
+  await Promise.all([label(launcher(), false), label(sandboxTemp(), true), ...writable.filter((folder) => existsSync(folder)).map((folder) => label(folder, true))])
 }
 
 /** PowerShell's -EncodedCommand: the command as base64 UTF-16LE, so nothing in it needs escaping through cmd. */
 export const encodeCommand = (command: string): string => Buffer.from(command, 'utf16le').toString('base64')
 
 /**
- * Starts a PowerShell command at low integrity. `writable` are the folders it
- * may change (the workspace and the project); its TEMP is the sandbox's own.
+ * Starts a PowerShell command at low integrity (after prepareSandbox, which says
+ * where it may write); its TEMP is the sandbox's own.
  */
-export function spawnSandboxed(command: string, cwd: string, env: NodeJS.ProcessEnv, writable: string[]): ChildProcess {
-  const exe = prepareSandbox()
-  for (const folder of writable) if (existsSync(folder)) allowWrites(folder)
+export function spawnSandboxed(command: string, cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
   const temp = sandboxTemp()
   const args = ['/d', '/s', '/c', `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${encodeCommand(command)}`]
-  return spawn(exe, args, { cwd, windowsHide: true, windowsVerbatimArguments: true, env: { ...env, TEMP: temp, TMP: temp, LLAMARUN_SANDBOX: '1' } })
+  return spawn(launcher(), args, { cwd, windowsHide: true, windowsVerbatimArguments: true, env: { ...env, TEMP: temp, TMP: temp, LLAMARUN_SANDBOX: '1' } })
 }
 
 /** A line for approval cards and results: what the sandbox lets this command change. */

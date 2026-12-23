@@ -39,7 +39,7 @@ describe("a chat's frozen prompt after a skills change", () => {
   it('drops a skill the user turned off', () => {
     const skill = skillStore.create('clinic-notes', 'Keeps notes on visits to Dr. Mehta about the knee surgery', 'Steps.')
     expect(prompt('chat-one-off')).toContain('knee surgery')
-    skillStore.setEnabled(skill.id, false)
+    skillStore.setEnabled([skill.id], false)
     expect(prompt('chat-one-off-new')).not.toContain('knee surgery')
     expect(prompt('chat-one-off')).not.toContain('knee surgery')
   })

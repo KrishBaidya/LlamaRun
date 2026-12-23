@@ -81,7 +81,7 @@ class ChatStore extends EventEmitter<{ changed: [] }> {
       .filter((c) => c.messages.length > 0 && !c.ephemeral)
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .map((c) => {
-        const last = [...c.messages].reverse().find((m) => m.content)
+        const last = c.messages.findLast((m) => m.content)
         return {
           id: c.id,
           title: c.title,

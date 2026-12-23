@@ -26,7 +26,7 @@ Local models through [Ollama](https://ollama.com) run free on your own PC, and y
 
 You can connect any [MCP](https://modelcontextprotocol.io) server, install `SKILL.md` skills (the same format Claude uses), or write a Python plugin with its own settings, panels and tools. The bundled Plugin Creator plugin lets the AI build new plugins for itself.
 
-LlamaRun 1 launched on the Microsoft Store in 2024 and reached 1,000+ users. This repository is LlamaRun 2, a full rebuild in Electron, React and TypeScript.
+LlamaRun 1 launched on the Microsoft Store in 2024 and reached 1,000+ users. This repository is a full rebuild in Electron, React and TypeScript.
 
 ## Install
 
@@ -65,7 +65,7 @@ Ideas and bug reports are welcome in [Issues](https://github.com/KrishBaidya/Lla
 
 ## Build from source
 
-Requirements: Node 20+ and Git.
+Requirements: Node 22.22 or newer and Git.
 
 ```bash
 npm install          # also downloads the bundled CPython into resources/python/
@@ -84,8 +84,10 @@ npm run test:sdk     # Python SDK tests, run with the bundled interpreter
 ```
 
 ```bash
-npm run build:win    # NSIS installer in dist/
+npm run build:release    # x64 NSIS installer in dist/
 ```
+
+`npm run build:win` also builds the arm64 installer. It needs the arm64 Python and esbuild first: `node scripts/fetch-python.mjs --arch arm64` and `node scripts/fetch-esbuild.mjs --arch arm64`.
 
 Useful environment variables:
 
@@ -106,6 +108,11 @@ src/main/        Electron main process: windows, tray, hotkey, settings, auth
   mcp/           mcp.json, client manager, directory API
   plugins/       per-plugin Python processes, permissions, broker, installer
     ui/          plugin UI: HUD, dialogs, sandboxed panels, TSX compiler
+  assistant/     built-in tools, approvals, plan mode, command rules and sandbox
+  computer/      computer use through Cua Driver
+  skills/        SKILL.md skills: store and installer
+  sync/          chats and settings across the user's PCs
+  terminal/      the chat's terminal
 src/preload/     typed contextBridge API (window.llamarun)
 src/shared/      IPC contract and shared types
 src/main/chats/   chat store + ChatService (plugin hooks -> model -> hooks, per chat)
@@ -115,7 +122,7 @@ sdk/python/      llamarun SDK package + plugin_host.py runner (one plugin per pr
 sdk/ts/          type definitions for TSX panels (@llamarun/ui, @llamarun/plugin)
 examples/plugins/prompt_logger/   chat hooks + settings
 examples/plugins/ui_showcase/     every kind of plugin UI, plus a service
-scripts/         fetch-python.mjs (bundled CPython), test-sdk.mjs
+scripts/         fetch-python.mjs (bundled CPython), fetch-esbuild.mjs, bundle-plugins.mjs, after-pack.mjs, sync-models.mjs, test-sdk.mjs
 ```
 
 ## Data locations

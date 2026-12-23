@@ -14,12 +14,16 @@ from typing import Callable, Iterable, List, Tuple, TypeVar
 T = TypeVar("T")
 
 _WORD = re.compile(r"[a-z0-9]+")
+_NOT_WORD = re.compile(r"[^a-z0-9]")
+_HUMP = re.compile(r"([a-z])([A-Z])")
+
+#: The least a name scores that holds what was typed, other than as letters spread over it.
+CLOSE = 50
 
 
 def _words(text: str) -> List[str]:
     # "VisualStudioCode" and "visual-studio_code" both give visual, studio, code.
-    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", text)
-    return _WORD.findall(spaced.lower())
+    return _WORD.findall(_HUMP.sub(r"\1 \2", text).lower())
 
 
 @lru_cache(maxsize=8)
@@ -47,7 +51,7 @@ def score(query: str, name: str) -> float:
     if q in n:
         return 55.0 - min(10.0, n.index(q) / 3)
     # Ignoring punctuation and spaces: "wifi" finds "Wi-Fi settings".
-    squashed = re.sub(r"[^a-z0-9]", "", n)
+    squashed = _NOT_WORD.sub("", n)
     if len(compact) >= 3 and squashed.startswith(compact):
         return 80.0
     if len(compact) >= 3 and compact in squashed:
@@ -67,6 +71,20 @@ def score(query: str, name: str) -> float:
     if len(compact) < 3:
         return 0.0
     return max(5.0, 40.0 - gaps * 1.5)
+
+
+def search_key(name: str) -> str:
+    """A name as :func:`matcher` looks at it: in lower case, then without its punctuation, then its words' initials."""
+    lowered = name.lower()
+    return f"{lowered}\n{_NOT_WORD.sub('', lowered)}\n{''.join(w[0] for w in _words(name))}"
+
+
+def matcher(query: str) -> Callable[[str], bool]:
+    """A quick test of names by their :func:`search_key`: only those that pass can score :data:`CLOSE` or more."""
+    q, compact, parts = _typed(query)
+    if len(parts) > 1:
+        return lambda key: q in key or compact in key or all(p in key for p in parts)
+    return lambda key: q in key
 
 
 def rank(query: str, items: Iterable[T], key: Callable[[T], str], *, limit: int = 10,

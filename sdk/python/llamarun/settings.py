@@ -32,6 +32,8 @@ _defaults: Dict[str, Any] = {}
 #: Declared settings from plugin.json "tunables" (SDK 1.8): always known, even before ui.settings().
 _declared: Dict[str, Any] = {}
 _values: Dict[str, Any] = {}
+#: The number of the host's latest change to each setting (they are handled on several threads).
+_changed_at: Dict[str, int] = {}
 _listeners: List[Callable[[Dict[str, Any]], Any]] = []
 
 
@@ -92,9 +94,15 @@ def _install_declared(defaults: Dict[str, Any], values: Dict[str, Any]) -> None:
         _values.update({k: v for k, v in values.items() if k in defaults})
 
 
-def _apply(values: Dict[str, Any]) -> Dict[str, Any]:
-    """Called by the host when the user saved new values. Returns what changed."""
+def _apply(values: Dict[str, Any], number: int = 0) -> Dict[str, Any]:
+    """Called by the host when the user saved new values. Returns what changed.
+
+    ``number`` counts the host's changes: one that arrives after a newer one leaves that setting alone.
+    """
     with _lock:
+        if number:
+            values = {k: v for k, v in values.items() if number > _changed_at.get(k, 0)}
+            _changed_at.update(dict.fromkeys(values, number))
         changed = {k: v for k, v in values.items() if get(k) != v}
         _values.update(values)
     if changed:
@@ -115,4 +123,5 @@ def _reset() -> None:
         _defaults.clear()
         _declared.clear()
         _values.clear()
+        _changed_at.clear()
         _listeners.clear()

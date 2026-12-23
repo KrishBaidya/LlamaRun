@@ -109,7 +109,7 @@ class InstalledPlugin:
 @dataclass
 class MarketplaceResults:
     available: bool
-    """False while LlamaRun has no plugin marketplace."""
+    """False when the marketplace couldn't be reached (``message`` says why)."""
     plugins: List[Dict[str, Any]] = field(default_factory=list)
     message: str = ""
 
@@ -155,9 +155,6 @@ def install(folder: str, *, reason: str = "", prompt: str = "") -> Optional[Inst
 
 
 def search_marketplace(query: str) -> MarketplaceResults:
-    """Search the LlamaRun plugin marketplace. Needs the ``install`` permission.
-
-    The marketplace doesn't exist yet: this returns ``available=False`` until it does.
-    """
+    """Search the LlamaRun plugin marketplace. Needs the ``install`` permission."""
     r = _rpc.call("plugins.marketplace.search", {"query": query}) or {}
     return MarketplaceResults(bool(r.get("available")), list(r.get("plugins") or []), str(r.get("message") or ""))

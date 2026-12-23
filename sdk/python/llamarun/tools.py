@@ -26,9 +26,11 @@ JSON. Raise :class:`ToolError` to tell the model the call failed and why.
 
 from __future__ import annotations
 
+import collections.abc
 import inspect
 import json
 import re
+import types
 import typing
 from typing import Any, Callable, Dict, List, Optional, TypeVar, overload
 
@@ -100,12 +102,17 @@ def _split_docstring(doc: str) -> tuple:
     return summary, params
 
 
+_UNIONS = (typing.Union, types.UnionType)  # Optional[str], str | None
+_ARRAYS = (list, tuple, set, frozenset, collections.abc.Sequence, collections.abc.Iterable, collections.abc.Set)
+_OBJECTS = (dict, collections.abc.Mapping)
+
+
 def _schema_for(annotation: Any) -> Dict[str, Any]:
     if annotation is inspect.Parameter.empty or annotation is Any:
         return {}
     origin = typing.get_origin(annotation)
     args = typing.get_args(annotation)
-    if origin is typing.Union:
+    if origin in _UNIONS:
         rest = [a for a in args if a is not type(None)]
         return _schema_for(rest[0]) if len(rest) == 1 else {"anyOf": [_schema_for(a) for a in rest]}
     if origin is typing.Literal:
@@ -125,10 +132,11 @@ def _schema_for(annotation: Any) -> Dict[str, Any]:
         return {"type": "integer"}
     if annotation is float:
         return {"type": "number"}
-    if annotation in (list, tuple) or origin in (list, tuple, typing.List, typing.Sequence):
+    kind = origin or annotation
+    if kind in _ARRAYS:
         item = _schema_for(args[0]) if args else {}
         return {"type": "array", "items": item} if item else {"type": "array"}
-    if annotation is dict or origin in (dict, typing.Dict, typing.Mapping):
+    if kind in _OBJECTS:
         return {"type": "object"}
     return {}
 

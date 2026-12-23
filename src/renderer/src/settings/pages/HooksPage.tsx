@@ -54,14 +54,24 @@ export function HooksPage() {
       .catch((err) => setError(errorMessage(err)))
   }
 
-  const importClaude = (): void =>
-    void api.hooks.claudeCode().then((hooks) => {
-      if (!hooks || !Object.keys(hooks).length) return toast.info("Claude Code's settings have no hooks Llama Run can run.")
-      const merged: HookConfig = { ...(config ?? {}) }
+  /** Adds Claude Code's hooks to what the box holds now, saved or not. */
+  const importClaude = async (): Promise<void> => {
+    try {
+      const hooks = await api.hooks.claudeCode()
+      if (!hooks || !Object.keys(hooks).length) return void toast.info("Claude Code's settings have no hooks Llama Run can run.")
+      let merged: HookConfig
+      try {
+        merged = JSON.parse(text || '{}') as HookConfig
+      } catch (err) {
+        return setError(`Not valid JSON, so nothing was added: ${(err as Error).message}`)
+      }
       for (const [event, groups] of Object.entries(hooks) as [HookEvent, NonNullable<HookConfig[HookEvent]>][]) merged[event] = [...(merged[event] ?? []), ...groups]
       setText(JSON.stringify(merged, null, 2))
       toast.info("Claude Code's hooks are added below. Check them, then Save.")
-    })
+    } catch (err) {
+      toast.error(errorMessage(err))
+    }
+  }
 
   const count = (event: HookEvent): number => config?.[event]?.reduce((n, g) => n + g.hooks.length, 0) ?? 0
 
@@ -107,7 +117,7 @@ export function HooksPage() {
           {error && <p className="text-xs text-destructive">{error}</p>}
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => save()}>Save</Button>
-            <Button variant="outline" onClick={importClaude}>
+            <Button variant="outline" onClick={() => void importClaude()}>
               <Download /> Add Claude Code's hooks
             </Button>
             {!text.trim() || text.trim() === '{}' ? (

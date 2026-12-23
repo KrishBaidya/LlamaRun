@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ModelMenu } from '@/components/chat/ModelPicker'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { api, useIpcEvent } from '@/hooks/use-llamarun'
+import { api, useIpcEvent, useContentHeight } from '@/hooks/use-llamarun'
 
 /**
  * The overlay's model dropdown, shown in its own small window under the model
@@ -29,15 +29,7 @@ export function ModelMenuApp() {
   }, [])
 
   // The window is as tall as the list (the main process caps it at the screen edge).
-  useLayoutEffect(() => {
-    const el = root.current
-    if (!el) return
-    const report = (): void => void api.modelMenu.resize(Math.ceil(el.getBoundingClientRect().height))
-    report()
-    const observer = new ResizeObserver(report)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [])
+  useContentHeight(root, api.modelMenu.resize)
 
   return (
     <TooltipProvider>

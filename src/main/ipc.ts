@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, shell, systemPreferences } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell, systemPreferences, type WebContents } from 'electron'
 import type { EventChannel, EventChannels, InvokeChannel, InvokeChannels } from '@shared/ipc'
 import type { ChatSetup, McpServerConfig, PluginAppPermission, Settings, ThinkingChoice } from '@shared/types'
 import { APP_PERMISSION_IDS } from './plugins/manifest'
@@ -11,7 +11,7 @@ import { approvals } from './assistant/approval'
 import { installBrief } from './assistant/builtins'
 import { readDocument } from './attachments/read'
 import { auth, PROFILE_FRESH_MS } from './auth'
-import { chatService, contextFor } from './chats/service'
+import { chatService, contextsFor } from './chats/service'
 import { searchChats } from './chats/search'
 import { toolImageData } from './chats/toolImages'
 import { agents } from './chats/subagent'
@@ -96,13 +96,24 @@ function applyPluginCss(): void {
   for (const win of BrowserWindow.getAllWindows()) void injectCss(win).catch(() => {})
 }
 
+/** The chat each window shows. */
+const openChats = new WeakMap<WebContents, string | null>()
+
+/** Sends a chat's event to the windows showing that chat; the others have no use for it. */
+function sendChatEvent(event: EventChannels['chat:event']): void {
+  const chatId = event.type === 'chat' ? event.chat.id : event.chatId
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && openChats.get(win.webContents) === chatId) win.webContents.send('chat:event', event)
+  }
+}
+
 export function applyStartup(enabled: boolean): void {
   if (!app.isPackaged) return // don't register the dev electron binary as a login item
   app.setLoginItemSettings({ openAtLogin: enabled, args: ['--hidden'] })
 }
 
 /** Plugins we ship or publish are named in analytics; anything else a user made or installed is "custom". */
-const KNOWN_PLUGINS = new Set(['edith', 'plugin_creator', 'prompt_logger', 'ui_showcase', 'chat_studio'])
+const KNOWN_PLUGINS = new Set(['edith', 'plugin_creator', 'prompt_logger', 'ui_showcase', 'chat_studio', 'usage_insights', 'lsp_diagnostics', 'quick_launch', 'image_tools', 'space_finder'])
 const pluginLabel = (id: string): string => (KNOWN_PLUGINS.has(id) ? id : 'custom')
 
 /** Where a skill came from, without the path or link itself. */
@@ -113,7 +124,6 @@ const sourceKind = (source: string): string =>
 const modelProps = (model: string): { provider: string; model: string } => ({ provider: isCloudModel(model) ? 'cloud' : 'ollama', model })
 
 export function registerIpc(): void {
-  handle('app:version', () => app.getVersion())
   handle('app:openExternal', (_e, url) => {
     if (/^https?:\/\//.test(url)) void shell.openExternal(url)
   })
@@ -170,7 +180,6 @@ export function registerIpc(): void {
   handle('chats:list', () => chatService.list())
   handle('chats:search', (_e, query) => searchChats(String(query ?? ''), { limit: 30 }))
   handle('chats:get', (_e, id) => chatService.get(id))
-  handle('chats:create', (_e, model) => chatService.create(model))
   handle('chats:rename', (_e, id, title) => chatService.rename(id, title))
   handle('chats:delete', (_e, id) => chatService.delete(id))
 
@@ -253,9 +262,12 @@ export function registerIpc(): void {
   })
   handle('chats:answerQuestion', (_e, id, text) => approvals.reply(String(id), String(text ?? '')))
   handle('chats:keepSuggestion', (_e, chatId, messageId, what) => chatService.keepSuggestion(String(chatId), String(messageId), what))
-  handle('chats:pendingApproval', (_e, chatId) => approvals.current(chatId))
+  handle('chats:pendingApproval', (e, chatId) => {
+    openChats.set(e.sender, chatId)
+    return chatId ? approvals.current(chatId) : null
+  })
   handle('chats:contextUsage', (_e, id, model) => chatService.contextUsage(id, model))
-  handle('models:context', (_e, models) => Promise.all(models.map((m) => contextFor(m))))
+  handle('models:context', (_e, models) => contextsFor(models))
   handle('chats:cancel', (_e, id) => chatService.cancel(id))
   handle('chats:retry', (_e, id) => chatService.retry(id))
   handle('chats:export', (_e, chatId) => exportChat(String(chatId)))
@@ -299,7 +311,7 @@ export function registerIpc(): void {
     return picked.canceled ? null : (picked.filePaths[0] ?? null)
   })
   handle('skills:remove', (_e, id) => (analytics.track('skill_removed'), skillStore.remove(id), skillStore.list()))
-  handle('skills:setEnabled', (_e, id, enabled) => (analytics.track('skill_toggled', { enabled: !!enabled }), skillStore.setEnabled(id, enabled), skillStore.list()))
+  handle('skills:setEnabled', (_e, ids, enabled) => (analytics.track('skill_toggled', { enabled: !!enabled }), skillStore.setEnabled(ids, enabled)))
   handle('skills:setTrusted', (_e, id, trusted) => (skillStore.setTrusted(id, trusted), skillStore.list()))
   handle('skills:openFolder', (_e, id) => {
     const folder = id ? skillStore.list().find((s) => s.id === id)?.folder : skillsDir()
@@ -403,7 +415,6 @@ export function registerIpc(): void {
 
   handle('mcp:list', () => mcp.servers())
   handle('mcp:status', () => mcp.statuses())
-  handle('mcp:tools', () => mcp.tools())
   handle('mcp:saveServer', async (_e, server) => {
     if (!isServerConfig(server)) throw new Error('Invalid MCP server configuration')
     const existed = mcp.servers().some((s) => s.name === server.name)
@@ -437,8 +448,9 @@ export function registerIpc(): void {
   handle('mcp:readme', (_e, id) => directoryReadme(String(id)))
   handle('mcp:configFromDirectory', (_e, server) => configFromDirectoryEntry(server.name, server.serverConfig))
 
-  handle('plugins:list', async () => {
-    await pluginHost.start()
+  // As they are now: ones still loading show as starting, and plugins:changed follows.
+  handle('plugins:list', () => {
+    pluginHost.open()
     return pluginHost.list
   })
   handle('plugins:runtime', () => pluginHost.status)
@@ -550,9 +562,9 @@ export function registerIpc(): void {
   routineStore.on('changed', (list) => broadcast('routines:changed', list))
   channelHub.on('changed', (list) => broadcast('channels:changed', list))
   approvals.on('changed', (chatId, request) => {
-    broadcast('chat:event', { type: 'approval', chatId, request })
+    sendChatEvent({ type: 'approval', chatId, request })
     // Nobody can answer a question in a chat no window shows: open it.
-    if (request && !BrowserWindow.getAllWindows().some((w) => w.isVisible() && w.webContents.getURL().includes(chatId))) {
+    if (request && !BrowserWindow.getAllWindows().some((w) => w.isVisible() && openChats.get(w.webContents) === chatId)) {
       openChatWindow(chatId)
     }
   })
@@ -562,7 +574,7 @@ export function registerIpc(): void {
     void channelHub.refreshCommands()
   })
   pluginSettings.on('changed', (id) => broadcast('plugins:settingsChanged', id))
-  chatService.on('event', (event) => broadcast('chat:event', event))
+  chatService.on('event', sendChatEvent)
   chatService.on('changed', (list) => broadcast('chats:changed', list))
   updates.on('changed', (status) => broadcast('updates:changed', status))
   sync.on('changed', (status) => broadcast('sync:changed', status))

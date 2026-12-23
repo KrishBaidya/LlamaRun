@@ -24,7 +24,7 @@ SDK_VERSION = "1.8"
 AUTHOR = "Plugin Creator"
 
 PERMISSIONS = {
-    "hooks": "read and change messages (on_before/after_text_generation)",
+    "hooks": "read and change messages and tool calls (the on_... methods)",
     "llm": "llamarun.llm",
     "chats": "llamarun.chats",
     "mcp": "llamarun.mcp tools",
@@ -36,14 +36,18 @@ PERMISSIONS = {
     "native": "ctypes",
     "microphone": "the microphone",
     "clipboard": "the clipboard",
+    "usage": "llamarun.usage",
+    "memory": "llamarun.memory",
+    "skills": "llamarun.skills",
 }
 
 NETWORK_MODULES = {"urllib", "http", "socket", "requests", "httpx", "aiohttp", "websocket", "websockets", "ssl",
                    "smtplib", "imaplib", "poplib", "ftplib", "feedparser"}
 SUBPROCESS_MODULES = {"subprocess"}
 NATIVE_MODULES = {"ctypes"}
-SDK_MODULE_PERMISSIONS = {"llm": "llm", "chats": "chats", "mcp": "mcp"}
-HOOK_METHODS = {"on_before_text_generation", "on_after_text_generation"}
+SDK_MODULE_PERMISSIONS = {name: name for name in ("llm", "chats", "mcp", "usage", "memory", "skills")}
+HOOK_METHODS = {"on_before_text_generation", "on_after_text_generation", "on_before_tool_call", "on_after_tool_call",
+                "on_session_start", "on_stop"}
 
 #: Code Llama Run can't follow: it can't tell what it will do, so every change to it would need asking.
 FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__"}
@@ -356,7 +360,6 @@ class ToolInfo:
     name: str
     signature: str
     summary: str
-    params: List[str] = field(default_factory=list)
     shape: List[Tuple[str, str, str, Optional[str]]] = field(default_factory=list)
     """Each parameter: (name, "positional-only", "positional" or "keyword", annotation as written,
     its default as written or None when it has none)."""
@@ -385,11 +388,6 @@ class Analysis:
     needs: Dict[str, str]
     facts: Facts = field(default_factory=Facts)
     signatures: List[ToolInfo] = field(default_factory=list)
-
-
-def _parameters(fn: ast.FunctionDef) -> List[ast.arg]:
-    a = fn.args
-    return (a.posonlyargs + a.args)[1:] + a.kwonlyargs
 
 
 def _signature(fn: ast.FunctionDef, name: str) -> str:
@@ -445,8 +443,7 @@ def analyze(code: str, filename: str = "__init__.py") -> Analysis:
                             name = str(kw.value.value)
                 tools.append(name)
                 doc = (ast.get_docstring(item) or "").strip().split("\n\n")[0]
-                signatures.append(ToolInfo(name, _signature(item, name), _clean(doc), [p.arg for p in _parameters(item)],
-                                           _shape(item), item.args.kwarg is not None))
+                signatures.append(ToolInfo(name, _signature(item, name), _clean(doc), _shape(item), item.args.kwarg is not None))
 
     needs.update({k: v for k, v in code_needs(tree).items() if k not in needs})
     return Analysis(cls.name, methods, tools, needs, facts(tree, filename), signatures)

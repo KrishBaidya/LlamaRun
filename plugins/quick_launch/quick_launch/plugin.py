@@ -97,7 +97,7 @@ class QuickLaunch(llamarun.Plugin):
         chats.add_command("files", self.cmd_files, description="Find files and folders by name", args="<name>")
         chats.add_command("clip", self.cmd_clip, description="Clipboard history", args="[text]")
 
-        self._warm_app_icons(self.apps.apps)
+        self._warm_app_icons(self.apps.items)
         self.apps.refresh()
         self.files.refresh()
         if opt("clipboard"):
@@ -135,7 +135,10 @@ class QuickLaunch(llamarun.Plugin):
         self.clips.paused = True
         try:
             # Llama Run pastes into the window that gets focus back once the overlay hides.
-            (desktop.paste if paste else desktop.write_clipboard_text)(text)
+            if paste:
+                desktop.paste(text)
+            elif not desktop.write_clipboard_text(text):
+                raise llamarun.PluginError("Another app is using the clipboard. Try again.")
             self.clips.poll()  # take note of our own copy without adding it again
         finally:
             self.clips.paused = False
@@ -174,7 +177,7 @@ class QuickLaunch(llamarun.Plugin):
 
     def _warm_app_icons(self, apps: List[App]) -> None:
         for a in apps:
-            self.icons.get("app:" + a.app_id, "shell:AppsFolder\\" + a.app_id)
+            self.icons.request("app:" + a.app_id, "shell:AppsFolder\\" + a.app_id)
 
     def app_icon(self, a: App) -> Optional[str]:
         return self.icons.get("app:" + a.app_id, "shell:AppsFolder\\" + a.app_id)

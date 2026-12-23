@@ -13,17 +13,17 @@ const httpStatus = (err: unknown): number | undefined => {
   return typeof code === 'number' ? code : undefined
 }
 
-/**
- * Where a server says it signs in with OAuth (RFC 9728 protected-resource
- * metadata): at /.well-known/oauth-protected-resource plus its path, or at
- * the root. Undefined when it publishes none.
- */
 /** One step of the SDK's OAuth flow (discovery, registration, the browser), for a server found through its metadata. */
 async function authorize(provider: McpOAuthProvider, url: URL, resourceMetadataUrl: URL, authorizationCode?: string): Promise<'AUTHORIZED' | 'REDIRECT'> {
   const { auth } = await import('./sdk')
   return auth(provider, { serverUrl: url, resourceMetadataUrl, ...(authorizationCode ? { authorizationCode } : {}) })
 }
 
+/**
+ * Where a server says it signs in with OAuth (RFC 9728 protected-resource
+ * metadata): at /.well-known/oauth-protected-resource plus its path, or at
+ * the root. Undefined when it publishes none.
+ */
 export async function protectedResourceMetadata(url: URL, fetchFn: typeof fetch = fetch): Promise<URL | undefined> {
   const path = url.pathname.replace(/\/+$/, '')
   const candidates = [...(path ? [`${url.origin}/.well-known/oauth-protected-resource${path}`] : []), `${url.origin}/.well-known/oauth-protected-resource`]
@@ -118,20 +118,89 @@ const fits = (v: unknown): boolean => {
   }
 }
 
-/**
- * Keeps one live client per configured server and caches its tool list,
- * so prompts and plugins don't reconnect on every generation.
- */
 /** A model-facing tool name pinned to the server and tool it was offered as. */
 export interface McpToolBinding {
   server: string
   tool: string
 }
 
+/** A tool call takes as long as it takes (the SDK gives up after a minute): the longest wait a timer holds. */
+const NO_TIMEOUT = 2 ** 31 - 1
+
+/** A server that goes away after running at least this long is started again; one that keeps ending at once isn't. */
+const STEADY_MS = 30_000
+
+/** Every page of a list a server gives out in pages; a cursor it repeats ends it. */
+async function everyPage<T>(read: (page?: { cursor: string }) => Promise<{ items: T[]; next?: string }>): Promise<T[]> {
+  const all: T[] = []
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  do {
+    const { items, next } = await read(cursor ? { cursor } : undefined)
+    all.push(...items)
+    cursor = next && !seen.has(next) ? next : undefined
+    if (cursor) seen.add(cursor)
+  } while (cursor)
+  return all
+}
+
+/** What a connected server offers: its tools, their apps' metadata and definitions, and its prompts. */
+async function offeredBy(client: Client, server: string): Promise<Required<Pick<Connection, 'tools' | 'ui' | 'defs' | 'prompts'>>> {
+  const caps = client.getServerCapabilities()
+  // Tools only from a server that has them: one with prompts only (slash commands) may not answer tools/list at all.
+  const listed = caps?.tools || !caps?.prompts ? await everyPage((page) => client.listTools(page).then((r) => ({ items: r.tools, next: r.nextCursor }))) : []
+  const ui = new Map<string, McpAppToolMeta>()
+  const defs = new Map<string, AppToolDef>()
+  for (const t of listed) {
+    ui.set(t.name, toolUiMeta(t._meta))
+    const schema = (t.inputSchema ?? {}) as Record<string, unknown>
+    defs.set(t.name, {
+      name: t.name,
+      ...(t.title ? { title: t.title } : {}),
+      ...(t.description ? { description: t.description } : {}),
+      inputSchema: { ...schema, type: 'object' },
+      ...(t._meta ? { _meta: t._meta as Record<string, unknown> } : {})
+    })
+  }
+  // Tools only the server's own app may call are kept from the model.
+  const tools = listed
+    .filter((t) => ui.get(t.name)!.visibility.includes('model'))
+    .map((t) => ({
+      name: t.name,
+      description: t.description ?? '',
+      server,
+      inputSchema: t.inputSchema as Record<string, unknown>,
+      ...(t.annotations?.readOnlyHint === true ? { readOnlyHint: true } : {})
+    }))
+  const prompts = caps?.prompts
+    ? await everyPage((page) =>
+        client.listPrompts(page).then(
+          (r) => ({ items: r.prompts, next: r.nextCursor }),
+          () => ({ items: [] })
+        )
+      )
+    : []
+  return {
+    tools,
+    ui,
+    defs,
+    prompts: prompts.map((p) => ({
+      name: p.name,
+      description: p.description ?? '',
+      args: (p.arguments ?? []).map((a) => ({ name: a.name, required: Boolean(a.required) }))
+    }))
+  }
+}
+
+/**
+ * Keeps one live client per configured server and caches its tool list,
+ * so prompts and plugins don't reconnect on every generation.
+ */
 class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
   private connections = new Map<string, Connection>()
   private generation = 0
   private attempts = 0
+  private started = false
 
   servers(): McpServerConfig[] {
     return loadMcpConfig()
@@ -169,22 +238,22 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     return out
   }
 
-  /**
-   * Connect to every configured server, replacing existing connections.
-   * `signIn` names a server that may open the browser to sign in (one the
-   * user just added, or clicked Sign in on); others only say they need it.
-   */
-  private started = false
-
   /** Connects the configured servers the first time anything needs them (later calls do nothing). */
   ensureStarted(): void {
     if (!this.started) void this.start()
   }
 
+  /**
+   * Connect to every configured server, replacing existing connections.
+   * `signIn` names a server that may open the browser to sign in (one the
+   * user just added, or clicked Sign in on); others only say they need it.
+   */
   async start(signIn?: string): Promise<void> {
     this.started = true
     const gen = ++this.generation
     await this.stop()
+    // Started again meanwhile: that one connects the servers.
+    if (gen !== this.generation) return
     const servers = loadMcpConfig()
     for (const config of servers) {
       this.connections.set(config.name, {
@@ -206,11 +275,23 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     else config.disabled = true
     saveMcpConfig(servers)
     if (!this.started) return void this.emitChanged()
-    const old = this.connections.get(name)
-    await Promise.allSettled([old?.client?.close(), old?.connecting?.close()])
-    this.connections.set(name, { config, tools: [], status: { name, state: enabled ? 'connecting' : 'disabled', toolCount: 0 } })
+    await this.replace(config)
+  }
+
+  /** Gives one server a new connection (none while it's turned off); the others stay as they are. */
+  private async replace(config: McpServerConfig, interactive = false): Promise<void> {
+    await this.close(this.connections.get(config.name))
+    this.connections.set(config.name, { config, tools: [], status: { name: config.name, state: config.disabled ? 'disabled' : 'connecting', toolCount: 0 } })
     this.emitChanged()
-    if (enabled) await this.connect(config, this.generation)
+    if (!config.disabled) await this.connect(config, this.generation, interactive)
+  }
+
+  /** Closes a connection on purpose: its client is let go first, so this isn't taken for a server that went away. */
+  private async close(conn: Connection | undefined): Promise<void> {
+    if (!conn) return
+    const clients = [conn.client, conn.connecting]
+    conn.client = conn.connecting = undefined
+    await Promise.allSettled(clients.map((c) => c?.close()))
   }
 
   /** Reconnects with the saved config if the servers were started (sync changed mcp.json). */
@@ -221,20 +302,28 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
   async stop(): Promise<void> {
     const old = [...this.connections.values()]
     this.connections.clear()
-    await Promise.allSettled(old.map((c) => c.client?.close()))
+    await Promise.all(old.map((c) => this.close(c)))
   }
 
   async saveServer(server: McpServerConfig): Promise<void> {
     const servers = loadMcpConfig().filter((s) => s.name !== server.name)
     servers.push(server)
     saveMcpConfig(servers)
-    await this.start(server.name)
+    if (!this.started) return this.start(server.name)
+    // Last, as in the file: the order decides which of two tools with one name keeps it.
+    const old = this.connections.get(server.name)
+    this.connections.delete(server.name)
+    await this.close(old)
+    await this.replace(server, true)
   }
 
   async remove(name: string): Promise<void> {
     saveMcpConfig(loadMcpConfig().filter((s) => s.name !== name))
     forgetSignIn(name)
-    await this.start()
+    const old = this.connections.get(name)
+    this.connections.delete(name)
+    this.emitChanged()
+    await this.close(old)
   }
 
   /** Signs in to one server in the browser and connects it; the others stay as they are. */
@@ -242,8 +331,7 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     const config = loadMcpConfig().find((s) => s.name === name)
     const conn = this.connections.get(name)
     if (!config || !conn) throw new Error(`No MCP server called ${name}`)
-    await conn.client?.close().catch(() => undefined)
-    conn.client = undefined
+    await this.close(conn)
     conn.status = { name, state: 'connecting', toolCount: 0 }
     this.emitChanged()
     await this.connect(config, this.generation, true)
@@ -255,8 +343,7 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     const config = loadMcpConfig().find((s) => s.name === name)
     const conn = this.connections.get(name)
     if (!config || !conn || config.disabled) return
-    await conn.client?.close().catch(() => undefined)
-    conn.client = undefined
+    await this.close(conn)
     conn.tools = []
     conn.status = { name, state: 'connecting', toolCount: 0 }
     this.emitChanged()
@@ -273,8 +360,9 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
    * Calls a tool by its model-facing name. With `bound` (what the name stood for when the model was
    * offered it), the call goes to that server's tool or nowhere: names shift when a server is turned
    * off or reconnects, and a call must never reach a different service than the one offered.
+   * `signal` (the reply was stopped) ends the call and tells the server.
    */
-  async callTool(called: string, args: Record<string, unknown>, bound?: McpToolBinding): Promise<McpToolResult> {
+  async callTool(called: string, args: Record<string, unknown>, bound?: McpToolBinding, signal?: AbortSignal): Promise<McpToolResult> {
     let conn: Connection | undefined
     let name: string
     if (bound) {
@@ -288,7 +376,7 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
       name = found.tool.name
     }
     const client = conn.client!
-    const result = await client.callTool({ name, arguments: args })
+    const result = await client.callTool({ name, arguments: args }, undefined, { signal, timeout: NO_TIMEOUT })
     const content = (result.content as unknown[]) ?? []
     const uri = conn.ui?.get(name)?.resourceUri
     if (!uri) return { content, isError: Boolean(result.isError) }
@@ -340,7 +428,7 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     const meta = conn.ui?.get(name)
     if (!meta) throw new Error(`${server} has no tool called ${name}`)
     if (!meta.visibility.includes('app')) throw new Error(`${name} is not available to apps`)
-    const result = await conn.client.callTool({ name, arguments: args })
+    const result = await conn.client.callTool({ name, arguments: args }, undefined, { timeout: NO_TIMEOUT })
     return { content: (result.content as unknown[]) ?? [], isError: Boolean(result.isError), ...(result.structuredContent !== undefined ? { structuredContent: result.structuredContent } : {}) }
   }
 
@@ -401,10 +489,6 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
     return { name: `${m[1]}:${m[2]}`, text: parts.filter(Boolean).join('\n\n') }
   }
 
-  serverForTool(name: string): string | undefined {
-    return this.tools().find((t) => t.name === name)?.server
-  }
-
   private async connect(config: McpServerConfig, gen: number, interactive = false): Promise<void> {
     // This attempt owns the entry until another starts or the entry is replaced (the server turned off).
     const attempt = ++this.attempts
@@ -414,17 +498,14 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
       const conn = this.connections.get(config.name)
       return gen === this.generation && conn && conn === entry && conn.attempt === attempt ? conn : undefined
     }
-    const { Client, StdioClientTransport, getDefaultEnvironment, SSEClientTransport, StreamableHTTPClientTransport, UnauthorizedError } = await import('./sdk')
+    const { Client, StdioClientTransport, getDefaultEnvironment, SSEClientTransport, StreamableHTTPClientTransport, ToolListChangedNotificationSchema, UnauthorizedError } = await import('./sdk')
     // Replaced while the SDK loaded: the newer attempt, or the server being off, has the entry now.
     if (!current()) return
     // Says Llama Run can show MCP Apps, so servers send their tools' interfaces.
     const client = new Client({ name: 'LlamaRun', version: '1.0.0' }, { capabilities: { extensions: { [MCP_APPS_EXTENSION]: { mimeTypes: [MCP_APP_MIME] } } } })
     if (entry) entry.connecting = client
     let status: McpServerStatus
-    let tools: McpToolInfo[] = []
-    const ui = new Map<string, McpAppToolMeta>()
-    const defs = new Map<string, AppToolDef>()
-    let prompts: McpPrompt[] = []
+    let offered: Awaited<ReturnType<typeof offeredBy>> | undefined
     const stderr = new StderrTail()
     try {
       if (config.mcpType === 'STDIO') {
@@ -489,73 +570,18 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
           }
         }
       }
-      // Every page of tools and prompts, and tools only from a server that has them: a server with
-      // prompts only (slash commands) may not answer tools/list at all.
-      const caps = client.getServerCapabilities()
-      const listed: { tools: Awaited<ReturnType<typeof client.listTools>>['tools'] } = { tools: [] }
-      if (caps?.tools || !caps?.prompts) {
-        const cursors = new Set<string>()
-        let cursor: string | undefined
-        do {
-          const page = await client.listTools(cursor ? { cursor } : undefined)
-          listed.tools.push(...page.tools)
-          cursor = page.nextCursor && !cursors.has(page.nextCursor) ? page.nextCursor : undefined
-          if (cursor) cursors.add(cursor)
-        } while (cursor)
-      }
-      for (const t of listed.tools) {
-        ui.set(t.name, toolUiMeta(t._meta))
-        const schema = (t.inputSchema ?? {}) as Record<string, unknown>
-        defs.set(t.name, {
-          name: t.name,
-          ...(t.title ? { title: t.title } : {}),
-          ...(t.description ? { description: t.description } : {}),
-          inputSchema: { ...schema, type: 'object' },
-          ...(t._meta ? { _meta: t._meta as Record<string, unknown> } : {})
-        })
-      }
-      // Tools only the server's own app may call are kept from the model.
-      tools = listed.tools
-        .filter((t) => ui.get(t.name)!.visibility.includes('model'))
-        .map((t) => ({
-          name: t.name,
-          description: t.description ?? '',
-          server: config.name,
-          inputSchema: t.inputSchema as Record<string, unknown>,
-          ...(t.annotations?.readOnlyHint === true ? { readOnlyHint: true } : {})
-        }))
-      if (caps?.prompts) {
-        const all: NonNullable<Awaited<ReturnType<typeof client.listPrompts>>>['prompts'] = []
-        const cursors = new Set<string>()
-        let cursor: string | undefined
-        do {
-          const page = await client.listPrompts(cursor ? { cursor } : undefined).catch(() => null)
-          all.push(...(page?.prompts ?? []))
-          cursor = page?.nextCursor && !cursors.has(page.nextCursor) ? page.nextCursor : undefined
-          if (cursor) cursors.add(cursor)
-        } while (cursor)
-        prompts = all.map((p) => ({
-          name: p.name,
-          description: p.description ?? '',
-          args: (p.arguments ?? []).map((a) => ({ name: a.name, required: Boolean(a.required) }))
-        }))
-      }
-      status = { name: config.name, state: 'connected', toolCount: tools.length }
+      offered = await offeredBy(client, config.name)
+      status = { name: config.name, state: 'connected', toolCount: offered.tools.length }
     } catch (err) {
       await client.close().catch(() => undefined)
       const message = err instanceof Error ? err.message : String(err)
       if (err instanceof SignInNeeded || err instanceof UnauthorizedError) {
         status = { name: config.name, state: 'signin', toolCount: 0, error: err instanceof SignInNeeded ? message : 'Sign in to use this server.' }
       } else {
-      // "Connection closed" alone says nothing; the server's own output usually does.
-      const detail = stderr.lines()
-      if (detail) console.warn(`MCP server ${config.name} failed:\n${detail}`)
-      status = {
-        name: config.name,
-        state: 'error',
-        toolCount: 0,
-        error: detail ? `${message}\n${detail}` : message
-      }
+        // "Connection closed" alone says nothing; the server's own output usually does.
+        const detail = stderr.lines()
+        if (detail) console.warn(`MCP server ${config.name} failed:\n${detail}`)
+        status = { name: config.name, state: 'error', toolCount: 0, error: detail ? `${message}\n${detail}` : message }
       }
     }
 
@@ -567,12 +593,29 @@ class McpManager extends EventEmitter<{ changed: [McpServerStatus[]] }> {
       return
     }
     conn.status = status
-    conn.tools = tools
-    conn.ui = ui
-    conn.defs = defs
-    conn.prompts = prompts
-    if (status.state === 'connected') conn.client = client
+    if (offered) {
+      Object.assign(conn, offered, { client })
+      const since = Date.now()
+      client.onclose = () => this.dropped(conn, client, since, stderr.lines())
+      client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+        const now = await offeredBy(client, config.name).catch(() => undefined)
+        if (!now || conn.client !== client) return
+        Object.assign(conn, now, { status: { ...conn.status, toolCount: now.tools.length } })
+        this.emitChanged()
+      })
+    }
     this.emitChanged()
+  }
+
+  /** A server that went away by itself (its process ended): its tools go, and it's started again if it had been running. */
+  private dropped(conn: Connection, client: Client, since: number, detail: string): void {
+    if (conn.client !== client) return // let go on purpose (see close)
+    const { name } = conn.config
+    const again = Date.now() - since >= STEADY_MS
+    Object.assign(conn, { client: undefined, tools: [], prompts: [] })
+    conn.status = again ? { name, state: 'connecting', toolCount: 0 } : { name, state: 'error', toolCount: 0, error: [`${name} stopped.`, detail].filter(Boolean).join('\n') }
+    this.emitChanged()
+    if (again) void this.connect(conn.config, this.generation)
   }
 
   /** A status while still connecting, if this connection is still the current one. */

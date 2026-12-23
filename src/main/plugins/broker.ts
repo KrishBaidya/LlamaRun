@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { readJson, writeJson } from '../jsonFile'
 import { pluginDataDir } from '../paths'
@@ -50,7 +50,6 @@ export class SharedStore {
   }
 
   private save(owner: string): void {
-    mkdirSync(this.dir(), { recursive: true })
     writeJson(join(this.dir(), `${owner}.json`), this.ns(owner))
   }
 

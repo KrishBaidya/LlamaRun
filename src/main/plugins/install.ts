@@ -1,9 +1,10 @@
-import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type { PluginInspection, PluginPermission } from '@shared/types'
-import { pluginDataKey, pluginsDir, pythonExecutable, userDataPath } from '../paths'
+import { pluginDataKey, pluginsDir, userDataPath } from '../paths'
+import { pipInstall, runPython } from '../python'
 import { settings } from '../settings'
 import { readManifest } from './manifest'
 import { describePermissions, expandGrants } from './permissions'
@@ -17,29 +18,46 @@ const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules'])
 /** The most a plugin .zip may unpack to: its packages' limit, plus room for its own files. */
 const UNPACKED_LIMIT = PACKAGES_LIMIT + 100 * 1024 * 1024
 const ENTRIES_LIMIT = 100_000
-// Sizes are from the archive's directory, which Python's zipfile holds each file to when extracting.
-const ZIP_SIZE = 'import sys, zipfile; i = zipfile.ZipFile(sys.argv[1]).infolist(); print(len(i), sum(x.file_size for x in i))'
+/**
+ * Unpacks a .zip unless it holds more than allowed, and prints what it holds either way. The sizes are from the
+ * archive's directory, which Python's zipfile holds each file to when extracting.
+ */
+const UNZIP = `import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+entries, size = len(z.infolist()), sum(x.file_size for x in z.infolist())
+if entries <= ${ENTRIES_LIMIT} and size <= ${UNPACKED_LIMIT}: z.extractall(sys.argv[2])
+print(entries, size)`
 
 /** Moves a folder, copying when a rename can't (another drive). */
-function moveFolder(from: string, to: string): void {
+async function moveFolder(from: string, to: string): Promise<void> {
   try {
     renameSync(from, to)
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
-    cpSync(from, to, { recursive: true })
-    rmSync(from, { recursive: true, force: true })
+    await cp(from, to, { recursive: true })
+    await rm(from, { recursive: true, force: true })
   }
 }
 
-function run(cmd: string, args: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn(cmd, args, { windowsHide: true, env: { ...process.env, PYTHONNOUSERSITE: '1' } })
-    let out = ''
-    proc.stdout.on('data', (d) => (out += d))
-    proc.stderr.on('data', (d) => (out += d))
-    proc.on('error', reject)
-    proc.on('exit', (code) => (code === 0 ? resolve(out) : reject(new Error(out.trim() || `exit code ${code}`))))
-  })
+/**
+ * Puts a folder that was prepared elsewhere where `dest` is (the swap itself waits for nothing). What was there
+ * is only moved aside until the new one is in, and comes back if that fails.
+ */
+export async function putInPlace(staged: string, dest: string): Promise<void> {
+  mkdirSync(dirname(dest), { recursive: true })
+  const old = existsSync(dest) ? `${staged}.old` : null
+  if (old) renameSync(dest, old)
+  try {
+    await moveFolder(staged, dest)
+  } catch (err) {
+    if (old) {
+      await rm(dest, { recursive: true, force: true })
+      renameSync(old, dest)
+    }
+    throw err
+  }
+  // The new one is in: a file of the old one still in use elsewhere doesn't undo that.
+  if (old) await rm(old, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
 }
 
 /**
@@ -59,31 +77,15 @@ export function checkRequirements(text: string): void {
 }
 
 /**
- * Installs pip requirements into <plugin>/.deps with the bundled interpreter,
- * which the plugin host adds to sys.path. Only prebuilt wheels from the package
- * index are accepted, with pip's own config files and environment ignored, so
- * installing a plugin never runs a package's build scripts.
+ * Installs pip requirements into <plugin>/.deps, which the plugin host adds to sys.path.
+ * Only prebuilt wheels from the package index are accepted (see pipInstall).
  */
 export async function installRequirements(folder: string): Promise<void> {
   const req = join(folder, 'requirements.txt')
   if (!existsSync(req)) return
   checkRequirements(readFileSync(req, 'utf8'))
   try {
-    await run(pythonExecutable(), [
-      '-s',
-      '-m',
-      'pip',
-      'install',
-      '--isolated',
-      '--disable-pip-version-check',
-      '--no-input',
-      '--upgrade',
-      '--only-binary=:all:',
-      '--target',
-      join(folder, '.deps'),
-      '-r',
-      req
-    ])
+    await pipInstall(join(folder, '.deps'), ['-r', req])
   } catch (err) {
     const message = (err as Error).message
     throw new Error(
@@ -96,14 +98,13 @@ export async function installRequirements(folder: string): Promise<void> {
 
 /** Extracts a .zip (using the bundled Python's zipfile module) and returns the plugin root inside it. */
 async function extract(zipPath: string): Promise<{ tmp: string; root: string }> {
-  // Checked before anything is written: a small download can unpack to far more.
-  const [entries, size] = (await run(pythonExecutable(), ['-s', '-c', ZIP_SIZE, zipPath])).trim().split(/\s+/).map(Number)
-  if (!(entries <= ENTRIES_LIMIT && size <= UNPACKED_LIMIT)) {
-    throw new Error(`This plugin unpacks to ${Math.round(size / 1024 / 1024)} MB in ${entries} files, more than plugins may (${UNPACKED_LIMIT / 1024 / 1024} MB, ${ENTRIES_LIMIT} files).`)
-  }
   const tmp = mkdtempSync(join(tmpdir(), 'llamarun-plugin-'))
   try {
-    await run(pythonExecutable(), ['-s', '-m', 'zipfile', '-e', zipPath, tmp])
+    // Checked before anything is written: a small download can unpack to far more.
+    const [entries, size] = (await runPython(['-I', '-c', UNZIP, zipPath, tmp])).trim().split(/\s+/).map(Number)
+    if (!(entries <= ENTRIES_LIMIT && size <= UNPACKED_LIMIT)) {
+      throw new Error(`This plugin unpacks to ${Math.round(size / 1024 / 1024)} MB in ${entries} files, more than plugins may (${UNPACKED_LIMIT / 1024 / 1024} MB, ${ENTRIES_LIMIT} files).`)
+    }
   } catch (err) {
     rmSync(tmp, { recursive: true, force: true })
     throw err
@@ -290,25 +291,16 @@ export async function installPlugin(source: string, kind: PluginInspection['kind
       mkdirSync(userDataPath('PluginStaging'), { recursive: true })
       const staged = mkdtempSync(join(userDataPath('PluginStaging'), `install-${id.replace(/[^A-Za-z0-9_-]/g, '_')}-`))
       try {
-        cpSync(root, staged, { recursive: true, filter: (src) => !SKIP.has(basename(src).toLowerCase()) })
+        await cp(root, staged, { recursive: true, filter: (src) => !SKIP.has(basename(src).toLowerCase()) })
         // The npm packages its panels bundle, if it ships any (never installed here).
-        copyPackages(root, staged)
+        await copyPackages(root, staged)
         if (options.awaitConsent) checkRequirements(existsSync(join(staged, 'requirements.txt')) ? readFileSync(join(staged, 'requirements.txt'), 'utf8') : '')
         else await installRequirements(staged)
+        // The version being replaced stays available to go back to.
+        await backupVersion(id, dest)
         // Nothing awaited from here to the swap, so what this checks still holds when the folder is replaced.
         checked?.recheck?.()
-        // The version being replaced stays available to go back to.
-        backupVersion(id, dest)
-        mkdirSync(dirname(dest), { recursive: true })
-        const old = existsSync(dest) ? `${staged}.old` : null
-        if (old) renameSync(dest, old)
-        try {
-          moveFolder(staged, dest)
-        } catch (err) {
-          if (old) renameSync(old, dest)
-          throw err
-        }
-        if (old) rmSync(old, { recursive: true, force: true })
+        await putInPlace(staged, dest)
       } finally {
         rmSync(staged, { recursive: true, force: true })
       }

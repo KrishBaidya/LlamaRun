@@ -8,13 +8,12 @@ quick scan of a list rather than a walk of the disk.
 from __future__ import annotations
 
 import os
-import threading
-import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
 
 from . import fuzzy
+from .background import BackgroundList
 
 REFRESH_SECONDS = 30 * 60
 MAX_ENTRIES = 200_000
@@ -49,6 +48,8 @@ class Entry:
     name: str
     path: str
     is_dir: bool
+    #: What a search looks in first (fuzzy.search_key), worked out once.
+    key: str = field(default="", compare=False, repr=False)
 
 
 def default_roots(home: Optional[Path] = None) -> List[Path]:
@@ -82,7 +83,7 @@ def walk(roots: Iterable[Path], *, limit: int = MAX_ENTRIES, max_depth: int = MA
                         is_dir = e.is_dir(follow_symlinks=False)
                     except OSError:
                         continue
-                    out.append(Entry(e.name, e.path, is_dir))
+                    out.append(Entry(e.name, e.path, is_dir, fuzzy.search_key(e.name)))
                     if is_dir and depth < max_depth and e.name.lower() not in _SKIP_DIRS:
                         stack.append((e.path, depth + 1))
                     if len(out) >= limit:
@@ -92,59 +93,28 @@ def walk(roots: Iterable[Path], *, limit: int = MAX_ENTRIES, max_depth: int = MA
     return out
 
 
-class FileIndex:
-    def __init__(self, roots: Optional[List[Path]] = None) -> None:
-        self.roots = roots
-        self._entries: List[Entry] = []
-        self._loaded_at = 0.0
-        self._loading = False
-        self._lock = threading.Lock()
-        self._thread: Optional[threading.Thread] = None
+class FileIndex(BackgroundList[Entry]):
+    """The names of everything under ``roots`` (None: the user's own folders)."""
 
-    @property
-    def ready(self) -> bool:
-        return self._loaded_at > 0
+    def __init__(self, roots: Optional[List[Path]] = None) -> None:
+        super().__init__(lambda: walk(self.roots or default_roots()), name="quick-launch-files", stale_after=REFRESH_SECONDS)
+        self.roots = roots
 
     @property
     def count(self) -> int:
-        return len(self._entries)
+        return len(self.items)
 
     def set_roots(self, roots: Optional[List[Path]]) -> None:
         self.roots = roots
-        self.refresh()
-
-    def refresh(self, *, wait: bool = False) -> None:
-        with self._lock:
-            if self._loading:
-                if wait and self._thread is not None:
-                    self._thread.join()
-                return
-            self._loading = True
-
-        def run() -> None:
-            try:
-                self._entries = walk(self.roots if self.roots else default_roots())
-            finally:
-                self._loaded_at = time.monotonic()
-                self._loading = False
-
-        if wait:
-            run()
-        else:
-            self._thread = threading.Thread(target=run, name="quick-launch-files", daemon=True)
-            self._thread.start()
+        self.refresh(again=True)
 
     def search(self, query: str, limit: int = 8) -> List[Tuple[float, Entry]]:
-        if not self._loading and time.monotonic() - self._loaded_at > REFRESH_SECONDS:
-            self.refresh()
+        self.refresh_if_stale()
         q = query.strip()
         if not q:
             return []
-        lowered = q.lower()
-        # A cheap filter first: the name must hold the query or its first letter.
-        first = lowered[0]
-        candidates = [e for e in self._entries if first in e.name.lower()]
-        ranked = fuzzy.rank(q, candidates, key=lambda e: e.name, limit=limit * 4, minimum=50)
+        may_match = fuzzy.matcher(q)
+        ranked = fuzzy.rank(q, [e for e in self.items if may_match(e.key)], key=lambda e: e.name, limit=limit * 4, minimum=fuzzy.CLOSE)
         # Shorter paths (closer to the top of a folder) first among equals; folders slightly ahead.
         ranked.sort(key=lambda p: (-p[0] - (2 if p[1].is_dir else 0), len(p[1].path)))
         return ranked[:limit]

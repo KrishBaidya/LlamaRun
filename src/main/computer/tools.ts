@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path'
-import { app } from 'electron'
+import { app, clipboard } from 'electron'
 import type { McpToolInfo } from '@shared/types'
 import { askApproval } from '../assistant/approval'
 import type { McpToolResult } from '../mcp/manager'
@@ -686,6 +686,12 @@ function boxOf(value: unknown): Box | undefined {
   return typeof w === 'number' && typeof h === 'number' ? { x: b.x, y: b.y, w, h } : undefined
 }
 
+/** Does the clipboard hold text, or nothing? */
+async function clipboardIsText(): Promise<boolean> {
+  const types = (await clipboard.read().catch(() => [])).flatMap((item) => item.types)
+  return !types.length || types.includes('text/plain')
+}
+
 // ------------------------------------------------------------------ the tools
 
 class Computer {
@@ -834,7 +840,6 @@ class Computer {
         return await this.steps(args, context, state)
       case 'computer_page': {
         const win = await this.window(args)
-        Computer.checkBlocked(win.app, win.title)
         const text = await this.readPage(win, context, state, { query: str(args.find), scope: str(args.within), more: args.more === true, tab: str(args.tab) })
         return { content: [{ type: 'text', text }], superseded: `[page of window ${win.windowId} read; superseded by a later one]` }
       }
@@ -956,12 +961,15 @@ class Computer {
   private async window(args: Record<string, unknown>): Promise<WindowInfo> {
     const id = int(args, 'window')
     if (id === undefined) throw new Error('"window" is required: a window id from computer_windows')
-    const known = this.windows.get(id)
-    if (known && !ownPids().has(known.pid)) return known
-    await this.findWindows({})
-    const found = this.windows.get(id)
-    if (!found) throw new Error(`There is no window ${id} (it may have closed, or it is Llama Run's own). Call computer_windows for the current ones.`)
-    return found
+    let win = this.windows.get(id)
+    if (!win || ownPids().has(win.pid)) {
+      await this.findWindows({})
+      win = this.windows.get(id)
+    }
+    if (!win) throw new Error(`There is no window ${id} (it may have closed, or it is Llama Run's own). Call computer_windows for the current ones.`)
+    // An app the user blocked is never read either, only its name listed.
+    Computer.checkBlocked(win.app, win.title)
+    return win
   }
 
   private forget(state: ChatState, windowId: number): void {
@@ -1158,7 +1166,8 @@ class Computer {
     }, context.signal)
     if (answer === 'deny') throw new Error(`The user didn't allow ${command ? 'running that' : `controlling ${app}`}. Ask them how to continue.`)
     if (answer === 'always' && !command) settings.set({ computerAllowedApps: [...(settings.get('computerAllowedApps') ?? []), key] })
-    state.grants.add(key)
+    // Running one command in a shell doesn't let the model type others into it.
+    if (!isCommandHost(app)) state.grants.add(key)
   }
 
   /** Whether the observation after these steps should carry a screenshot: pixel aims, drags and bare apps. */
@@ -1352,10 +1361,12 @@ class Computer {
     }
     state.known = null
     if (!win) return result(`${r.text || `Started ${label}`}. Its window hasn't appeared yet; check computer_windows in a moment.`)
+    // A page opened without an app lands in the default browser, which the user may have blocked.
+    Computer.checkBlocked(win.app, win.title)
     // The user allowed this app by the name the model used; its launched window's own name is the same app.
     // A page opened without an app was allowed as "the browser": the browser window it landed in is that.
     const launched = (pid && win.pid === pid) || reported.some((rw) => Number(rw.window_id) === win!.windowId) || (Boolean(url) && !app && BROWSER.test(win.app))
-    if (launched || (wanted && appKey(`${win.app} ${win.title}`).includes(wanted))) state.grants.add(appKey(win.app))
+    if (!isCommandHost(win.app) && (launched || (wanted && appKey(`${win.app} ${win.title}`).includes(wanted)))) state.grants.add(appKey(win.app))
     const read = await this.read(win, context, state, { full: true, screenshot: true })
     await this.windowChanges(state)
     return { content: [{ type: 'text', text: `Opened ${label}.\n\n${read.text}` }, ...read.images], superseded: `Opened ${label} (window ${win.windowId}).` }
@@ -1392,7 +1403,8 @@ class Computer {
     await this.confirmSecret(win, state, context, element, str(args.name))
     const where = this.target(win, state, args)
     // Long text without an element goes in by pasting: key by key it takes seconds (and the driver blocks meanwhile).
-    if (value.length >= PASTE_CHARS && !('element_token' in where) && !('name' in where)) return this.paste(win, context, state, value, where, args)
+    // Not over a copied image or files, which couldn't be put back afterwards.
+    if (value.length >= PASTE_CHARS && !('element_token' in where) && !('name' in where) && (await clipboardIsText())) return this.paste(win, context, state, value, where, args)
     const steps = [this.typeStep(win, state, value, where, element)]
     if (args.submit === true) steps.push({ tool: 'press_key', args: { key: 'return' } })
     return this.act(win, context, state, steps, args)
@@ -1780,7 +1792,6 @@ class Computer {
   private async pageAct(args: Record<string, unknown>, context: ComputerContext, state: ChatState): Promise<McpToolResult> {
     const win = await this.window(args)
     const action = text(args, 'action')
-    Computer.checkBlocked(win.app, win.title)
     const page = action === 'navigate' ? await this.page(win, context, state) : state.pages.get(win.windowId)
     if (!page) throw new Error('Read the page with computer_page first: refs come from it.')
     if (!page.mutable) throw new Error("The browser can't prove which tab this window shows, so it won't act on it. Read a tab by its title with computer_page tab.")

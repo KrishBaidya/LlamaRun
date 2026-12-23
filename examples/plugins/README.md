@@ -11,7 +11,7 @@
 | `fps_arena` | **Stillglass Relay**, a 3D first-person arena game with Rapier physics, model-designed missions and an enemy commander that adapts between waves. |
 
 ## Trying the npm examples
-The last three bundle packages from npm, so install them first:
+The last four bundle packages from npm, so install them first:
 
 ```
 cd examples/plugins/studio_3d

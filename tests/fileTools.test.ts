@@ -211,6 +211,26 @@ describe('file tools', () => {
     expect(readFileSync(file, 'utf8')).toBe('uno\r\ndos\r\nthree\r\n')
   })
 
+  it('edit the file as it is once the user has answered, not as it was before', async () => {
+    const file = join(elsewhere, 'shared.txt')
+    writeFileSync(file, 'one\ntwo\n')
+    approvals.on('changed', (_chat, request) => {
+      if (!request) return
+      writeFileSync(file, 'zero\none\ntwo\n')
+      queueMicrotask(() => approvals.answer(request.id, 'once'))
+    })
+    await callBuiltinTool('edit_file', { path: file, old_string: 'two', new_string: 'dos' }, { chatId: 'c1' })
+    expect(readFileSync(file, 'utf8')).toBe('zero\none\ndos\n')
+  })
+
+  it("don't edit a file that isn't UTF-8, which would damage it", async () => {
+    const file = join(userData, 'SkillWorkspace', 'latin1.txt')
+    const bytes = Buffer.from('caf\u00e9\nend\n', 'latin1')
+    writeFileSync(file, bytes)
+    expect(text(await callBuiltinTool('edit_file', { path: 'latin1.txt', old_string: 'end', new_string: 'fin' }, { chatId: 'c1' }))).toContain("isn't UTF-8")
+    expect(readFileSync(file).equals(bytes)).toBe(true)
+  })
+
   it('read long files a page at a time, and answer a repeat in the same reply with one line', async () => {
     const file = join(userData, 'SkillWorkspace', 'long.txt')
     writeFileSync(file, Array.from({ length: 2500 }, (_, i) => `line ${i + 1}`).join('\n'))

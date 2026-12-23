@@ -59,7 +59,7 @@ export async function readDocument(name: string, mimeType: string, bytes: Uint8A
   const id = randomUUID()
   const folder = userDataPath('Attachments', id)
   mkdirSync(folder, { recursive: true })
-  const path = join(folder, basename(name) || 'document')
+  const path = join(folder, basename(name).replace(/[<>:"|?*\u0000-\u001f]/g, '_') || 'document')
   writeFileSync(path, bytes)
   return {
     id,

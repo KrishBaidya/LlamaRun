@@ -7,12 +7,6 @@ import { iconPath } from '../paths'
 export type Approval = ApprovalAnswer
 
 /**
- * Asks before the model runs something on the user's PC, like Claude Code's
- * permission prompt: allow this once, always allow it, or deny. The question
- * appears as a card in the chat that asked (see MessageList); a chat has at
- * most one open question, and stopping the reply denies it.
- */
-/**
  * Chats held by whatever runs in them unwatched: a routine's run, a turn or
  * sub-agent working for it. A chat stays held until the last of them lets go.
  */
@@ -31,6 +25,12 @@ class Holds {
   }
 }
 
+/**
+ * Asks before the model runs something on the user's PC, like Claude Code's
+ * permission prompt: allow this once, always allow it, or deny. The question
+ * appears as a card in the chat that asked (see MessageList); a chat has at
+ * most one open question, and stopping the reply denies it.
+ */
 class Approvals extends EventEmitter<{ changed: [chatId: string, request: ApprovalRequest | null] }> {
   private pending = new Map<string, { chatId: string; request: ApprovalRequest; resolve: (a: Approval) => void }>()
   private queues = new Map<string, Promise<unknown>>()

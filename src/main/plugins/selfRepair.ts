@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import type { Chat, ChatMessage, FailureSignature, PluginChange, PluginFix, PluginHealthEvent, PluginInfo, PluginRepairState, PluginUpgradeOffer } from '@shared/types'
 import type { Registry } from './libraryUpgrade'
@@ -116,6 +116,14 @@ function save(id: string, store: RepairStore): void {
   writeJson(storePath(id), store)
 }
 
+/** Loads, edits and saves in one step: with an await in between, what changed meanwhile would be undone. */
+function update<T>(id: string, edit: (store: RepairStore) => T): T {
+  const store = load(id)
+  const result = edit(store)
+  save(id, store)
+  return result
+}
+
 function bundledIds(): Set<string> {
   return new Set(readJson<string[]>(userDataPath('bundled-plugins.json'), []))
 }
@@ -145,16 +153,14 @@ export function repairState(p: PluginInfo): PluginRepairState {
 }
 
 export function setRepairEnabled(id: string, enabled: boolean): void {
-  const s = load(id)
-  s.enabled = enabled
-  save(id, s)
+  update(id, (s) => (s.enabled = enabled))
 }
 
 export function setRepairLocal(id: string, local: boolean): void {
-  const s = load(id)
-  if (local) s.local = true
-  else delete s.local
-  save(id, s)
+  update(id, (s) => {
+    if (local) s.local = true
+    else delete s.local
+  })
 }
 
 /**
@@ -170,17 +176,15 @@ async function modelFor(id: string, chats: (string | undefined)[] = []): Promise
 const KEPT_LOCAL = 'it is kept on this computer, and no local model is installed'
 
 export function recordChange(id: string, change: PluginChange): void {
-  const s = load(id)
-  s.changes.push(change)
-  // A fix written for an older version no longer applies.
-  s.fixes = s.fixes.filter((f) => f.version === change.version || f.version === change.previous)
-  save(id, s)
+  update(id, (s) => {
+    s.changes.push(change)
+    // A fix written for an older version no longer applies.
+    s.fixes = s.fixes.filter((f) => f.version === change.version || f.version === change.previous)
+  })
 }
 
 export function addFix(id: string, fix: StoredFix): void {
-  const s = load(id)
-  s.fixes = [...s.fixes.filter((f) => f.what !== fix.what), fix]
-  save(id, s)
+  update(id, (s) => (s.fixes = [...s.fixes.filter((f) => f.what !== fix.what), fix]))
 }
 
 export function peekFix(id: string, fixId: string): StoredFix | undefined {
@@ -188,38 +192,37 @@ export function peekFix(id: string, fixId: string): StoredFix | undefined {
 }
 
 export function takeFix(id: string, fixId: string): StoredFix | undefined {
-  const s = load(id)
-  const fix = s.fixes.find((f) => f.id === fixId)
-  s.fixes = s.fixes.filter((f) => f.id !== fixId)
-  save(id, s)
-  return fix
+  return update(id, (s) => {
+    const fix = s.fixes.find((f) => f.id === fixId)
+    s.fixes = s.fixes.filter((f) => f.id !== fixId)
+    return fix
+  })
 }
 
 export function startProbation(id: string, version: string, previous: string, keys: string[], now = Date.now()): void {
-  if (!keys.length) return
-  const s = load(id)
-  s.probation = { version, previous, keys, at: now }
-  save(id, s)
+  if (keys.length) update(id, (s) => (s.probation = { version, previous, keys, at: now }))
 }
 
 function markUndone(id: string, version: string, why: 'you' | 'recurred' | 'reach'): void {
-  const s = load(id)
-  const change = [...s.changes].reverse().find((c) => c.version === version && !c.undone)
-  if (change) change.undone = why
-  if (s.probation?.version === version) delete s.probation
-  save(id, s)
+  update(id, (s) => {
+    const change = s.changes.findLast((c) => c.version === version && !c.undone)
+    if (change) change.undone = why
+    if (s.probation?.version === version) delete s.probation
+  })
 }
 
 /** Undo from the chat line or the Changes list: the version before the change comes back. */
 export async function undoChange(id: string, version: string): Promise<void> {
-  const s = load(id)
-  const change = [...s.changes].reverse().find((c) => c.version === version && !c.undone && !c.note)
+  const change = load(id).changes.findLast((c) => c.version === version && !c.undone && !c.note)
   if (!change) throw new Error(`No change to ${version} to undo`)
-  if (change.setting) {
+  const { setting } = change
+  if (setting) {
     // A setting Llama Run moved goes back to what it was.
-    await pluginHost.saveSettings(id, { [change.setting.key]: change.setting.from })
-    change.undone = 'you'
-    save(id, s)
+    await pluginHost.saveSettings(id, { [setting.key]: setting.from })
+    update(id, (s) => {
+      const moved = s.changes.find((c) => c.at === change.at && c.setting?.key === setting.key)
+      if (moved) moved.undone = 'you'
+    })
   } else {
     const { rollbackPlugin } = await import('./evolve')
     await rollbackPlugin(id, change.previous)
@@ -253,10 +256,10 @@ export async function moveTunable(id: string, version: string, event: PluginHeal
   const from = pluginHost.tunableValue(id, key)
   if (typeof from !== 'number' || from >= t.max!) return true
   const to = Math.min(t.max!, t.type === 'integer' ? Math.round(from + t.step!) : from + t.step!)
+  // Marked before the wait: a second failure arriving meanwhile doesn't move it another step.
+  update(id, (s) => (s.moved = { ...s.moved, [key]: now }))
   await pluginHost.saveSettings(id, { [key]: to })
   const what = `${t.label.replace(/^./, (c) => c.toLowerCase())}: ${fmt(from)} → ${fmt(to)}`
-  store.moved = { ...(store.moved ?? {}), [key]: now }
-  save(id, store)
   recordChange(id, { at: now, version, previous: version, what, by: 'auto', setting: { key, from, to } })
   chats?.postRepair(null, { pluginId: id, plugin: p.name, version, previous: version, what, verb: 'changed' })
   return true
@@ -275,6 +278,7 @@ export async function moveTunable(id: string, version: string, event: PluginHeal
  *   wins and the user's value goes dormant, unless their own words asked for it: then it comes back.
  */
 export async function carryOver(id: string, before: PluginManifest, after: PluginManifest, now = Date.now()): Promise<void> {
+  const { pluginSettings } = await import('./ui/settingsForms')
   const s = load(id)
   const p = pluginHost.list.find((x) => x.id === id)
   const regrow: { words: string; chat?: string }[] = []
@@ -284,7 +288,7 @@ export async function carryOver(id: string, before: PluginManifest, after: Plugi
     const asked = asksAbout(id, [c.what])
     if (asked.length && p && isEligible(p)) regrow.push({ words: asked[0].text, chat: asked[0].chatId })
   }
-  const saved = (await import('./ui/settingsForms')).pluginSettings.values(id)
+  const saved = pluginSettings.values(id)
   const unset: string[] = []
   for (const [key, t] of Object.entries(after.tunables)) {
     if (!(key in saved)) continue
@@ -520,7 +524,6 @@ export async function improveFromWords(id: string, words: string, chats: (string
     const context = await buildRepairContext(p, {}, asked)
     const reply = parseRepairReply(await writeRepair(context.prompt, model, IMPROVE_SYSTEM, repairCacheKey(p)))
     if (!reply?.edits.length || !reply.what) return { status: 'failed', detail: 'no change written' }
-    const { readFileSync } = await import('node:fs')
     const files = filesFromReply(p.folder, context.views, reply, (f) => readFileSync(f, 'utf8'))
     const { evolvePlugin } = await import('./evolve')
     const result = await evolvePlugin({ plugin: id, goal: reply.what, files, mode: 'auto', cleanContext: true, narrow: await isCloud(model), verb: 'changed' })
@@ -606,9 +609,8 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
   if (!isEligible(p) || load(id).enabled === false) return { status: 'skipped', detail: 'not one Llama Run changes' }
   const sig = failure.signature ?? signatureFromText(failure.message, p.folder) ?? { type: 'Error', frames: [], message: reduceExceptionMessage(failure.message) }
   const key = `${p.version}|${signatureKey(sig, failure.part)}`
-  const store = load(id)
   // Tried once per failure and version: again only when the user asked for something since.
-  if (!retryDue(store.tried[key], ledgerOf(id).asks)) return { status: 'skipped', detail: 'already tried' }
+  if (!retryDue(load(id).tried[key], ledgerOf(id).asks)) return { status: 'skipped', detail: 'already tried' }
   if (running.has(id)) return { status: 'skipped', detail: 'a repair is already running' }
   // The network or a service failed: no code change fixes that, so no model is asked.
   if (!sig.package && passingFailure(sig)) return { status: 'skipped', detail: 'the network or a service failed, not the code' }
@@ -618,19 +620,16 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
   try {
     // It failed inside a package the plugin installed: a newer release of that package, done by the host.
     if (sig.package) {
-      store.tried[key] = Date.now()
-      save(id, store)
+      update(id, (s) => (s.tried[key] = Date.now()))
       const upgraded = await upgradeLibrary(id, sig.package, failure)
       if (upgraded.status === 'applied' || upgraded.status === 'waiting') return upgraded
-      delete store.tried[key]
-      save(id, store)
+      update(id, (s) => delete s.tried[key])
     }
     const model = await modelFor(id)
     if (model === null) return { status: 'skipped', detail: KEPT_LOCAL }
     if (!model && !generateFn) return { status: 'skipped', detail: 'no model' }
     if (!spend(id)) return { status: 'skipped', detail: 'daily limit' }
-    store.tried[key] = Date.now()
-    save(id, store)
+    update(id, (s) => (s.tried[key] = Date.now()))
     // Patched too often (or a patch failed the checks twice): rebuild from the requirements instead.
     const why = shouldRegenerate(ledgerOf(id))
     if (why && pluginHost.offersService(CREATOR, 'regenerate')) {
@@ -648,7 +647,6 @@ export async function repairPlugin(id: string, failure: PluginHealthEvent): Prom
     }
     if (!reply?.edits.length || !reply.what) return { status: 'failed', detail: 'no fix written' }
     if (!editsWithinShown(context, p.folder, reply)) return { status: 'failed', detail: 'the fix changes lines it wasn’t shown' }
-    const { readFileSync } = await import('node:fs')
     const files = filesFromReply(p.folder, context.views, reply, (f) => readFileSync(f, 'utf8'))
     const tool = failure.part?.startsWith('tool ') ? failure.part.slice(5) : undefined
     const rerun = tool && failure.args && (await isReadOnlyTool(p.folder, tool)) ? { tool, args: failure.args, caller: failure.caller, allowed: failure.allowed } : undefined
@@ -795,10 +793,9 @@ async function regenerate(p: PluginInfo, reason: string): Promise<RepairOutcome>
     const files = Object.fromEntries(Object.entries(reply?.files ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'))
     if (!Object.keys(files).length) return { status: 'failed', detail: 'Plugin Creator returned no files' }
     // Files of the old version that the new one doesn't have go.
-    const { readdirSync: list } = await import('node:fs')
     const old: string[] = []
     const visit = (dir: string): void => {
-      for (const e of list(dir, { withFileTypes: true })) {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
         if (SKIP.has(e.name)) continue
         const full = join(dir, e.name)
         if (e.isDirectory()) visit(full)
@@ -943,11 +940,7 @@ async function asksForChange(id: string, words: string, chats: (string | undefin
     const model = generateFn || !(await isCloud(chosen)) ? chosen : await (await import('../chats/sideModel')).sideModel(chosen)
     const answer = remarkAnswer(await writeRepair(remarkCheckPrompt(reduceMessage(p.name), words), model, REMARK_CHECK_SYSTEM, undefined, 'off'))
     if (answer === 'unknown') return 'couldn’t tell whether the remarks ask for a change'
-    if (answer === 'no') {
-      const s = load(id)
-      s.wordsChecked = [...fresh, { mark, at: now }]
-      save(id, s)
-    }
+    if (answer === 'no') update(id, (s) => (s.wordsChecked = [...fresh, { mark, at: now }]))
     return answer
   } catch {
     return 'couldn’t tell whether the remarks ask for a change'
@@ -963,15 +956,11 @@ export function setRegistry(r: Registry | null): void {
 }
 
 function addOffer(id: string, offer: StoredOffer): void {
-  const s = load(id)
-  s.upgrades = [...(s.upgrades ?? []).filter((o) => o.package !== offer.package), offer]
-  save(id, s)
+  update(id, (s) => (s.upgrades = [...(s.upgrades ?? []).filter((o) => o.package !== offer.package), offer]))
 }
 
 function dropOffer(id: string, pkg: string): void {
-  const s = load(id)
-  s.upgrades = (s.upgrades ?? []).filter((o) => o.package !== pkg)
-  save(id, s)
+  update(id, (s) => (s.upgrades = (s.upgrades ?? []).filter((o) => o.package !== pkg)))
 }
 
 /** "Update now" on the plugin page: the offered release, without waiting for it to age. */
@@ -992,7 +981,6 @@ export async function upgradeLibrary(id: string, module: string, failure?: Plugi
   if (!isEligible(p) || (!now && load(id).enabled === false)) return { status: 'skipped', detail: 'not one Llama Run changes' }
   const lib = await import('./libraryUpgrade')
   const reg = registry ?? lib.pypi
-  const { readFileSync, writeFileSync } = await import('node:fs')
   const deps = join(p.folder, '.deps')
   const reqPath = join(p.folder, 'requirements.txt')
   const requirements = existsSync(reqPath) ? readFileSync(reqPath, 'utf8') : ''
@@ -1027,7 +1015,7 @@ export async function upgradeLibrary(id: string, module: string, failure?: Plugi
     const version = bumpPatch(previous)
     await armVersion(id, version, previous, p.folder)
     let info = await pluginHost.swap(id, async () => {
-      backupVersion(id, p.folder)
+      await backupVersion(id, p.folder)
       lib.replacePackage(deps, installed, staged.staging)
       if (requirements) writeFileSync(reqPath, lib.repin(requirements, installed.name, candidate.release.version))
       const manifestPath = join(p.folder, 'plugin.json')
@@ -1091,8 +1079,7 @@ export function handleFailure(id: string, version: string, event: PluginHealthEv
   const sig = event.signature ?? signatureFromText(event.message)
   if (store.probation && store.probation.version === version && sig) {
     if (Date.now() - store.probation.at > PROBATION_MS) {
-      delete store.probation
-      save(id, store)
+      update(id, (s) => delete s.probation)
     } else if (store.probation.keys.includes(signatureKey(sig, event.part))) {
       void putBack(id, store.probation)
       return
@@ -1173,7 +1160,6 @@ export async function reachBlocked(id: string, version: string, entry: ReachEntr
     const p = pluginHost.list.find((x) => x.id === id)
     const change = [...load(id).changes].reverse().find((c) => c.version === version && !c.undone)
     if (!p || !change) return 'ignored'
-    const { readFileSync } = await import('node:fs')
     const { rollbackPlugin, unifiedDiff, evolvePlugin } = await import('./evolve')
     const { versionFolder } = await import('./versions')
     const read = (f: string): string | null => {

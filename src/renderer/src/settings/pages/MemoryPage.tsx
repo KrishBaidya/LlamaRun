@@ -73,7 +73,7 @@ function MemoryRow({ item }: { item: MemoryItem }) {
             <Button size="icon-sm" variant="ghost" title="Edit" onClick={() => (setText(item.text), setEditing(true))}>
               <Pencil />
             </Button>
-            <Button size="icon-sm" variant="ghost" title="Forget" onClick={() => void api.memory.remove(item.id)}>
+            <Button size="icon-sm" variant="ghost" title="Forget" onClick={() => void api.memory.remove(item.id).catch((err) => toast.error(errorMessage(err)))}>
               <Trash2 />
             </Button>
           </>
@@ -114,7 +114,7 @@ export function MemoryPage() {
               variant="outline"
               size="sm"
               onClick={() => {
-                if (window.confirm('Forget everything the AI remembers about you?')) void api.memory.clear()
+                if (window.confirm('Forget everything the AI remembers about you?')) void api.memory.clear().catch((err) => toast.error(errorMessage(err)))
               }}
             >
               <Trash2 /> Clear all

@@ -23,13 +23,11 @@ class Clip:
 class ClipboardHistory:
     """Watches the clipboard (``sequence`` changes when anything is copied) and keeps the text."""
 
-    def __init__(self, read: Callable[[], Optional[str]], sequence: Callable[[], int], *, limit: int = 50,
-                 items: Optional[List[Clip]] = None, on_change: Optional[Callable[[List[Clip]], None]] = None) -> None:
+    def __init__(self, read: Callable[[], Optional[str]], sequence: Callable[[], int], *, limit: int = 50) -> None:
         self._read = read
         self._sequence = sequence
         self.limit = limit
-        self.items: List[Clip] = list(items or [])[:limit]
-        self._on_change = on_change
+        self.items: List[Clip] = []
         self._last_seq: Optional[int] = None
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -44,16 +42,11 @@ class ClipboardHistory:
             self.items = [c for c in self.items if c.text != text]
             self.items.insert(0, Clip(text, time.time()))
             del self.items[self.limit:]
-            items = list(self.items)
-        if self._on_change:
-            self._on_change(items)
         return True
 
     def clear(self) -> None:
         with self._lock:
             self.items = []
-        if self._on_change:
-            self._on_change([])
 
     def poll(self) -> bool:
         """Record the clipboard if it changed since the last poll. True when something was added."""

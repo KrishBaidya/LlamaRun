@@ -16,6 +16,8 @@ class Updates extends EventEmitter<{ changed: [UpdateStatus] }> {
   private current: UpdateStatus = { state: app.isPackaged ? 'idle' : 'unsupported', version: app.getVersion() }
   private updater: typeof import('electron-updater').autoUpdater | null = null
   private timer: ReturnType<typeof setInterval> | undefined
+  /** Kept while it shows, or it is collected and a click does nothing. */
+  private note: Notification | undefined
 
   get status(): UpdateStatus {
     return this.current
@@ -41,9 +43,9 @@ class Updates extends EventEmitter<{ changed: [UpdateStatus] }> {
     autoUpdater.on('update-downloaded', (info) => {
       this.set({ state: 'ready', available: info.version, progress: 100, checkedAt: Date.now() })
       if (Notification.isSupported()) {
-        const note = new Notification({ title: `Llama Run ${info.version} is ready`, body: 'Restart Llama Run to update. It also updates the next time you quit.' })
-        note.on('click', () => this.install())
-        note.show()
+        this.note = new Notification({ title: `Llama Run ${info.version} is ready`, body: 'Restart Llama Run to update. It also updates the next time you quit.' })
+        this.note.on('click', () => this.install())
+        this.note.show()
       }
     })
     autoUpdater.on('error', (err) => this.set({ state: 'error', error: String(err?.message ?? err).slice(0, 200), checkedAt: Date.now() }))

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { request, serverUrl, SessionChangedError } from '../server/client'
+import { request, SessionChangedError } from '../server/client'
 import { DraftArgs, LABEL_KEYS } from '@shared/toolDraft'
 import { clearOldResults, fitRequestImages, keepNewestImages, legacyPairs, toolTurn, type Turn, type TurnToolCall } from './conversation'
 import { historyTurns, offeredTools } from './history'
@@ -10,7 +10,6 @@ import { joinRound, runToolCalls } from './toolRun'
 import { GenerationError, toHistory, type GenerateInput, type GenerateOptions } from './types'
 
 const GENERATE_PATH = '/api/v1/llm/generate'
-export const GENERATE_URL = serverUrl(GENERATE_PATH)
 
 /**
  * Fires when the server has counted a request against the account's usage

@@ -1,7 +1,7 @@
 import type { Message, Ollama, Tool } from 'ollama'
 import type { ModelCapability, ModelInfo } from '@shared/types'
 import { OLLAMA_HOST } from '@shared/constants'
-import { CLEAR_RESULTS_AT, KEEP_RESULTS, resultStub, type Turn } from './conversation'
+import { CLEAR_RESULTS_AT, KEEP_RESULTS, keepNewestImages, resultStub, type Turn } from './conversation'
 import { historyTurns, offeredTools } from './history'
 import { keptWhole, SupersededResults, toolResultImages, toolSpecs } from './toolPayload'
 import { joinRound, runToolCalls } from './toolRun'
@@ -87,17 +87,17 @@ export async function listOllamaModels(): Promise<ModelInfo[]> {
       models.map(async (m): Promise<ModelInfo> => {
         const details = await detailsOf(client, m.name, m.digest)
         return {
-        id: m.name,
-        name: prettyName(m.name),
-        provider: 'ollama',
-        cloud: false,
-        size: m.size,
-        parameters: m.details?.parameter_size || undefined,
-        quantization: m.details?.quantization_level || undefined,
-        family: m.details?.family || undefined,
-        modifiedAt: m.modified_at ? new Date(m.modified_at).getTime() : undefined,
-        capabilities: details?.capabilities,
-        contextWindow: details?.contextLength
+          id: m.name,
+          name: prettyName(m.name),
+          provider: 'ollama',
+          cloud: false,
+          size: m.size,
+          parameters: m.details?.parameter_size || undefined,
+          quantization: m.details?.quantization_level || undefined,
+          family: m.details?.family || undefined,
+          modifiedAt: m.modified_at ? new Date(m.modified_at).getTime() : undefined,
+          capabilities: details?.capabilities,
+          contextWindow: details?.contextLength
         }
       })
     )
@@ -151,6 +151,7 @@ export async function generateOllama(input: GenerateInput, opts: GenerateOptions
       messages.push(message)
       results.push({ message, name: call.name, ...(keptWhole(result) ? { whole: true } : {}) })
     }
+    keepNewestImages(messages)
     // Older results become stubs in one batch once they pile up (see clearOldResults).
     const older = results.slice(0, Math.max(0, results.length - KEEP_RESULTS)).filter((r) => !r.cleared && !r.whole)
     if (older.reduce((n, r) => n + r.message.content.length, 0) >= CLEAR_RESULTS_AT) {

@@ -46,6 +46,8 @@ function start(): NonNullable<typeof helper> {
     pending.clear()
   }
   proc.on('error', (err) => gone(err.message))
+  // Writing to a helper that just stopped: `exit` fails the calls that wait for it.
+  proc.stdin.on('error', () => undefined)
   proc.on('exit', (code) => gone(`exit ${code}`))
   return me
 }

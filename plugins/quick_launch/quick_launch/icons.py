@@ -12,9 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import queue
-import struct
 import threading
-import zlib
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -22,22 +20,6 @@ SIZE = 48  # drawn at 24px, sharp on 200% displays
 
 
 # ------------------------------------------------------------------ PNG
-
-def png(width: int, height: int, bgra: bytes) -> bytes:
-    """Encode straight (not premultiplied) BGRA pixels, top row first, as a PNG."""
-    rows = bytearray()
-    stride = width * 4
-    for y in range(height):
-        row = bytearray(bgra[y * stride:(y + 1) * stride])
-        row[0::4], row[2::4] = row[2::4], row[0::4]  # BGRA -> RGBA
-        rows += b"\x00" + row
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
-
-    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b"")
-
 
 def data_url(png_bytes: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
@@ -72,24 +54,29 @@ class IconCache:
             return None
         return self.folder / (hashlib.sha1(key.encode("utf-8")).hexdigest()[:20] + ".png")
 
+    def _saved(self, key: str) -> Optional[bytes]:
+        """The icon as an earlier run saved it."""
+        file = self._file(key)
+        try:
+            return file.read_bytes() if file is not None else None
+        except OSError:
+            return None
+
     def get(self, key: str, source: Optional[str] = None) -> Optional[str]:
         with self._lock:
             if key in self._icons:
                 return self._icons[key]
-        cached = self._file(key)
-        if cached is not None and cached.is_file():
-            try:
-                url = data_url(cached.read_bytes())
-            except OSError:
-                url = None
-            if url:
-                with self._lock:
-                    self._icons[key] = url
-                return url
+        saved = self._saved(key)
+        if saved:
+            url = data_url(saved)
+            with self._lock:
+                self._icons[key] = url
+            return url
         self.request(key, source or key)
         return None
 
     def request(self, key: str, source: str) -> None:
+        """Have the icon ready for later: read, or drawn, on the icon thread."""
         with self._lock:
             if key in self._icons or key in self._queued:
                 return
@@ -114,8 +101,9 @@ class IconCache:
                         self._thread = None
                         return
                 continue
+            saved = self._saved(key)
             try:
-                data = self._extract(source)
+                data = saved or self._extract(source)
             except Exception:  # noqa: BLE001 - one broken icon must not stop the rest
                 data = None
             url = data_url(data) if data else None
@@ -123,7 +111,7 @@ class IconCache:
                 self._icons[key] = url
                 self._queued.discard(key)
             target = self._file(key)
-            if data and target is not None:
+            if data and not saved and target is not None:
                 try:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(data)

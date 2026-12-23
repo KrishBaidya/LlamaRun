@@ -1,5 +1,8 @@
 import sys
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).parent
 sys.path[:0] = [str(HERE.parent), str(HERE.parents[2] / "sdk" / "python")]
@@ -68,3 +71,59 @@ def test_wait_comes_from_the_declared_setting():
         assert L.wait_seconds() == 30
     finally:
         settings._reset()
+
+
+def test_a_relative_path_is_found_in_the_result_even_with_spaces_and_brackets(tmp_path):
+    folder = tmp_path / "My work (2026)"
+    folder.mkdir()
+    f = folder / "a b.ts"
+    f.write_text("const x = 1\n")
+    assert L.changed_file("a b.ts", f"Edited {f} (1 replacement).\n1 | const x = 1") == f
+    assert L.changed_file("a b.ts", f"Edited {f} (2 replacements).") == f
+    assert L.changed_file("a b.ts", f"Wrote 12 bytes to {f}") == f
+    assert L.changed_file(str(f), "anything") == f
+    assert L.changed_file("a b.ts", "Edited nothing I know") is None
+
+
+def test_an_error_without_a_message_is_still_reported():
+    at = {"start": {"line": 0, "character": 0}}
+    out = L.format_diagnostics("a.ts", [{"range": at, "severity": 1, "message": ""}, {"range": at, "severity": 1}])
+    assert out.count("a.ts:1:1: error") == 2
+
+
+def test_edits_made_together_share_one_server_one_at_a_time(tmp_path, monkeypatch):
+    (tmp_path / "package.json").write_text("{}")
+    made, inside, together = [], [], []
+
+    class FakeServer:
+        def __init__(self, cmd, root):
+            time.sleep(0.05)
+            made.append(root)
+            self.proc = SimpleNamespace(poll=lambda: None, kill=lambda: None)
+            self.last = "ok"
+
+        def check(self, path, language):
+            inside.append(path)
+            together.append(len(inside))
+            time.sleep(0.02)
+            inside.remove(path)
+            return []
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(L, "Server", FakeServer)
+    monkeypatch.setattr(L, "find_server", lambda ext: ["fake"])
+    plugin = L.LspDiagnostics()
+    plugin.on_load()
+    calls = []
+    for i in range(4):
+        f = tmp_path / f"{i}.ts"
+        f.write_text("const x = 1\n")
+        result = SimpleNamespace(tool="write_file", is_error=False, arguments={"path": str(f)}, result="")
+        calls.append(threading.Thread(target=plugin.on_after_tool_call, args=(result,)))
+    for c in calls:
+        c.start()
+    for c in calls:
+        c.join()
+    assert len(made) == 1 and together == [1, 1, 1, 1]

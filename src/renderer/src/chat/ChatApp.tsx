@@ -7,7 +7,6 @@ import { CloudUpload, Download, Ellipsis, FoldVertical, Folder, ListTodo, Monito
 import type { ApprovalRequest, ChatAttachment, ChatSetup, ThinkingChoice } from '@shared/types'
 import { ProfileMark } from '@/components/brand/ProfileMark'
 import { McpAppFullScreen, McpAppPanelProvider, McpAppSidePanel } from '@/components/chat/McpApp'
-import { folderName } from '@/components/chat/ProjectPicker'
 import { Composer, type ComposerHandle } from '@/components/chat/Composer'
 import { ContextRing } from '@/components/chat/ContextRing'
 import { MessageList } from '@/components/chat/MessageList'
@@ -17,7 +16,7 @@ import { QueuedMessages } from '@/components/chat/QueuedMessages'
 import { PluginStatusItems } from '@/components/plugins/surfaces'
 import { Rail } from '@/components/shell/Rail'
 import { usePaneWidth, type PaneResize } from '@/components/shell/ResizeHandle'
-import { adoptDraftTerminal } from '@/components/terminal/terminals'
+import { adoptDraftTerminal } from '@/components/terminal/lazy'
 import { BarButton, SHELL, SplitBar, useWindowWidth } from '@/components/shell/SplitBar'
 import {
   AlertDialog,
@@ -36,7 +35,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { useChat, useChatList } from '@/hooks/use-chat'
 import { api, useIpcEvent, useProfile, useSettings } from '@/hooks/use-llamarun'
 import { findModel, useModelCatalog } from '@/components/chat/ModelPicker'
-import { errorMessage } from '@/lib/utils'
+import { errorMessage, folderName } from '@/lib/utils'
 import { SidePane, type PaneView, type SidePaneHandle } from './SidePane'
 import { PlanSheet } from './PlanSheet'
 import { PANEL_TABS, SidePanel, type PanelTab } from './SidePanel'
@@ -704,6 +703,7 @@ const ChatComposer = memo(function ChatComposer(props: {
       onSend={props.onSend}
       onStop={props.onStop}
       onQueue={chatId ? props.onQueue : undefined}
+      answering={!!planApproval}
       plugins
       chatId={chatId}
       mode={props.mode}

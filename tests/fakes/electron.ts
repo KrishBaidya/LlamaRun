@@ -10,6 +10,7 @@ export const app = {
   getAppPath: (): string => process.cwd(),
   getVersion: (): string => process.env.LLAMARUN_TEST_VERSION ?? '0',
   isPackaged: false,
+  getPreferredSystemLanguages: (): string[] => ['en-US'],
   on: noop,
   whenReady: async (): Promise<void> => undefined
 }
@@ -52,7 +53,9 @@ export const nativeTheme = { on: noop, shouldUseDarkColors: false }
 export const screen = {}
 export const session = {}
 export const utilityProcess = {}
-export const clipboard = { readText: (): string => '', writeText: noop }
+/** What tests put on the clipboard besides text. */
+export const clipboardItems: { types: string[] }[] = []
+export const clipboard = { readText: (): string => '', writeText: noop, read: async (): Promise<{ types: string[] }[]> => clipboardItems }
 export const Menu = { buildFromTemplate: (): unknown => ({}), setApplicationMenu: noop }
 export class Tray {}
 

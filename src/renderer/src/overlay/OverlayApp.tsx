@@ -3,7 +3,6 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
-  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -30,7 +29,7 @@ import { ModelButton } from '@/components/chat/ModelPicker'
 import { Button } from '@/components/ui/button'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useChat, useChatList } from '@/hooks/use-chat'
-import { api, useIpcEvent, useSettings } from '@/hooks/use-llamarun'
+import { api, useIpcEvent, useSettings, useContentHeight } from '@/hooks/use-llamarun'
 import { cn, relativeTime } from '@/lib/utils'
 import { firstHit, onResultsKey, topResults, type ShownResults } from '@shared/overlaySearch'
 
@@ -38,13 +37,8 @@ const RECENT_COUNT = 5
 /** A pause in typing this long asks the plugins' search providers. */
 const SEARCH_DELAY_MS = 60
 
-// Icons results commonly use, drawn at once; every other Lucide icon loads with the first results.
+// Icons results commonly use, drawn at once.
 setIconSet({ AppWindow, ArrowRightLeft, Calculator, FileText })
-let allIcons: Promise<void> | null = null
-function loadAllIcons(): Promise<void> {
-  allIcons ??= import('lucide-react').then((m) => setIconSet(m.icons))
-  return allIcons
-}
 /** Input row and footer, which stay visible while the conversation scrolls. */
 const CHROME_HEIGHT = 56 + 8 + 40 + 2
 
@@ -112,15 +106,7 @@ export function OverlayApp() {
   )
 
   // The window is exactly as tall as this content.
-  useLayoutEffect(() => {
-    const el = root.current
-    if (!el) return
-    const report = (): void => void api.overlay.resize(Math.ceil(el.getBoundingClientRect().height))
-    report()
-    const observer = new ResizeObserver(report)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [])
+  useContentHeight(root, api.overlay.resize)
 
   const open = useCallback((id: string | null) => {
     setChatId(id)
@@ -265,6 +251,8 @@ export function OverlayApp() {
           className="loading-gradient pointer-events-none absolute inset-x-0 top-0 -z-10 h-48 [mask-image:linear-gradient(to_bottom,black_15%,transparent)]"
           style={{
             opacity: busy ? Math.min(1, (opacity / 100) * 1.6) : 0,
+            // Invisible, it would still be drawn 60 times a second.
+            animationPlayState: busy ? 'running' : 'paused',
             transition: busy ? 'opacity 1.2s ease-out' : 'opacity .5s ease-in'
           }}
         />
@@ -400,9 +388,13 @@ const SpotlightInput = forwardRef<
   useEffect(() => onTextChange(text), [text, onTextChange])
 
   const send = (value: string, attachments: ChatAttachment[]): void => {
+    const putBack = (): void => {
+      setText((now) => now || value)
+      files.putBack(attachments)
+    }
     setText('')
     files.clear()
-    void onSend(value, attachments)
+    onSend(value, attachments)?.then((sent) => sent === null && putBack(), putBack)
   }
   const slash = useSlashMenu(text, setText)
   const canSend = (!!text.trim() || files.items.length > 0) && !files.pending
@@ -476,19 +468,11 @@ function SearchResults({
   onPick: (r: PluginSearchResult) => void
   onHover: (index: number) => void
 }) {
-  const [, setIconsReady] = useState(false)
   const list = useRef<HTMLDivElement>(null)
   // The window stops growing at its height setting; the list scrolls, so keep the picked row in view.
   useEffect(() => {
     list.current?.children[hit]?.scrollIntoView({ block: 'nearest' })
   }, [hit])
-  useEffect(() => {
-    let live = true
-    void loadAllIcons().then(() => live && setIconsReady(true))
-    return () => {
-      live = false
-    }
-  }, [])
   return (
     <section className="min-h-0 flex-1 overflow-y-auto border-t border-border p-1.5" aria-label="Results">
       <div ref={list} className="flex flex-col gap-px" role="listbox">

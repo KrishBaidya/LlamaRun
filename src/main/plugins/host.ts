@@ -146,6 +146,8 @@ interface PluginRecord {
   blocked: Set<PluginPermission>
   icon?: string
   watcher?: FSWatcher
+  /** The folder it watches (a link can be pointed at another one). */
+  watched?: string
   /** Global shortcuts the plugin registered: its id -> accelerator. */
   shortcuts?: Map<string, string>
   /** Text the plugin adds to every chat turn's instructions: its key -> text. */
@@ -244,6 +246,8 @@ class PluginHost extends EventEmitter<{
   private ready: Promise<void> | null = null
   /** The one-time move of data folders to their ids was tried in this run (see moveDataFolders). */
   private dataMoved = false
+  /** Numbers the settings changes sent to plugins, which handle them on several threads: an older one never wins. */
+  private settingsChanges = 0
   private runtime: PluginRuntimeStatus = { state: 'stopped', pythonPath: pythonExecutable() }
   private changedTimer: NodeJS.Timeout | null = null
   private surfacesTimer: NodeJS.Timeout | null = null
@@ -298,20 +302,23 @@ class PluginHost extends EventEmitter<{
 
   // ---------------------------------------------------------------- lifecycle
 
+  /** Reads the installed plugins and loads them; done once each has loaded or failed to. */
   start(): Promise<void> {
-    this.ready ??= this.boot()
-    return this.ready
+    this.open()
+    return this.ready!
   }
 
-  private async boot(): Promise<void> {
+  /** Reads the installed plugins and starts loading them, without waiting: one stuck in on_load holds nothing else up. */
+  open(): void {
+    if (this.ready) return
     const python = pythonExecutable()
-    if (!existsSync(python)) {
-      this.setStatus({ state: 'unavailable', pythonPath: python, error: `Bundled Python not found at ${python}. Run "npm run fetch-python".` })
-      this.discover()
-      return
-    }
-    this.setStatus({ state: 'running', pythonPath: python, error: undefined })
+    if (existsSync(python)) this.setStatus({ state: 'running', pythonPath: python, error: undefined })
+    else this.setStatus({ state: 'unavailable', pythonPath: python, error: `Bundled Python not found at ${python}. Run "npm run fetch-python".` })
     this.discover()
+    this.ready = this.startAll()
+  }
+
+  private async startAll(): Promise<void> {
     await Promise.allSettled(this.order.map((id) => this.startPlugin(this.records.get(id)!)))
   }
 
@@ -320,6 +327,7 @@ class PluginHost extends EventEmitter<{
     for (const r of this.records.values()) r.watcher?.close()
     hudHost.close()
     this.setStatus({ state: 'stopped' })
+    this.flushLog()
   }
 
   /** Reads every plugin folder (and dev links) and computes the load order. */
@@ -328,7 +336,8 @@ class PluginHost extends EventEmitter<{
     const folders = new Map<string, { folder: string; linked: boolean }>()
     for (const name of readdirSync(pluginsDir())) {
       const folder = join(pluginsDir(), name)
-      if (!name.startsWith('.') && statSync(folder).isDirectory()) folders.set(name, { folder, linked: false })
+      // Not an error for a link whose target is gone: it's only not a plugin.
+      if (!name.startsWith('.') && statSync(folder, { throwIfNoEntry: false })?.isDirectory()) folders.set(name, { folder, linked: false })
     }
     for (const [id, folder] of Object.entries(settings.get('pluginLinks'))) {
       if (existsSync(folder)) folders.set(id, { folder, linked: true })
@@ -375,6 +384,10 @@ class PluginHost extends EventEmitter<{
         } catch (err) {
           this.log('warning', `couldn't refresh its app shortcuts: ${(err as Error).message}`, record.manifest.name)
         }
+      }
+      if (record.watcher && record.watched !== folder) {
+        record.watcher.close()
+        record.watcher = undefined
       }
       if (linked && !record.watcher) this.watchLinked(record)
       this.records.set(id, record)
@@ -515,9 +528,14 @@ class PluginHost extends EventEmitter<{
         if (info.pythonVersion && info.pythonVersion !== this.runtime.pythonVersion) this.log('info', `plugins run on Python ${info.pythonVersion}`)
         this.setStatus({ pythonVersion: info.pythonVersion })
       } catch (err) {
+        record.process = null
+        // Stopped while it loaded: not a failure of the plugin's.
+        if (proc.stopped) {
+          record.state = 'stopped'
+          return
+        }
         record.error = (err as Error).message
         record.state = 'error'
-        record.process = null
         recordHealth(record.id, manifest.version, 'load', record.error)
       }
     }
@@ -531,8 +549,12 @@ class PluginHost extends EventEmitter<{
   }
 
   private async stopPlugin(record: PluginRecord): Promise<void> {
+    if (record.starting) {
+      record.process?.kill()
+      await record.starting.catch(() => {})
+    }
+    // After the wait, during which it may have crashed and planned a restart.
     clearTimeout(record.restartTimer)
-    await record.starting?.catch(() => {})
     const proc = record.process
     record.process = null
     record.load = null
@@ -804,7 +826,9 @@ class PluginHost extends EventEmitter<{
     let timer: NodeJS.Timeout | null = null
     let python = false
     try {
-      record.watcher = watch(record.folder, { recursive: true }, (_event, file) => {
+      const folder = record.folder
+      record.watched = folder
+      record.watcher = watch(folder, { recursive: true }, (_event, file) => {
         const name = String(file ?? '')
         // npm writes node_modules/.package-lock.json last, after an install or update: panels
         // rebuild on that rather than on each of the thousands of package files.
@@ -820,6 +844,11 @@ class PluginHost extends EventEmitter<{
           else if (record.manifest) void reloadPluginPanels(record.id, this.panelPlugin(record))
         }, 300)
       })
+      // Its folder was deleted or moved away.
+      record.watcher.on('error', () => {
+        record.watcher?.close()
+        record.watcher = undefined
+      })
     } catch (err) {
       this.log('warning', `can't watch ${record.folder}: ${(err as Error).message}`)
     }
@@ -828,7 +857,7 @@ class PluginHost extends EventEmitter<{
   // ------------------------------------------------------------ public API
 
   async reload(id?: string): Promise<PluginInfo[]> {
-    await this.start()
+    this.open()
     if (id) {
       const record = this.records.get(id)
       if (!record) throw new Error(`Unknown plugin: ${id}`)
@@ -844,7 +873,7 @@ class PluginHost extends EventEmitter<{
     } else {
       await Promise.allSettled([...this.records.values()].map((r) => this.stopPlugin(r)))
       this.discover()
-      await Promise.allSettled(this.order.map((i) => this.startPlugin(this.records.get(i)!)))
+      await this.startAll()
     }
     return this.list
   }
@@ -866,7 +895,7 @@ class PluginHost extends EventEmitter<{
   private swaps = new Map<string, Promise<unknown>>()
 
   private async swapNow(id: string, replace: () => void | Promise<void>): Promise<PluginInfo | undefined> {
-    await this.start()
+    this.open()
     const record = this.records.get(id)
     // An update, repair or change reaches the installed app as it is: its window comes back on the new version.
     const reopen = appWindowOpen(id)
@@ -887,7 +916,7 @@ class PluginHost extends EventEmitter<{
 
   /** Picks up a plugin folder that appeared after startup (a bundled plugin that finished setting up). */
   async adopt(id: string): Promise<void> {
-    await this.start()
+    this.open()
     this.discover()
     const record = this.records.get(id)
     if (record) await this.startPlugin(record)
@@ -895,7 +924,7 @@ class PluginHost extends EventEmitter<{
 
   async setEnabled(id: string, enabled: boolean): Promise<PluginInfo[]> {
     settings.set({ pluginsEnabled: { ...settings.get('pluginsEnabled'), [id]: enabled } })
-    await this.start()
+    this.open()
     const record = this.records.get(id)
     if (record) {
       if (enabled) {
@@ -960,7 +989,11 @@ class PluginHost extends EventEmitter<{
     settings.set({ pluginsEnabled: enabled, pluginGrants: grants, pluginModules: modules })
     forgetStorePlugin(id)
     this.forget(id)
-    return this.reload()
+    this.discover()
+    // The others keep running. Only one that needed this plugin stops, and one that clashed with it may start.
+    await Promise.allSettled([...this.records.values()].map((r) => (r.problem && r.process?.running ? this.stopPlugin(r) : undefined)))
+    await this.startAll()
+    return this.list
   }
 
   async runAction(id: string, action: string): Promise<void> {
@@ -1231,7 +1264,7 @@ class PluginHost extends EventEmitter<{
     if (!record?.manifest) throw new Error(`Unknown plugin: ${id}`)
     const changed = pluginSettings.save(id, values, record.manifest.tunables)
     if (Object.keys(changed).length && record.process?.running) {
-      await record.process.request('settings.changed', { values: changed }, 30_000).catch((err) => {
+      await record.process.request('settings.changed', { values: changed, number: ++this.settingsChanges }, 30_000).catch((err) => {
         this.log('warning', `settings.changed: ${(err as Error).message}`, record.manifest!.name)
       })
     }
@@ -1246,7 +1279,7 @@ class PluginHost extends EventEmitter<{
     const values = pluginSettings.effective(id, record.manifest.tunables)
     const changed = Object.fromEntries(keys.filter((k) => k in values).map((k) => [k, values[k]]))
     if (Object.keys(changed).length && record.process?.running)
-      await record.process.request('settings.changed', { values: changed }, 30_000).catch(() => undefined)
+      await record.process.request('settings.changed', { values: changed, number: ++this.settingsChanges }, 30_000).catch(() => undefined)
   }
 
   /** Calls a service another plugin exposes (@llamarun.expose), from the app itself. */
@@ -1323,6 +1356,9 @@ class PluginHost extends EventEmitter<{
       // Whoever asked was stopped while the question was open, or right after it: nothing runs for it any more.
       if (model.signal?.aborted) return { content: [{ type: 'text', text: `Stopped before ${name} ran.` }], isError: true }
     }
+    // Turned off, updated or stopped while the question was open: not a failure of the tool's.
+    const { process } = record
+    if (!process?.running) return { content: [{ type: 'text', text: `${record.manifest!.name} stopped before ${name} ran. Try again.` }], isError: true }
     let result: McpToolResult
     // What a call leaves on disk goes with its chat: nothing from one that isn't saved, or that was deleted while
     // the call ran (its delete already cleared what there was).
@@ -1337,7 +1373,7 @@ class PluginHost extends EventEmitter<{
     const call = { caller, allowed, chatId: model?.chatId }
     try {
       const send = (origin?: string): Promise<McpToolResult> =>
-        record.process!.request<McpToolResult>('tools.call', { name, arguments: args, ...(origin ? { origin } : {}) }, TOOL_TIMEOUT_MS)
+        process.request<McpToolResult>('tools.call', { name, arguments: args, ...(origin ? { origin } : {}) }, TOOL_TIMEOUT_MS)
       result = caller
         ? await this.withOrigin(
             record.id,
@@ -2080,6 +2116,7 @@ class PluginHost extends EventEmitter<{
 
   private info(r: PluginRecord): PluginInfo {
     const m = r.manifest
+    const failures = m ? recentFailures(r.id, m.version) : 0
     const grants = settings.get('pluginGrants')[r.id]
     const app = m ? pluginApps.info(this.appSpecOf(r)!) : undefined
     return {
@@ -2109,7 +2146,7 @@ class PluginHost extends EventEmitter<{
       hasSettings: pluginSettings.has(r.id, r.manifest?.tunables),
       linked: r.linked,
       blocked: [...r.blocked],
-      ...(m && recentFailures(r.id, m.version) ? { failures: recentFailures(r.id, m.version) } : {}),
+      ...(failures ? { failures } : {}),
       ...(m && isEvolved(r.id, m.version) ? { evolved: true } : {}),
       ...(app ? { app } : {})
     }
@@ -2148,9 +2185,20 @@ class PluginHost extends EventEmitter<{
     const line = `${new Date().toISOString()} [${level.toUpperCase()}] [${plugin}] ${message}`
     if (level === 'error' || level === 'warning') console.warn(line)
     else console.log(line)
+    if (!this.logLines) setTimeout(() => this.flushLog(), 100)
+    this.logLines += `${line}\n`
+  }
+
+  private logLines = ''
+
+  /** Writes what was logged since the last time in one go: a plugin that prints a lot doesn't open the file for each line. */
+  private flushLog(): void {
+    const lines = this.logLines
+    this.logLines = ''
+    if (!lines) return
     try {
       mkdirSync(logsDir(), { recursive: true })
-      appendFileSync(join(logsDir(), 'plugins.log'), line + '\n')
+      appendFileSync(join(logsDir(), 'plugins.log'), lines)
     } catch {
       // ignore logging failures
     }

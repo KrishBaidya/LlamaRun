@@ -49,6 +49,15 @@ export async function updatePlugin(plugin: PluginInfo, version: string, automati
   }
 }
 
+/** The version a plugin's folder holds, or null when there is none to read (missing, or half replaced). */
+function installedVersion(folder: string): string | null {
+  try {
+    return readManifest(folder).version
+  } catch {
+    return null
+  }
+}
+
 async function installUpdate(plugin: PluginInfo, version: string, inspection: PluginInspection): Promise<PluginInfo | undefined> {
   const before = readManifest(plugin.folder)
   if (!fromMarketplace(plugin.id)) throw new Error(`${plugin.name} wasn't installed from the marketplace, so the marketplace's ${plugin.id} doesn't replace it.`)
@@ -68,11 +77,11 @@ async function installUpdate(plugin: PluginInfo, version: string, inspection: Pl
       const same = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x) => b.includes(x))
       if (!now || now.linked || !fromMarketplace(plugin.id) || readManifest(plugin.folder).version !== plugin.version || !same(now.granted, plugin.granted))
         throw new Error(`${plugin.name} changed while its update was on its way`)
-      await installPlugin(inspection.source, 'zip', plugin.granted, { deferRecord: (save) => (record = save) })
+      await installPlugin(inspection.source, 'zip', had, { deferRecord: (save) => (record = save) })
     })
   } catch (err) {
     // The install stops before it touches the installed version, unless the folder was already swapped.
-    if (readManifest(plugin.folder).version !== plugin.version) await rollbackPlugin(plugin.id, plugin.version)
+    if (installedVersion(plugin.folder) !== plugin.version) await rollbackPlugin(plugin.id, plugin.version)
     throw new Error(`${plugin.name} ${version} couldn't be installed (${(err as Error).message}), so ${plugin.version} stays.`)
   }
   if (failed(info)) {
@@ -101,7 +110,8 @@ async function runCheck(auto: boolean): Promise<PluginUpdateCheck> {
     const listed = market.find((m) => m.id === plugin.id)
     if (!listed || !isNewer(listed.latest.version, plugin.version)) continue
     const entry = { id: plugin.id, name: plugin.name, version: listed.latest.version }
-    const asksMore = listed.latest.permissions.some((p) => !plugin.granted.includes(p as never))
+    const granted = expandGrants(plugin.granted)
+    const asksMore = listed.latest.permissions.some((p) => !granted.includes(p as never))
     // A version Llama Run changed updates too: its changes are carried over or listed as not carried over.
     // By itself only with the publisher it was installed from: the key remembered then, still the listed one.
     const samePublisher = !!listed.publisherKey && pinnedPublisher(plugin.id) === listed.publisherKey

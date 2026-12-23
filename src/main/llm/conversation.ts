@@ -49,7 +49,7 @@ function mediaTypeOf(result: McpToolResult, data: string): string {
 }
 
 /** Keeps only the newest screenshots across the conversation. */
-export function keepNewestImages(turns: Turn[], max = MAX_TURN_IMAGES): void {
+export function keepNewestImages(turns: { role: string; images?: unknown[] }[], max = MAX_TURN_IMAGES): void {
   let kept = 0
   for (let i = turns.length - 1; i >= 0; i--) {
     const turn = turns[i]

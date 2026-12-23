@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
-import type { ApprovalAnswer, ApprovalRequest } from '@shared/types'
-import { approvalButtons, approvalText, chunks, type BotCommand, type Channel, type ChannelEvents, type IncomingFile } from './types'
+import type { ApprovalRequest } from '@shared/types'
+import { Buttons, deliver } from './buttons'
+import { approvalText, chunks, MAX_FILE_BYTES, RefusedError, type BotCommand, type Channel, type ChannelEvents, type IncomingFile, type MessageExtra } from './types'
 
 /**
  * Discord through the user's own bot application: direct messages over the
@@ -20,7 +21,15 @@ const API = 'https://discord.com/api/v10'
 const MAX_MESSAGE = 1900
 /** DIRECT_MESSAGES | MESSAGE_CONTENT */
 const INTENTS = (1 << 12) | (1 << 15)
-const MAX_FILE_BYTES = 20 * 1024 * 1024
+/** Gateway close codes that mean Discord turned the bot down. */
+const REFUSED: Record<number, string> = {
+  4004: "Discord doesn't accept this bot token any more. Reset it in the Developer Portal and paste the new one.",
+  4010: 'Discord refused the connection (invalid shard).',
+  4011: 'This bot is in too many servers for one connection.',
+  4012: 'Discord no longer supports this version of its gateway. Update Llama Run.',
+  4013: 'Discord refused the connection (invalid intents).',
+  4014: 'Turn on the Message Content intent for the bot in the Developer Portal (Bot > Privileged Gateway Intents), then connect again.'
+}
 
 interface Dispatch {
   op: number
@@ -34,8 +43,6 @@ interface Author {
   username?: string
   global_name?: string
 }
-
-type Button = { kind: 'approval'; approvalId: string; answer: ApprovalAnswer | { text: string } } | { kind: 'choice'; peer: string; value: string; group: string }
 
 /** Discord's interaction types and option type for text. */
 const COMMAND = 2
@@ -51,9 +58,7 @@ export class DiscordChannel implements Channel {
   private heartbeat: NodeJS.Timeout | null = null
   private seq: number | null = null
   private running = false
-  private failures = 0
-  private buttons = new Map<string, Button>()
-  private keySeq = 0
+  private readonly buttons = new Buttons()
   private appId = ''
   private botId = ''
   /** Discord user id -> their direct-message channel with the bot. */
@@ -69,7 +74,7 @@ export class DiscordChannel implements Channel {
     })
     if (res.status === 204) return undefined as T
     const data = (await res.json().catch(() => ({}))) as T & { message?: string }
-    if (!res.ok) throw new Error((data as { message?: string }).message || `Discord ${path} failed (HTTP ${res.status})`)
+    if (!res.ok) throw new (res.status === 401 ? RefusedError : Error)(data.message || `Discord ${path} failed (HTTP ${res.status})`)
     return data
   }
 
@@ -79,12 +84,34 @@ export class DiscordChannel implements Channel {
     this.botId = me.id ?? ''
     this.appId = (await this.rest<{ id?: string }>('GET', '/applications/@me').catch(() => ({ id: '' }))).id ?? ''
     this.running = true
-    await this.connect(events)
+    await new Promise<void>((ready, refused) => void this.listen(events, ready, refused))
     return { botName: me.username }
   }
 
-  private async connect(events: ChannelEvents): Promise<void> {
+  /** Keeps a Gateway connection open until stop(), or until Discord turns the bot down; `ready` once it's first accepted. */
+  private async listen(events: ChannelEvents, ready: () => void, refused: (error: Error) => void): Promise<void> {
+    let failures = 0
+    while (this.running) {
+      const code = await this.session(events, () => {
+        failures = 0
+        ready()
+      }).catch(() => 0) // Offline.
+      if (!this.running) break
+      if (REFUSED[code]) {
+        this.stop()
+        events.ended?.(REFUSED[code])
+        return refused(new RefusedError(REFUSED[code]))
+      }
+      failures++
+      await new Promise((r) => setTimeout(r, Math.min(60_000, 2000 * 2 ** Math.min(failures, 5))))
+    }
+    refused(new Error('Disconnected.'))
+  }
+
+  /** One Gateway connection, from opening it to its close code. */
+  private async session(events: ChannelEvents, ready: () => void): Promise<number> {
     const { url } = await this.rest<{ url: string }>('GET', '/gateway/bot')
+    if (!this.running) return 0
     const socket = new WebSocket(`${url}?v=10&encoding=json`)
     this.socket = socket
     socket.onmessage = (e) => {
@@ -100,22 +127,26 @@ export class DiscordChannel implements Channel {
         socket.send(JSON.stringify({ op: 2, d: { token: this.token, intents: INTENTS, properties: { os: 'windows', browser: 'llamarun', device: 'llamarun' } } }))
       } else if (msg.op === 1) socket.send(JSON.stringify({ op: 1, d: this.seq }))
       else if (msg.op === 0) {
-        if (msg.t === 'READY') this.failures = 0
+        if (msg.t === 'READY') ready()
         void this.dispatch(msg, events)
       }
     }
-    socket.onclose = () => {
-      if (this.heartbeat) clearInterval(this.heartbeat)
-      this.heartbeat = null
-      if (!this.running) return
-      this.failures++
-      setTimeout(() => void this.connect(events).catch(() => {}), Math.min(60_000, 2000 * 2 ** Math.min(this.failures, 5)))
-    }
+    return new Promise((closed) => {
+      socket.onclose = (e) => {
+        this.stopBeating()
+        closed(e.code)
+      }
+    })
   }
 
   private beat(interval: number): void {
-    if (this.heartbeat) clearInterval(this.heartbeat)
+    this.stopBeating()
     this.heartbeat = setInterval(() => this.socket?.send(JSON.stringify({ op: 1, d: this.seq })), interval)
+  }
+
+  private stopBeating(): void {
+    if (this.heartbeat) clearInterval(this.heartbeat)
+    this.heartbeat = null
   }
 
   private callback(d: Record<string, unknown>, body: unknown): Promise<unknown> {
@@ -129,10 +160,10 @@ export class DiscordChannel implements Channel {
       const author = d.author as Author | undefined
       // Direct messages only (no guild), never from bots.
       if (d.guild_id || author?.bot) return
-      const files = await this.filesOf(d.attachments).catch(() => [] as IncomingFile[])
+      const attached = await this.filesOf(d.attachments)
       const text = typeof d.content === 'string' ? d.content : ''
-      if (!text.trim() && !files.length) return
-      events.message(this.sender(String(d.channel_id), author), text, { ...(d.id ? { messageId: String(d.id) } : {}), ...(files.length ? { files } : {}) })
+      if (!text.trim() && !attached.files && !attached.missed) return
+      events.message(this.sender(String(d.channel_id), author), text, { ...(d.id ? { messageId: String(d.id) } : {}), ...attached })
       return
     }
     if (msg.t !== 'INTERACTION_CREATE') return
@@ -162,17 +193,11 @@ export class DiscordChannel implements Channel {
       return
     }
     if (d.type === COMPONENT) {
-      const pressed = data.custom_id ? this.buttons.get(data.custom_id) : undefined
+      const pressed = this.buttons.take(data.custom_id)
       const original = (d.message as { content?: string } | undefined)?.content ?? ''
       // Acknowledge by updating the message: its buttons go away.
       await this.callback(d, { type: 7, data: { content: `${original}\n\n${pressed ? '→ Got it' : '→ That has ended'}`.slice(0, 2000), components: [] } })
-      if (!pressed) return
-      for (const [key, b] of this.buttons) {
-        if (pressed.kind === 'approval' && b.kind === 'approval' && b.approvalId === pressed.approvalId) this.buttons.delete(key)
-        if (pressed.kind === 'choice' && b.kind === 'choice' && b.group === pressed.group) this.buttons.delete(key)
-      }
-      if (pressed.kind === 'approval') events.answer(pressed.approvalId, pressed.answer)
-      else events.choice?.(pressed.peer, pressed.value)
+      if (pressed) deliver(pressed, events)
     }
   }
 
@@ -197,23 +222,22 @@ export class DiscordChannel implements Channel {
     return { peer, name: author?.global_name ?? author?.username ?? 'Discord', ...(author?.username ? { username: author.username } : {}) }
   }
 
-  private async filesOf(raw: unknown): Promise<IncomingFile[]> {
+  /** A message's attachments, downloaded, and the names of those that couldn't be. */
+  private async filesOf(raw: unknown): Promise<Pick<MessageExtra, 'files' | 'missed'>> {
     const list = Array.isArray(raw) ? (raw as { url?: string; filename?: string; content_type?: string; size?: number }[]) : []
-    const out: IncomingFile[] = []
-    for (const a of list.slice(0, 4)) {
-      if (!a.url || (a.size ?? 0) > MAX_FILE_BYTES) continue
-      const res = await this.http(a.url)
-      if (!res.ok) continue
-      const mimeType = a.content_type ?? 'application/octet-stream'
-      out.push({ kind: mimeType.startsWith('image/') ? 'image' : 'document', name: a.filename ?? 'file', mimeType, bytes: new Uint8Array(await res.arrayBuffer()) })
+    const files: IncomingFile[] = []
+    const missed: string[] = []
+    for (const { url, filename: name = 'file', content_type: mimeType = 'application/octet-stream', size = 0 } of list) {
+      const res = url && size <= MAX_FILE_BYTES ? await this.http(url).catch(() => null) : null
+      if (res?.ok) files.push({ kind: mimeType.startsWith('image/') ? 'image' : 'document', name, mimeType, bytes: new Uint8Array(await res.arrayBuffer()) })
+      else missed.push(name)
     }
-    return out
+    return { ...(files.length ? { files } : {}), ...(missed.length ? { missed } : {}) }
   }
 
   stop(): void {
     this.running = false
-    if (this.heartbeat) clearInterval(this.heartbeat)
-    this.heartbeat = null
+    this.stopBeating()
     this.socket?.close()
     this.socket = null
   }
@@ -252,13 +276,6 @@ export class DiscordChannel implements Channel {
     await this.rest('PUT', `/channels/${peer}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`).catch(() => {})
   }
 
-  private key(button: Button): string {
-    const key = `b${++this.keySeq}`
-    this.buttons.set(key, button)
-    if (this.buttons.size > 500) this.buttons.delete(this.buttons.keys().next().value!)
-    return key
-  }
-
   private rows(buttons: Record<string, unknown>[]): { type: 1; components: Record<string, unknown>[] }[] {
     const rows: { type: 1; components: Record<string, unknown>[] }[] = []
     for (let i = 0; i < buttons.length && rows.length < 5; i += 5) rows.push({ type: 1, components: buttons.slice(i, i + 5) })
@@ -266,14 +283,13 @@ export class DiscordChannel implements Channel {
   }
 
   async ask(peer: string, request: ApprovalRequest): Promise<void> {
-    const buttons = approvalButtons(request).map((b) => ({ type: 2, style: b.answer === 'deny' ? 4 : 1, label: b.label.slice(0, 80), custom_id: this.key({ kind: 'approval', approvalId: request.id, answer: b.answer }) }))
+    const buttons = this.buttons.forApproval(peer, request).map((b) => ({ type: 2, style: b.deny ? 4 : 1, label: b.label.slice(0, 80), custom_id: b.key }))
     await this.rest('POST', `/channels/${peer}/messages`, { content: approvalText(request).slice(0, MAX_MESSAGE), components: this.rows(buttons) })
   }
 
   /** Buttons, up to 25 (Discord's five rows of five). */
   async choose(peer: string, text: string, options: { label: string; value: string }[]): Promise<void> {
-    const group = `g${++this.keySeq}`
-    const buttons = options.slice(0, 25).map((o) => ({ type: 2, style: 2, label: o.label.slice(0, 80), custom_id: this.key({ kind: 'choice', peer, value: o.value, group }) }))
+    const buttons = this.buttons.forChoice(peer, options.slice(0, 25)).map((b) => ({ type: 2, style: 2, label: b.label.slice(0, 80), custom_id: b.key }))
     await this.rest('POST', `/channels/${peer}/messages`, { content: text.slice(0, MAX_MESSAGE), components: this.rows(buttons) })
   }
 

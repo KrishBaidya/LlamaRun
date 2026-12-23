@@ -2,19 +2,41 @@ import { resolve } from 'node:path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import type { Plugin } from 'vite'
 
 const shared = { '@shared': resolve('src/shared') }
 
+/** KaTeX's stylesheet lists every font three times; Chromium only ever loads the first (WOFF2). */
+const katexWoff2Only: Plugin = {
+  name: 'katex-woff2-only',
+  enforce: 'pre',
+  transform: (code, id) => (/katex[^?]*\.css/.test(id) ? code.replace(/,url\([^)]+\) format\("(?:woff|truetype)"\)/g, '') : undefined)
+}
+
+/** The pages allow connections to the development server for its live reload; the app that ships has no use for that. */
+const noDevServerInBuild: Plugin = {
+  name: 'no-dev-server-in-build',
+  apply: 'build',
+  transformIndexHtml: (html) => html.replaceAll(' ws://localhost:*', '')
+}
+
 export default defineConfig({
   main: {
-    // zod is read at launch (plugin manifests) and is ~100 small files: bundled, it loads in a third of the time.
-    plugins: [externalizeDepsPlugin({ exclude: ['zod'] })],
+    // The JavaScript libraries the main process uses are bundled (they're devDependencies): only the parts used ship,
+    // in one file each instead of thousands. What stays outside, as `dependencies`, loads files of its own by path:
+    // node-pty and Cua Driver (native modules) and esbuild (its executable).
+    plugins: [externalizeDepsPlugin()],
     resolve: { alias: shared },
     build: {
       rollupOptions: {
         // Chunks sit beside index.js, so __dirname (used to find renderer pages, preloads and the
         // computer-use worker) is the same folder whichever chunk the code ends up in.
-        output: { chunkFileNames: '[name]-[hash].js' },
+        output: {
+          chunkFileNames: '[name]-[hash].js',
+          // The bundler's own helpers, which every chunk uses: in a chunk of app code, index.js would load that
+          // code before Llama Run is ready to run it.
+          manualChunks: (id) => (id.includes('rolldown/runtime') ? 'runtime' : undefined)
+        },
         input: {
           index: resolve('src/main/index.ts'),
           // Utility process that runs Cua Driver for computer use (see src/main/computer/driver.ts).
@@ -39,9 +61,11 @@ export default defineConfig({
   renderer: {
     root: 'src/renderer',
     resolve: {
-      alias: { ...shared, '@': resolve('src/renderer/src') }
+      alias: { ...shared, '@': resolve('src/renderer/src') },
+      // Mermaid asks for an older KaTeX: it gets the app's, instead of a second copy.
+      dedupe: ['katex']
     },
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), katexWoff2Only, noDevServerInBuild],
     build: {
       // electron-vite leaves output unminified unless asked.
       minify: true,

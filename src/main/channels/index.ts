@@ -8,8 +8,7 @@ import { readJson, writeJson } from '../jsonFile'
 import { logsDir, userDataPath } from '../paths'
 import { DiscordChannel } from './discord'
 import { TelegramChannel } from './telegram'
-import type { BotCommand, Channel, ChannelEvents, ChannelId, IncomingFile, MessageExtra, Sender } from './types'
-import { chunks } from './types'
+import { chunks, RefusedError, type BotCommand, type Channel, type ChannelEvents, type ChannelId, type IncomingFile, type MessageExtra, type Sender } from './types'
 
 /**
  * Talking to Llama Run from the phone, like Hermes' and OpenClaw's messaging
@@ -69,7 +68,6 @@ export interface ChatPort {
   /** A photo or file someone sent, as an attachment the model reads. */
   attach?(file: IncomingFile): Promise<ChatAttachment | null>
   busy(chatId: string): boolean
-  queue(chatId: string, text: string): void
   stop(chatId: string): void
   compact(chatId: string): Promise<void>
   /** The chat's usage and the last 30 days, as text. */
@@ -243,7 +241,8 @@ class StreamedReply {
     if (this.timer || this.done) return
     this.timer = setTimeout(() => {
       this.timer = null
-      this.sending = this.sending.then(() => this.flush())
+      // An edit that failed (offline for a moment) must not stop the ones after it.
+      this.sending = this.sending.then(() => this.flush()).catch(() => {})
     }, this.ids.length ? EDIT_EVERY_MS : 300)
   }
 
@@ -259,17 +258,17 @@ class StreamedReply {
     }
     const body = [this.text.trim() ? this.current() : '', this.status || (this.text.trim() ? '' : '⏳ Thinking…')].filter(Boolean).join('\n\n')
     if (body === this.shown) return
-    this.shown = body
     const last = parts.length - 1
     if (this.ids[last]) await this.channel.edit(this.peer, this.ids[last], body, false)
     else this.ids.push(await this.channel.draft(this.peer, body))
+    this.shown = body
   }
 
   /** The whole reply, formatted, in as many messages as it needs; extra drafts are removed. */
   async finish(content: string): Promise<void> {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
-    await this.sending.catch(() => {})
+    await this.sending
     this.done = true
     const parts = chunks(content, this.max)
     for (let i = 0; i < parts.length; i++) {
@@ -284,7 +283,7 @@ class StreamedReply {
   async abandon(): Promise<void> {
     if (this.timer) clearTimeout(this.timer)
     this.done = true
-    await this.sending.catch(() => {})
+    await this.sending
     for (const id of this.ids) await this.channel.remove?.(this.peer, id)
   }
 }
@@ -292,6 +291,8 @@ class StreamedReply {
 class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
   private data: ChannelsFile | null = null
   private live = new Map<ChannelId, Channel>()
+  /** Channels still connecting. */
+  private opening = new Map<ChannelId, Channel>()
   private errors = new Map<ChannelId, string>()
   private port: ChatPort | null = null
   /** Chat id -> where its approvals go. */
@@ -384,7 +385,7 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
     this.port = port
     for (const id of IDS) {
       const token = this.tokenOf(this.record(id))
-      if (token) void this.open(id, token).catch(() => {})
+      if (token) void this.openSaved(id, token)
     }
     for (const id of IDS) for (const p of this.record(id).paired) if (p.chatId) this.routes.set(p.chatId, { id, peer: p.peer })
     approvals.on('changed', (chatId, request) => {
@@ -411,12 +412,37 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
     if (text) await (channel.sendFormatted ? channel.sendFormatted(route.peer, text) : channel.send(route.peer, text)).catch(() => {})
   }
 
+  /** Connects a channel set up earlier. The PC may not be online yet when Llama Run starts with Windows, so it keeps trying. */
+  private async openSaved(id: ChannelId, token: string, wait = 5000): Promise<void> {
+    const error = await this.open(id, token).then(
+      () => null,
+      (err: Error) => err
+    )
+    if (!error || error instanceof RefusedError) return
+    setTimeout(() => {
+      if (!this.live.has(id) && this.tokenOf(this.record(id)) === token) void this.openSaved(id, token, Math.min(60_000, wait * 2))
+    }, wait).unref()
+  }
+
+  /** Stops a channel, connected or still connecting. */
+  private close(id: ChannelId): void {
+    for (const channels of [this.live, this.opening]) {
+      channels.get(id)?.stop()
+      channels.delete(id)
+    }
+  }
+
   private async open(id: ChannelId, token: string): Promise<string> {
-    this.live.get(id)?.stop()
-    this.live.delete(id)
+    this.close(id)
     const channel = this.factory(id)
+    this.opening.set(id, channel)
     try {
       const { botName } = await channel.start(token, this.events(id))
+      if (this.opening.get(id) !== channel) {
+        channel.stop()
+        throw new Error('Disconnected.')
+      }
+      this.opening.delete(id)
       this.live.set(id, channel)
       this.errors.delete(id)
       this.emit('changed', this.status())
@@ -425,8 +451,12 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
       void this.refreshCommands(id)
       return botName
     } catch (err) {
-      this.errors.set(id, (err as Error).message)
-      this.emit('changed', this.status())
+      // Closed or replaced meanwhile: its failure is nobody's concern any more.
+      if (this.opening.get(id) === channel) {
+        this.opening.delete(id)
+        this.errors.set(id, (err as Error).message)
+        this.emit('changed', this.status())
+      }
       throw err
     }
   }
@@ -443,13 +473,14 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
       // Telegram also limits the menu's total size: shorter descriptions, then fewer entries, until it fits.
       let sent = list
       let confirmed: number | void = undefined
-      for (const attempt of menuAttempts(list)) {
+      const attempts = menuAttempts(list)
+      for (const attempt of attempts) {
         try {
           sent = attempt
           confirmed = await channel.setCommands(attempt, peer)
           break
         } catch (err) {
-          if (!/TOO_MUCH|too many|too long/i.test((err as Error).message) || attempt === menuAttempts(list).at(-1)) throw err
+          if (!/TOO_MUCH|too many|too long/i.test((err as Error).message) || attempt === attempts.at(-1)) throw err
           this.log(`${id} menu for ${who}: ${sent.length} commands too much, trying smaller`)
         }
       }
@@ -501,8 +532,7 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
   }
 
   disconnect(id: ChannelId): ChannelStatus[] {
-    this.live.get(id)?.stop()
-    this.live.delete(id)
+    this.close(id)
     this.errors.delete(id)
     for (const [chatId, route] of this.routes) if (route.id === id) this.routes.delete(chatId)
     delete this.load()[id]
@@ -576,12 +606,19 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
   private events(id: ChannelId): ChannelEvents {
     return {
       message: (from, text, extra) => void this.onMessage(id, from, text, extra),
-      answer: (approvalId, answer) => {
+      answer: (peer, approvalId, answer) => {
+        // Someone blocked or removed since the buttons were sent answers nothing.
+        if (!this.record(id).paired.some((p) => p.peer === peer)) return
         if (typeof answer === 'object') approvals.reply(approvalId, answer.text)
         else approvals.answer(approvalId, answer)
       },
       choice: (peer, value) => void this.onChoice(id, peer, value),
-      complete: (peer, option, value) => this.complete(id, peer, option, value)
+      complete: (peer, option, value) => this.complete(id, peer, option, value),
+      ended: (error) => {
+        this.live.delete(id)
+        this.errors.set(id, error)
+        this.emit('changed', this.status())
+      }
     }
   }
 
@@ -724,6 +761,7 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
     }
 
     if (extra.messageId) void channel.react?.(from.peer, extra.messageId, '👀')
+    for (const file of extra.missed ?? []) await reply(`Couldn't download ${file}. Files can be up to 20 MB.`)
     const attachments: ChatAttachment[] = []
     for (const file of extra.files ?? []) {
       const a = await port.attach?.(file).catch(() => null)
@@ -827,8 +865,7 @@ class ChannelHub extends EventEmitter<{ changed: [ChannelStatus[]] }> {
   }
 
   stop(): void {
-    for (const c of this.live.values()) c.stop()
-    this.live.clear()
+    for (const id of IDS) this.close(id)
   }
 }
 

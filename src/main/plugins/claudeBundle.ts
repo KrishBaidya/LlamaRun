@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import type { BundleInfo, BundlePreview, HookConfig, HookEvent, McpServerConfig } from '@shared/types'
@@ -40,7 +41,7 @@ const safeName = (name: string): string => name.toLowerCase().replace(/[^\w.-]+/
 /** The plugin's root: where .claude-plugin/plugin.json is (the folder itself, or one level down). */
 function findBundleRoot(base: string): string | null {
   const looks = (d: string): boolean =>
-    existsSync(join(d, '.claude-plugin', 'plugin.json')) || ['commands', 'agents', 'hooks', '.mcp.json'].some((p) => existsSync(join(d, p)))
+    existsSync(join(d, '.claude-plugin', 'plugin.json')) || ['skills', 'commands', 'agents', 'hooks', '.mcp.json'].some((p) => existsSync(join(d, p)))
   if (looks(base)) return base
   for (const entry of readdirSync(base, { withFileTypes: true })) if (entry.isDirectory() && looks(join(base, entry.name))) return join(base, entry.name)
   return null
@@ -85,27 +86,8 @@ function describeBundle(dir: string, root: string): BundlePreview {
   const skills = existsSync(join(dir, 'skills')) ? findSkillFolders(join(dir, 'skills')).map((f) => basename(f)) : []
   const commands = listedFiles(dir, 'commands').map((f) => basename(f, '.md'))
   const agents = listedFiles(dir, 'agents').map((f) => basename(f, '.md'))
-  let hooks: HookConfig = {}
-  const hooksFile = join(dir, 'hooks', 'hooks.json')
-  if (existsSync(hooksFile)) {
-    try {
-      hooks = validateHooks(JSON.parse(withRoot(readFileSync(hooksFile, 'utf8'), root)))
-    } catch {
-      // Events Llama Run doesn't run (Notification, PreCompact…) are left out rather than refusing the plugin.
-      const raw = (readJson<{ hooks?: Record<string, unknown> }>(hooksFile, {}).hooks ?? {}) as Record<string, unknown>
-      const known = Object.fromEntries(Object.entries(raw).filter(([e]) => HOOK_EVENTS.includes(e as HookEvent)))
-      try {
-        hooks = validateHooks(JSON.parse(withRoot(JSON.stringify(known), root)))
-      } catch {
-        hooks = {}
-      }
-    }
-  }
-  const mcpRaw = readJson<{ mcpServers?: Record<string, unknown> }>(join(dir, '.mcp.json'), {}).mcpServers ?? {}
-  const mcpServers: McpServerConfig[] = Object.entries(mcpRaw).map(([server, cfg]) =>
-    configFromDirectoryEntry(`${name}:${server}`, JSON.parse(withRoot(JSON.stringify(cfg), root)))
-  )
-  const hookCommands = Object.entries(hooks).flatMap(([event, groups]) => (groups ?? []).flatMap((g) => g.hooks.map((h) => `${event}${g.matcher ? ` (${g.matcher})` : ''}: ${h.command}`)))
+  const mcpServers = readServers(dir, name, root)
+  const hookCommands = Object.entries(readHooks(dir, root)).flatMap(([event, groups]) => (groups ?? []).flatMap((g) => g.hooks.map((h) => `${event}${g.matcher ? ` (${g.matcher})` : ''}: ${h.command}`)))
   return {
     name,
     description: manifest.description ?? '',
@@ -131,7 +113,7 @@ export async function inspectBundle(input: string): Promise<{ token: string; pre
   try {
     const base = resolve(await fetchSource(source, tmp))
     const dir = existsSync(base) ? findBundleRoot(base) : null
-    if (!dir) throw new Error("That isn't a Claude Code plugin: no .claude-plugin/plugin.json, commands, agents, hooks or .mcp.json there.")
+    if (!dir) throw new Error("That isn't a Claude Code plugin: no .claude-plugin/plugin.json, skills, commands, agents, hooks or .mcp.json there.")
     const firstName = readJson<{ name?: string }>(join(dir, '.claude-plugin', 'plugin.json'), {}).name?.trim() || basename(dir)
     const preview = describeBundle(dir, join(bundlesDir(), safeName(firstName)))
     if (![preview.skills, preview.commands, preview.agents, preview.hooks, preview.mcpServers].some((l) => l.length)) throw new Error('The plugin has nothing Llama Run can use.')
@@ -187,57 +169,76 @@ export async function installBundle(token: string, deps: BundleDeps): Promise<Bu
     const name = s.preview.name
     const root = join(bundlesDir(), safeName(name))
     if (!resolve(root).startsWith(resolve(bundlesDir()) + sep)) throw new Error('Bad plugin name')
-    // A reinstall replaces the old copy and what it added.
-    if (listBundles().some((b) => b.name === name)) await removeBundle(name, deps)
-    rmSync(root, { recursive: true, force: true })
-    mkdirSync(bundlesDir(), { recursive: true })
-    cpSync(s.dir, root, { recursive: true, filter: (p) => !SKIP.has(basename(p)) })
+    // Copied in full first, so a failed copy leaves the installed one as it was.
+    const copy = join(bundlesDir(), `.new-${safeName(name)}`)
+    await rm(copy, { recursive: true, force: true })
+    await cp(s.dir, copy, { recursive: true, filter: (p) => p === s.dir || !SKIP.has(basename(p)) })
+    // It replaces what is in its folder ("Code Kit" and "code-kit" share one), and what that one added.
+    for (const old of listBundles()) if (safeName(old.name) === safeName(name)) await removeBundle(old.name, deps)
+    await rm(root, { recursive: true, force: true })
+    renameSync(copy, root)
 
     const info: BundleInfo = { name, description: s.preview.description, root, installedAt: Date.now(), skills: [], mcpServers: [] }
-    if (existsSync(join(root, 'skills'))) info.skills.push(...(await installSkills(join(root, 'skills'))).map((sk) => sk.id))
-    mkdirSync(skillsDir(), { recursive: true })
-    for (const file of listedFiles(root, 'commands')) {
-      const skill = commandSkill(file, name, root)
-      const dest = join(skillsDir(), skill.id)
-      mkdirSync(dest, { recursive: true })
-      writeFileSync(join(dest, 'SKILL.md'), skill.text, 'utf8')
-      info.skills.push(skill.id)
+    try {
+      await addParts(info, deps)
+    } catch (err) {
+      // Half a plugin would be neither listed nor removable: what went in comes out again.
+      await takeOut(info, deps)
+      throw err
     }
-    for (const file of listedFiles(root, 'agents')) {
-      const skill = agentSkill(file, name, root)
-      const dest = join(skillsDir(), skill.id)
-      mkdirSync(dest, { recursive: true })
-      writeFileSync(join(dest, 'SKILL.md'), skill.text, 'utf8')
-      info.skills.push(skill.id)
-    }
-    skillStore.changed()
-    const hooksFile = join(root, 'hooks', 'hooks.json')
-    if (existsSync(hooksFile)) {
-      const theirs = describeHooks(hooksFile, root)
-      const mine = loadHooks()
-      for (const [event, groups] of Object.entries(theirs) as [HookEvent, NonNullable<HookConfig[HookEvent]>][]) mine[event] = [...(mine[event] ?? []), ...groups]
-      saveHooks(mine)
-      // Recorded: a hook that runs an inline command or a program on PATH doesn't name the plugin's folder.
-      info.hooks = theirs
-    }
-    const mcpRaw = readJson<{ mcpServers?: Record<string, unknown> }>(join(root, '.mcp.json'), {}).mcpServers ?? {}
-    for (const [server, cfg] of Object.entries(mcpRaw)) {
-      const config = configFromDirectoryEntry(`${name}:${server}`, JSON.parse(withRoot(JSON.stringify(cfg), root)))
-      if (existingServer(config)) continue
-      await deps.addMcpServer(config)
-      info.mcpServers.push(config.name)
-    }
-    writeJson(indexPath(), [...listBundles().filter((b) => b.name !== name), info])
+    writeJson(indexPath(), [...listBundles(), info])
     return info
   } finally {
-    rmSync(s.tmp, { recursive: true, force: true })
+    await rm(s.tmp, { recursive: true, force: true })
   }
 }
 
-function describeHooks(file: string, root: string): HookConfig {
-  const raw = (readJson<{ hooks?: Record<string, unknown> }>(file, {}).hooks ?? {}) as Record<string, unknown>
+/** Adds what an installed plugin's folder holds to Llama Run, noting each part in `info` as it goes in. */
+async function addParts(info: BundleInfo, deps: BundleDeps): Promise<void> {
+  const { name, root } = info
+  if (existsSync(join(root, 'skills'))) info.skills.push(...(await installSkills(join(root, 'skills'))).map((sk) => sk.id))
+  const generated = [...listedFiles(root, 'commands').map((f) => commandSkill(f, name, root)), ...listedFiles(root, 'agents').map((f) => agentSkill(f, name, root))]
+  for (const skill of generated) {
+    const dest = join(skillsDir(), skill.id)
+    info.skills.push(skill.id)
+    mkdirSync(dest, { recursive: true })
+    writeFileSync(join(dest, 'SKILL.md'), skill.text, 'utf8')
+  }
+  skillStore.changed()
+  const theirs = readHooks(root, root)
+  if (Object.keys(theirs).length) {
+    saveHooks(withHooks(loadHooks(), theirs))
+    // Recorded: a hook that runs an inline command or a program on PATH doesn't name the plugin's folder.
+    info.hooks = theirs
+  }
+  for (const config of readServers(root, name, root)) {
+    if (existingServer(config)) continue
+    await deps.addMcpServer(config)
+    info.mcpServers.push(config.name)
+  }
+}
+
+/** The plugin's hooks, for the events Llama Run runs (Notification, PreCompact… are left out); none if they can't be read. */
+function readHooks(dir: string, root: string): HookConfig {
+  const raw = readJson<{ hooks?: Record<string, unknown> }>(join(dir, 'hooks', 'hooks.json'), {}).hooks ?? {}
   const known = Object.fromEntries(Object.entries(raw).filter(([e]) => HOOK_EVENTS.includes(e as HookEvent)))
-  return validateHooks(JSON.parse(withRoot(JSON.stringify(known), root)))
+  try {
+    return validateHooks(JSON.parse(withRoot(JSON.stringify(known), root)))
+  } catch {
+    return {}
+  }
+}
+
+/** The plugin's MCP servers, named "<plugin>:<server>". */
+function readServers(dir: string, name: string, root: string): McpServerConfig[] {
+  const raw = readJson<{ mcpServers?: Record<string, unknown> }>(join(dir, '.mcp.json'), {}).mcpServers ?? {}
+  return Object.entries(raw).map(([server, cfg]) => configFromDirectoryEntry(`${name}:${server}`, JSON.parse(withRoot(JSON.stringify(cfg), root))))
+}
+
+/** `hooks` with `added` after each event's own. */
+function withHooks(hooks: HookConfig, added: HookConfig): HookConfig {
+  for (const [event, groups] of Object.entries(added) as [HookEvent, NonNullable<HookConfig[HookEvent]>][]) hooks[event] = [...(hooks[event] ?? []), ...groups]
+  return hooks
 }
 
 export function listBundles(): BundleInfo[] {
@@ -285,13 +286,8 @@ export async function setBundleEnabled(name: string, enabled: boolean, deps: Bun
   settings.set({ skillsDisabled: disabled })
   skillStore.changed()
   const hooks = withoutBundleHooks(loadHooks(), info)
-  const hooksFile = join(info.root, 'hooks', 'hooks.json')
-  if (enabled && existsSync(hooksFile)) {
-    const theirs = describeHooks(hooksFile, info.root)
-    for (const [event, groups] of Object.entries(theirs) as [HookEvent, NonNullable<HookConfig[HookEvent]>][]) hooks[event] = [...(hooks[event] ?? []), ...groups]
-    info.hooks = theirs
-  }
-  saveHooks(hooks)
+  if (enabled) info.hooks = readHooks(info.root, info.root)
+  saveHooks(enabled ? withHooks(hooks, info.hooks ?? {}) : hooks)
   for (const server of info.mcpServers) {
     if (enabled && keepOff?.mcpServers.includes(server)) continue
     await deps.setMcpServerEnabled?.(server, enabled).catch(() => {})
@@ -305,10 +301,15 @@ export async function setBundleEnabled(name: string, enabled: boolean, deps: Bun
 export async function removeBundle(name: string, deps: BundleDeps): Promise<void> {
   const info = listBundles().find((b) => b.name === name)
   if (!info) return
-  for (const id of info.skills) rmSync(join(skillsDir(), id), { recursive: true, force: true })
+  await takeOut(info, deps)
+  writeJson(indexPath(), listBundles().filter((b) => b.name !== name))
+}
+
+/** Undoes what addParts added, and deletes the plugin's folder. */
+async function takeOut(info: BundleInfo, deps: BundleDeps): Promise<void> {
+  for (const id of info.skills) await rm(join(skillsDir(), id), { recursive: true, force: true })
   skillStore.changed()
   saveHooks(withoutBundleHooks(loadHooks(), info))
   for (const server of info.mcpServers) await deps.removeMcpServer(server).catch(() => {})
-  rmSync(info.root, { recursive: true, force: true })
-  writeJson(indexPath(), listBundles().filter((b) => b.name !== name))
+  await rm(info.root, { recursive: true, force: true })
 }

@@ -125,7 +125,7 @@ export function isWebUrl(url: string): boolean {
 
 /** Facts about an action that need the disk or the app list; decide() itself is pure. */
 export interface ActionFacts {
-  /** open_path: what the path is. */
+  /** open_path: what the path is. shell_icon: only whether it is on the network. */
   pathKind?: PathKind
   /** open_path: inside the plugin's own data folder. */
   insideData?: boolean
@@ -191,8 +191,9 @@ export function decide(action: CoreAction, caller: Caller, facts: ActionFacts = 
       case 'settings':
       case 'list_windows':
       case 'clipboard_sequence':
-      case 'shell_icon':
         return { effect: 'run' }
+      case 'shell_icon':
+        return facts.pathKind === 'network' ? { effect: 'ask', title: 'Let the model look up this icon?', detail: PATH_ASKS.network } : { effect: 'run' }
       case 'focus_window':
         return { effect: 'ask', title: 'Let the model switch to this window?', detail: 'It brings the window to the front.' }
       case 'clipboard_read':
@@ -300,7 +301,8 @@ export interface ActionDeps {
   approveCommand(command: string, cwd: string, chatId: string | undefined, signal?: AbortSignal): Promise<void>
   openPath(path: string): Promise<string>
   openExternal(url: string): Promise<void>
-  spawn(file: string, args: string[], options: SpawnOptions): void
+  /** Starts a program and leaves it running; fails if it couldn't start. */
+  spawn(file: string, args: string[], options: SpawnOptions): void | Promise<void>
   home(): string
   /** Llama Run's Windows helper (desktop.ts). */
   desktop(method: DesktopMethod, params?: Record<string, unknown>): Promise<unknown>
@@ -348,7 +350,8 @@ export const defaultDeps: ActionDeps = {
   startApps: async (refresh = false) => {
     if (!refresh && appCache && Date.now() - appCache.at < APP_CACHE_MS) return appCache.apps
     const apps = await readStartApps()
-    appCache = { at: Date.now(), apps }
+    // None at all means the listing failed: it's asked for again next time.
+    if (apps.length) appCache = { at: Date.now(), apps }
     return apps
   },
   ask: async (chatId, request, signal) => (await import('./assistant/approval')).askApproval(chatId, request, signal),
@@ -361,11 +364,13 @@ export const defaultDeps: ActionDeps = {
   approveCommand: async (command, cwd, chatId, signal) => (await import('./assistant/builtins')).approveCommand(command, cwd, chatId, false, undefined, undefined, signal),
   openPath: (path) => shell.openPath(path),
   openExternal: (url) => shell.openExternal(url),
-  spawn: (file, args, options) => {
-    const child = nodeSpawn(file, args, { stdio: 'ignore', ...options })
-    child.on('error', () => undefined)
-    child.unref()
-  },
+  spawn: (file, args, options) =>
+    new Promise((done, fail) => {
+      const child = nodeSpawn(file, args, { stdio: 'ignore', ...options })
+      child.once('spawn', done)
+      child.on('error', (err) => fail(new Error(`${file} couldn't start: ${err.message}`)))
+      child.unref()
+    }),
   home: () => process.env.USERPROFILE || homedir(),
   desktop: (method, params) => desktopCall(method, params),
   later: (fn, ms) => void setTimeout(fn, ms),
@@ -461,6 +466,8 @@ export async function performAction(action: CoreAction, ctx: ActionContext, deps
     if (!APPS_FOLDER.test(action.target)) {
       action = { ...action, target: resolve(action.target) }
       facts.iconOfPath = true
+      // Windows contacts the server of a network path to draw its icon, as it does to open it.
+      if (UNC.test(action.target) || reachesOtherShare(action.target, deps.realPath)) facts.pathKind = 'network'
       facts.insideData = !!ctx.dataDir && (resolve(ctx.dataDir) === action.target || inside(action.target, resolve(ctx.dataDir)))
     }
   } else if (action.kind === 'focus_window') {
@@ -511,15 +518,15 @@ async function run(action: CoreAction, deps: ActionDeps, caller: Caller): Promis
     case 'launch_app': {
       const args = action.args?.trim()
       // With arguments: a program started directly (Store apps take none through the Apps folder).
-      if (args) deps.spawn(action.appId, [args], { detached: true, windowsVerbatimArguments: true })
-      else deps.spawn('explorer.exe', [`shell:AppsFolder\\${action.appId}`], { detached: true })
+      if (args) await deps.spawn(action.appId, [args], { detached: true, windowsVerbatimArguments: true })
+      else await deps.spawn('explorer.exe', [`shell:AppsFolder\\${action.appId}`], { detached: true })
       return `Started ${action.appId}`
     }
     case 'terminal': {
       // detached: the terminal gets a console window of its own and outlives Llama Run.
       const cwd = deps.home()
-      if (action.shell === 'cmd') deps.spawn('cmd.exe', ['/k', action.command], { cwd, detached: true, windowsVerbatimArguments: true })
-      else deps.spawn('powershell.exe', ['-NoExit', '-NoLogo', '-Command', action.command], { cwd, detached: true })
+      if (action.shell === 'cmd') await deps.spawn('cmd.exe', ['/k', action.command], { cwd, detached: true, windowsVerbatimArguments: true })
+      else await deps.spawn('powershell.exe', ['-NoExit', '-NoLogo', '-Command', action.command], { cwd, detached: true })
       return 'Started it in a terminal window; its output shows there.'
     }
     case 'power': {
@@ -536,7 +543,7 @@ async function run(action: CoreAction, deps: ActionDeps, caller: Caller): Promis
         shutdown: ['shutdown.exe', ['/s', '/t', '0']]
       }
       const [file, args] = commands[action.action]
-      deps.spawn(file, args, { windowsHide: true, detached: true })
+      await deps.spawn(file, args, { windowsHide: true, detached: true })
       return `Done: ${POWER_ACTIONS[action.action]}`
     }
     case 'settings':

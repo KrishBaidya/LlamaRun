@@ -1,7 +1,7 @@
 {
   "name": "Quick Launch",
   "description": "Launcher features in the overlay: open apps, calculate and convert units, find files, search the web, switch windows, lock or restart the PC, open Settings pages, reuse what you copied, run shell commands and open web addresses. Your models can use them too.",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "author": "Llama Run",
   "sdk_version": "1.11",
   "entry": { "module": "quick_launch", "class": "QuickLaunch" },

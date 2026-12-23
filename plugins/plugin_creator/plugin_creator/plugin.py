@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -40,6 +41,8 @@ def _words(text: str) -> List[str]:
 
 
 class PluginCreator(llamarun.Plugin):
+    _recording = threading.Lock()
+
     def on_load(self) -> None:
         self.drafts = app.get_data_dir() / "drafts"
         """The last version of each plugin the user installed: what a rebuild must stay compatible with."""
@@ -233,19 +236,16 @@ class PluginCreator(llamarun.Plugin):
         write(folder, built.files)
         shutil.rmtree(staged, ignore_errors=True)
 
-        created[built.module] = draft.version
-        storage.set("created", created)
         # The model the request went to: a rebuild sends the request and the test cases to it and no other.
-        models: Dict[str, str] = storage.get("models", {})
         try:
             model = llm.get_selected_model()
         except llamarun.PluginError:
             model = ""
-        if model:
-            models[built.module] = model
-        else:
+        with self._recording:  # read again: another plugin may have been made while the user was asked about this one
+            storage.set("created", {**storage.get("created", {}), built.module: draft.version})
+            models: Dict[str, str] = storage.get("models", {})
             models.pop(built.module, None)
-        storage.set("models", models)
+            storage.set("models", {**models, built.module: model} if model else models)
         added = "".join(f"\nAdded the {p} permission because {why}." for p, why in built.added.items())
         notes = "".join(f"\nNote: {n}." for n in built.notes)
         if result.state != "running":

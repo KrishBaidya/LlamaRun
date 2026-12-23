@@ -28,7 +28,15 @@ export interface MessageExtra {
   /** The app's id for the message, to react to it. */
   messageId?: string
   files?: IncomingFile[]
+  /** Names of files that came along but couldn't be downloaded. */
+  missed?: string[]
 }
+
+/** The largest file a bot downloads (Telegram's own limit). */
+export const MAX_FILE_BYTES = 20 * 1024 * 1024
+
+/** The app turned the bot down (a wrong or reset token, a missing setting): trying again won't help. */
+export class RefusedError extends Error {}
 
 /** One entry of the bot's / menu. */
 export interface BotCommand {
@@ -44,12 +52,14 @@ export interface BotCommand {
 export interface ChannelEvents {
   /** A message from someone: the bridge asks the user about them or runs it in their chat. */
   message: (from: Sender, text: string, extra?: MessageExtra) => void
-  /** A button under an approval or question was pressed. */
-  answer: (approvalId: string, answer: ApprovalAnswer | { text: string }) => void
+  /** A button under an approval or question sent to `peer` was pressed. */
+  answer: (peer: string, approvalId: string, answer: ApprovalAnswer | { text: string }) => void
   /** A button from `choose` was pressed. */
   choice?: (peer: string, value: string) => void
   /** Suggestions while someone types a slash command's option (Discord): only allowed people get any. */
   complete?: (peer: string, option: string, value: string) => Promise<{ name: string; value: string }[]>
+  /** The app turned the bot down after it had been working (its token was reset): it no longer listens. */
+  ended?: (error: string) => void
 }
 
 export interface Channel {
@@ -126,7 +136,6 @@ export function approvalText(request: ApprovalRequest): string {
   if (request.kind === 'plan') return `📋 ${request.title}\n\n${request.detail}\n\n(To keep planning, reply with what should change.)`
   return `🔐 ${request.title}\n\n${request.command}${request.detail ? `\n\n${request.detail}` : ''}`
 }
-
 
 /**
  * The model's Markdown as Telegram's HTML subset: code blocks, inline code,

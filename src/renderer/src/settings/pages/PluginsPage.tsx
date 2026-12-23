@@ -89,7 +89,8 @@ function useInstaller(onInstalled?: (list: PluginInfo[]) => void) {
     }
   }
 
-  const request: ConsentRequest | null = inspection && {
+  // The same request until another plugin is inspected: a new one would tick again what the user unticked.
+  const request = useMemo<ConsentRequest | null>(() => inspection && {
     title: inspection.existing ? `Update ${inspection.name}?` : inspection.kind === 'link' ? `Link ${inspection.name}?` : `Install ${inspection.name}?`,
     name: inspection.name,
     author: inspection.author,
@@ -104,7 +105,7 @@ function useInstaller(onInstalled?: (list: PluginInfo[]) => void) {
       .filter(Boolean)
       .join(' '),
     confirmLabel: inspection.existing ? 'Update' : inspection.kind === 'link' ? 'Link' : 'Install'
-  }
+  }, [inspection])
 
   const confirm = async (grants: PluginInspection['permissions'][number]['id'][]): Promise<void> => {
     if (!inspection) return
@@ -151,7 +152,14 @@ function useMarketplace(): { plugins: MarketplacePlugin[] | null; error: string 
 function PluginRow({ plugin, onToggle, onOpen, update, onUpdate }: { plugin: PluginInfo; onToggle: (enabled: boolean) => void; onOpen: () => void; update?: string; onUpdate?: () => void }) {
   const problem = plugin.state === 'error' || plugin.state === 'crashed'
   return (
-    <Card className="flex-row items-center gap-4 px-4 py-3 transition-colors hover:bg-accent/40" onClick={onOpen} role="button">
+    <Card
+      className="flex-row items-center gap-4 px-4 py-3 transition-colors outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring/50"
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      // Only the row's own keys: its switch and buttons take theirs.
+      onKeyDown={(e) => e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onOpen())}
+    >
       <div className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-accent">
         {plugin.icon ? <img src={plugin.icon} alt="" className="size-full object-cover" /> : <Blocks className="size-5" />}
       </div>

@@ -2,6 +2,7 @@ import { release } from 'node:os'
 import { join } from 'node:path'
 import { app, BrowserWindow, nativeTheme, shell, systemPreferences } from 'electron'
 import type { AppearanceInfo } from '@shared/types'
+import { localeArguments } from '../locale'
 
 export type Page = 'overlay' | 'model-menu' | 'settings' | 'onboarding' | 'chat' | 'hud' | 'dialog' | 'plugin-view' | 'tray'
 
@@ -52,7 +53,8 @@ export const baseWebPreferences = (): Electron.WebPreferences => ({
   contextIsolation: true,
   nodeIntegration: false,
   sandbox: true,
-  spellcheck: true
+  spellcheck: true,
+  additionalArguments: localeArguments()
 })
 
 /** Mica/Acrylic via backgroundMaterial need Windows 11 22H2 (build 22621) or newer. */

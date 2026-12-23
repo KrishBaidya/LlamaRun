@@ -1,7 +1,7 @@
 {
   "name": "Edith",
   "description": "Voice assistant. Say \"Edith\" and your question, or press Ctrl+Alt+Space. She answers out loud, can use your MCP tools, and keeps each conversation in Chats.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Krish Baidya",
   "sdk_version": "1.2",
   "entry": {

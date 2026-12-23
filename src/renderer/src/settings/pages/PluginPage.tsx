@@ -7,12 +7,13 @@ import { api, useIpcEvent } from '@/hooks/use-llamarun'
 import { usePluginSurfaces } from '@/hooks/use-plugin-surfaces'
 import { TreeRenderer, useTreeValues } from '@/plugin-kit/TreeRenderer'
 import { EmptyState, Page, PageHeader } from '../components'
+import { errorMessage } from '@/lib/utils'
 
 function PageTree({ plugin, id, tree }: { plugin: string; id: string; tree: UiNode }) {
   const [values, setValue] = useTreeValues(tree)
   const invoke = useCallback(
     (cb: string, args: unknown[]) => {
-      api.plugins.pageEvent(plugin, id, '$callback', args, cb).catch((err: unknown) => toast.error(String((err as Error)?.message ?? err)))
+      api.plugins.pageEvent(plugin, id, '$callback', args, cb).catch((err: unknown) => toast.error(errorMessage(err)))
     },
     [plugin, id]
   )
@@ -27,8 +28,12 @@ export function PluginPage() {
   const [tree, setTree] = useState<UiNode | null>(null)
 
   useEffect(() => {
+    let alive = true
     setTree(null)
-    void api.plugins.page(plugin, page).then(setTree)
+    void api.plugins.page(plugin, page).then((t) => alive && setTree(t))
+    return () => {
+      alive = false
+    }
   }, [plugin, page])
   useIpcEvent(
     'plugins:pageTree',

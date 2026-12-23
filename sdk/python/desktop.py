@@ -131,14 +131,6 @@ def focus_window(hwnd: int) -> bool:
     return True
 
 
-def close_window(hwnd: int) -> bool:
-    if not _IS_WINDOWS:
-        return False
-    user32, _ = _dlls()
-    WM_CLOSE = 0x0010
-    return bool(user32.PostMessageW(wintypes.HWND(hwnd), WM_CLOSE, 0, 0))
-
-
 # ------------------------------------------------------------------ clipboard
 
 _CF_UNICODETEXT = 13
@@ -369,12 +361,6 @@ def shell_icon(parsing_name: str, size: int = 48) -> Optional[bytes]:
         return png(w, h, unpremultiply(bytes(buf)))
     finally:
         gdi32.DeleteObject(hbm)
-
-
-def _com_init() -> None:
-    if sys.platform == "win32":
-        import ctypes
-        ctypes.WinDLL("ole32").CoInitializeEx(None, 0x2)  # COINIT_APARTMENTTHREADED
 
 
 # ------------------------------------------------------------------ the requests

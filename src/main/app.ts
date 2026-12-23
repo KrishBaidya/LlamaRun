@@ -9,6 +9,7 @@ import { auth, PROFILE_FRESH_MS } from './auth'
 import { closeDriver, warmDriver } from './computer/driver'
 import { logCrash, reportCrashesTo } from './crashLog'
 import { registerHotkey } from './hotkey'
+import { followSpellCheckLanguage } from './locale'
 import { applyStartup, registerIpc } from './ipc'
 import { updates } from './updates'
 import { startSync } from './sync'
@@ -29,6 +30,7 @@ import { stopAll as stopProcesses } from './assistant/processes'
 import { closeTerminals } from './terminal'
 import { stopParser } from './assistant/shellParse'
 import { describeDays, describeUsage, usageStore } from './usage'
+import { flushSamples } from './plugins/minedTests'
 import { flushReach } from './plugins/reach'
 import { modelCatalog } from './llm'
 import { openSettings } from './windows/settings'
@@ -48,6 +50,9 @@ const protocolUrlIn = (argv: string[]): string | undefined => argv.find((a) => a
 const appOptions = (action: string | null): { action?: string } => (action === null ? {} : { action })
 
 // ------------------------------------------------------------- deep links
+
+/** The longest quitting waits for plugins, servers and analytics to finish. */
+const QUIT_WAIT_MS = 10_000
 
 /** How long to wait before re-reading a just-paid plan the payment webhook may not have activated yet. */
 const BILLING_RECHECK_MS = 5000
@@ -91,7 +96,9 @@ function handleProtocolUrl(rawUrl: string): void {
     void handleBillingReturn(url.searchParams.get('status'))
     return
   }
-  void auth.handleProtocolUrl(rawUrl)
+  auth.handleProtocolUrl(rawUrl).catch((err) => {
+    hudHost.toast('Llama Run', { message: 'Sign-in didn’t finish', description: err instanceof Error ? err.message : String(err), kind: 'error' })
+  })
 }
 
 // ------------------------------------------------------------------ startup
@@ -111,6 +118,8 @@ export function startApp(): RunningApp {
   } else {
     app.setAsDefaultProtocolClient(PROTOCOL)
   }
+
+  followSpellCheckLanguage()
 
   // Stay resident in the tray when every window is closed.
   app.on('window-all-closed', () => {})
@@ -157,14 +166,17 @@ export function startApp(): RunningApp {
     channelHub.stop()
     usageStore.flush()
     flushReach()
-    // Give plugins their on_unload, close MCP servers, stop the computer-use driver and flush analytics before exiting.
-    void Promise.allSettled([pluginHost.stop(), mcp.stop(), closeDriver(), analytics.shutdown()]).finally(() => app.quit())
+    flushSamples()
+    // Give plugins their on_unload, close MCP servers, stop the computer-use driver and flush analytics
+    // before exiting, out of sight. One that never answers doesn't keep Llama Run running unseen.
+    for (const w of BrowserWindow.getAllWindows()) w.hide()
+    const closed = Promise.allSettled([pluginHost.stop(), mcp.stop(), closeDriver(), analytics.shutdown()])
+    void Promise.race([closed, new Promise((done) => setTimeout(done, QUIT_WAIT_MS))]).finally(() => app.quit())
   })
 
   if (process.platform === 'win32') app.setAppUserModelId(LLAMARUN_AUMID)
   analytics.start(settings.get('isFirstRun'))
   registerIpc()
-  createTray()
   applyStartup(settings.get('startupEnabled'))
   startApprovalNotices((id) => chatService.get(id)?.title ?? '')
 
@@ -186,11 +198,13 @@ export function startApp(): RunningApp {
   later(launchApp ? 0 : 3000, async () => {
     // Its first window, even one opened while its plugin installs or loads, is the app's.
     if (launchApp && !launchAction) pluginHost.expectApp(launchApp)
-    await installBundledPlugins()
-    await pluginHost.start()
+    // Alongside, not before: setting up a new bundled plugin downloads its packages.
+    const bundled = installBundledPlugins().catch((err) => logCrash('bundled plugins', err))
+    pluginHost.open()
     // Installed apps' keyboard shortcuts and tray icons (the ones the user allowed).
     pluginHost.startApps()
     if (launchApp) void pluginHost.openApp(launchApp, appOptions(launchAction))
+    await bundled
     // Then keep them up to date with the marketplace.
     startPluginUpdates()
     // And repair the AI-built ones when they fail (and what failed before this version of Llama Run).
@@ -227,6 +241,7 @@ export function startApp(): RunningApp {
     // Only the app's window; Llama Run stays in the tray.
   } else if (settings.get('isFirstRun')) openOnboarding()
   else if (!hidden && !app.isPackaged) showOverlay('launch')
+  createTray()
   // After the first window: when another app holds the shortcut, Windows can take a second or more to say
   // so, and that window loads meanwhile instead of waiting.
   registerHotkey()
@@ -282,7 +297,6 @@ function startChannels(): void {
       return { id: randomUUID(), kind: 'image', name: file.name, mimeType: 'image/jpeg', size: jpeg.length, dataUrl: `data:image/jpeg;base64,${jpeg.toString('base64')}` }
     },
     busy: (chatId) => chatService.isRunning(chatId),
-    queue: (chatId, text) => chatService.queue(chatId, text),
     stop: (chatId) => chatService.cancel(chatId),
     compact: (chatId) => chatService.compact(chatId),
     usage: (chatId) => {

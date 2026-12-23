@@ -48,8 +48,8 @@ function acceleratorFromEvent(e: KeyboardEvent | React.KeyboardEvent): string | 
   if (!isMac && e.metaKey) mods.push('Super')
   if (e.altKey) mods.push('Alt')
   if (e.shiftKey) mods.push('Shift')
-  // Plain letters would swallow normal typing system-wide.
-  if (!mods.length && !/^F\d+$/.test(key)) return null
+  // A plain letter, or Shift with one, would swallow normal typing system-wide.
+  if (!mods.some((m) => m !== 'Shift') && !/^F\d+$/.test(key)) return null
   return [...mods, key].join('+')
 }
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { errorMessage } from '@/lib/utils'
 import type { ApprovalRequest, Chat, ChatAttachment, ChatEvent, ChatSetup, ChatSummary, MessagePart, QueuedMessage, ThinkingChoice, ToolPart } from '@shared/types'
 import { api } from './use-llamarun'
 
@@ -128,21 +129,18 @@ export function useChat(chatId: string | null, onCreated?: (id: string) => void)
   idRef.current = chatId
 
   useEffect(() => {
+    let alive = true
     setError(null)
     setCompacting(false)
     setApproval(null)
     setQueued([])
-    if (chatId) void api.chats.pendingApproval(chatId).then(setApproval)
-    if (chatId) void api.chats.queued(chatId).then(setQueued)
+    void api.chats.pendingApproval(chatId).then((a) => alive && setApproval(a))
+    if (chatId) void api.chats.queued(chatId).then((q) => alive && setQueued(q))
     // A new chat (null) never starts out waiting; only the chat this hook just created keeps the flag.
     if (!chatId || chatId !== createdRef.current) setAwaitingReply(false)
     createdRef.current = null
-    if (!chatId) {
-      setChat(null)
-      return
-    }
-    let alive = true
-    void api.chats.get(chatId).then((c) => alive && setChat(c))
+    if (chatId) void api.chats.get(chatId).then((c) => alive && setChat(c))
+    else setChat(null)
     return () => {
       alive = false
     }
@@ -160,6 +158,8 @@ export function useChat(chatId: string | null, onCreated?: (id: string) => void)
       }),
     []
   )
+
+  const fail = useCallback((err: unknown) => setError(errorMessage(err)), [])
 
   const streaming = chat?.messages.some((m) => m.status === 'streaming') ?? false
   // Waiting only counts until an assistant message (of any status) follows the last user turn.
@@ -188,7 +188,7 @@ export function useChat(chatId: string | null, onCreated?: (id: string) => void)
         return id
       } catch (err) {
         setAwaitingReply(false)
-        setError(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '') : String(err))
+        setError(errorMessage(err))
         return null
       }
     },
@@ -202,7 +202,10 @@ export function useChat(chatId: string | null, onCreated?: (id: string) => void)
   const retry = useCallback(() => {
     if (idRef.current) {
       setAwaitingReply(true)
-      void api.chats.retry(idRef.current)
+      api.chats.retry(idRef.current).catch((err: unknown) => {
+        setAwaitingReply(false)
+        fail(err)
+      })
     }
   }, [])
 
@@ -212,18 +215,18 @@ export function useChat(chatId: string | null, onCreated?: (id: string) => void)
     try {
       await api.chats.compact(idRef.current, instructions)
     } catch (err) {
-      setError(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '') : String(err))
+      fail(err)
     }
   }, [])
 
   const queue = useCallback((text: string) => {
-    if (idRef.current) void api.chats.queue(idRef.current, text)
+    if (idRef.current) api.chats.queue(idRef.current, text).catch(fail)
   }, [])
   const steer = useCallback((id: string) => {
-    if (idRef.current) void api.chats.steer(idRef.current, id)
+    if (idRef.current) api.chats.steer(idRef.current, id).catch(fail)
   }, [])
   const unqueue = useCallback((id: string) => {
-    if (idRef.current) void api.chats.unqueue(idRef.current, id)
+    if (idRef.current) api.chats.unqueue(idRef.current, id).catch(fail)
   }, [])
 
   return { chat, busy: streaming || waiting || compacting, compacting, approval, send, compact, stop, retry, error, queued, queue, steer, unqueue }

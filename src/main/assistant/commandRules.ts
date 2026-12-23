@@ -48,22 +48,30 @@ const SUBCOMMAND_PROGRAMS = new Set(['git', 'npm', 'npx', 'pnpm', 'yarn', 'pip',
 /** Commands that change the folder later relative paths start from. */
 const MOVES = new Set(['set-location', 'push-location', 'pop-location'])
 
+/** Any prefix of -Recurse PowerShell accepts: -r, -Rec, -Recurse. */
+const RECURSE = String.raw`\s-r(e(c(u(r(s(e)?)?)?)?)?)?\b`
+
+/** A drive, the Windows, Program Files or Users folder, or a home folder, however it's written: C:\, C:/, C:\*, C:\Users\me, ~\*, $env:USERPROFILE. */
+const WHOLE = String.raw`["']?([a-z]:([\\/]+(windows|programdata|program files( \(x86\))?|users([\\/]+[^\\/\s"'*]+)?))?|~|\$home|\$\{?env:(userprofile|systemdrive|systemroot)\}?|%(userprofile|systemdrive|systemroot)%)[\\/]*(\*(\.\*)?)?["']?(?=[\s;,|&)]|$)`
+
+/** One of Windows' own programs, by name or by its full path, with or without .exe. */
+const systemProgram = (name: string, then = ''): RegExp => new RegExp(String.raw`(^|[\s;&|(]|(system32|syswow64)[\\/]+)${name}(\.exe|\.com)?(?![\w.-])["']?${then}`, 'i')
+
 /**
  * Commands that are never run without asking, whatever the rules say: they can
  * wipe a disk, the system, or a whole folder tree (Hermes keeps a list like this).
  */
-/** Any prefix of -Recurse PowerShell accepts: -r, -Rec, -Recurse. */
-const RECURSE = String.raw`\s-r(e(c(u(r(s(e)?)?)?)?)?)?\b`
-
 const HARDLINE: { pattern: RegExp; why: string }[] = [
-  { pattern: /(^|[\s;&|])(format|format\.com)\s+[a-z]:/i, why: 'formats a drive' },
-  { pattern: /(^|[\s;&|])diskpart\b/i, why: 'partitions disks' },
-  { pattern: /(^|[\s;&|])(shutdown|stop-computer|restart-computer)\b/i, why: 'shuts down or restarts the computer' },
-  { pattern: /(^|[\s;&|])reg(\.exe)?\s+delete\s+(hklm|hkey_local_machine)/i, why: 'deletes system registry keys' },
-  { pattern: /(^|[\s;&|])(bcdedit|vssadmin\s+delete|cipher\s+\/w)/i, why: 'changes boot settings or wipes data' },
-  { pattern: /(^|[\s;&|])rm\s+-[a-z]*r[a-z]*\s+(\/|~|\$home)(\s|$)/i, why: 'deletes a whole drive or home folder' },
+  { pattern: systemProgram('format', String.raw`\s+[a-z]:`), why: 'formats a drive' },
+  { pattern: systemProgram('diskpart'), why: 'partitions disks' },
+  { pattern: systemProgram('(shutdown|stop-computer|restart-computer)'), why: 'shuts down or restarts the computer' },
+  { pattern: systemProgram('reg', String.raw`\s+delete\s+["']?(hklm|hkey_local_machine)`), why: 'deletes system registry keys' },
+  { pattern: systemProgram('bcdedit'), why: 'changes boot settings or wipes data' },
+  { pattern: systemProgram('vssadmin', String.raw`\s+delete`), why: 'changes boot settings or wipes data' },
+  { pattern: systemProgram('cipher', String.raw`\s+\/w`), why: 'changes boot settings or wipes data' },
+  { pattern: new RegExp(String.raw`(^|[\s;&|])rm\s+-[a-z]*r[a-z]*\s+(.*\s)?(["']?\/\*?["']?(\s|$)|${WHOLE})`, 'i'), why: 'deletes a whole drive or home folder' },
   {
-    pattern: new RegExp(String.raw`(^|[\s;&|])(remove-item|rm|ri|del|erase|rd|rmdir)\b(?=.*(${RECURSE}|\/s\b)).*\s("|')?([a-z]:\\?|~|\$home|\$env:userprofile|%userprofile%)("|')?(\s|$)`, 'i'),
+    pattern: new RegExp(String.raw`(^|[\s;&|])(remove-item|rm|ri|del|erase|rd|rmdir)\b(?=.*(${RECURSE}|\/s\b)).*[\s,:]${WHOLE}`, 'i'),
     why: 'deletes a whole drive or home folder'
   }
 ]

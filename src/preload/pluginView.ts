@@ -13,6 +13,8 @@ function subscribe(channel: string, listener: Listener): () => void {
 
 contextBridge.exposeInMainWorld('llamarunView', {
   platform: process.platform,
+  // Passed by src/main/locale.ts. (Not a shared module: a sandboxed preload must be a single file.)
+  locale: process.argv.find((arg) => arg.startsWith('--llamarun-locale='))?.split('=')[1],
   init: () => ipcRenderer.invoke('pluginView:init'),
   /** Send an event to the plugin; resolves with the handler's return value. */
   send: (event: string, payload?: unknown, handler?: string) => ipcRenderer.invoke('pluginView:event', event, payload, handler),

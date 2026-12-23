@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
+from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -32,6 +34,9 @@ SERVERS: Dict[str, Tuple[str, List[List[str]]]] = {
 ROOT_MARKERS = ("package.json", "tsconfig.json", "pyproject.toml", "setup.py", "Cargo.toml", "go.mod", ".git")
 #: The default of the ``wait_seconds`` setting (plugin.json, SDK 1.8).
 WAIT_SECONDS = 8
+MAX_REPORTED = 20
+#: How the results of edit_file and write_file begin: the file's full path follows.
+CHANGED = re.compile(r"(?:Edited|Wrote \d+ bytes to) (.+)")
 
 
 def wait_seconds() -> float:
@@ -39,7 +44,19 @@ def wait_seconds() -> float:
         return max(2.0, min(30.0, float(llamarun.settings.get("wait_seconds", WAIT_SECONDS))))
     except (TypeError, ValueError):
         return float(WAIT_SECONDS)
-MAX_REPORTED = 20
+
+
+def changed_file(argument: str, result: str) -> Optional[Path]:
+    """The file a tool call changed. Its argument may be relative to a folder only the app knows; the result names it in full."""
+    path = Path(argument)
+    named = CHANGED.match(result)
+    if not path.is_absolute() and named:
+        # "Edited C:\\My work\\a.ts (2 replacements).": a path may hold spaces and brackets itself.
+        rest = named.group(1)
+        while rest and not Path(rest).is_file():
+            rest = rest.rpartition(" (")[0]
+        path = Path(rest)
+    return path if path.is_absolute() and path.is_file() else None
 
 
 def project_root(path: Path) -> Path:
@@ -67,7 +84,8 @@ def format_diagnostics(path: str, items: List[dict]) -> str:
     lines = []
     for d in errors[:MAX_REPORTED]:
         start = d.get("range", {}).get("start", {})
-        lines.append(f"{Path(path).name}:{start.get('line', 0) + 1}:{start.get('character', 0) + 1}: {d.get('message', '').splitlines()[0]}")
+        message = (d.get("message") or "").strip().partition("\n")[0].rstrip()
+        lines.append(f"{Path(path).name}:{start.get('line', 0) + 1}:{start.get('character', 0) + 1}: {message or 'error'}")
     more = f" (and {len(errors) - MAX_REPORTED} more)" if len(errors) > MAX_REPORTED else ""
     return f"Language server found {len(errors)} error(s){more}:\n" + "\n".join(lines)
 
@@ -119,8 +137,11 @@ class Server:
                     break
                 if line.lower().startswith(b"content-length:"):
                     length = int(line.split(b":")[1])
-            msg = json.loads(out.read(length) or b"{}")
-            if "id" in msg and msg["id"] in self.pending:
+            try:
+                msg = json.loads(out.read(length) or b"{}")
+            except ValueError:
+                continue
+            if "method" not in msg and msg.get("id") in self.pending:
                 self.pending.pop(msg["id"]).set()
             elif msg.get("method") == "textDocument/publishDiagnostics":
                 params = msg.get("params", {})
@@ -129,7 +150,7 @@ class Server:
                 self.empty[uri] = not isinstance(params.get("diagnostics"), list)
                 self.diagnostics[uri] = params.get("diagnostics") or []
                 self.updated[uri] = time.time()
-            elif "id" in msg and "method" in msg:
+            elif "id" in msg:
                 # Requests from the server (workspace/configuration and the like): answer with nothing.
                 self._send({"jsonrpc": "2.0", "id": msg["id"], "result": None})
 
@@ -170,7 +191,8 @@ class Server:
 class LspDiagnostics(llamarun.Plugin):
     def on_load(self) -> None:
         self.servers: Dict[Tuple[str, str], Server] = {}
-        self.missing: set = set()
+        # One edit at a time per server: Llama Run runs a round's tool calls together.
+        self.locks: Dict[Tuple[str, str], threading.Lock] = defaultdict(threading.Lock)
 
     def on_unload(self) -> None:
         for s in self.servers.values():
@@ -180,15 +202,8 @@ class LspDiagnostics(llamarun.Plugin):
     def on_after_tool_call(self, result: llamarun.ToolCallResult) -> Optional[str]:
         if result.tool not in ("edit_file", "write_file") or result.is_error:
             return None
-        raw = str(result.arguments.get("path", ""))
-        # The result names the absolute path ("Edited C:\\...\\a.ts" / "Wrote N bytes to C:\\...").
-        path = Path(raw)
-        if not path.is_absolute():
-            for word in result.result.replace("(", " ").split():
-                if word.lower().endswith(path.suffix.lower()) and Path(word).is_absolute():
-                    path = Path(word)
-                    break
-        if not path.is_absolute() or not path.exists():
+        path = changed_file(str(result.arguments.get("path", "")), result.result)
+        if path is None:
             return None
         ext = path.suffix.lower()
         cmd = find_server(ext)
@@ -197,15 +212,17 @@ class LspDiagnostics(llamarun.Plugin):
         root = project_root(path)
         key = (cmd[0], str(root))
         try:
-            server = self.servers.get(key)
-            if server is None or server.proc.poll() is not None:
-                server = Server(cmd, root)
-                self.servers[key] = server
-            items = server.check(path, SERVERS[ext][0])
+            with self.locks[key]:
+                server = self.servers.get(key)
+                if server is None or server.proc.poll() is not None:
+                    server = Server(cmd, root)
+                    self.servers[key] = server
+                items = server.check(path, SERVERS[ext][0])
+                outcome = server.last
             # Late or empty answers count as failures, so Llama Run can give the server longer (wait_seconds).
-            if server.last == "timeout":
+            if outcome == "timeout":
                 llamarun.app.report_failure("LspTimeout", f"{cmd[0]} sent nothing within {wait_seconds():g} s")
-            elif server.last == "empty":
+            elif outcome == "empty":
                 llamarun.app.report_failure("LspEmptyResult", f"{cmd[0]} answered without diagnostics")
             return format_diagnostics(str(path), items) or None
         except Exception as exc:  # noqa: BLE001 - a broken server must not break the chat

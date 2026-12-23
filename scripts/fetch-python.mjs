@@ -106,7 +106,7 @@ async function fetchPython() {
  * Installs PACKAGES into the bundled interpreter's site-packages, once per list.
  * The host's own build runs pip; another architecture's gets its wheels through
  * the host's bundled pip with --platform. A package that can't be installed is
- * reported and skipped, so the build still has Python.
+ * reported and skipped, so the build still has Python; the next run tries again.
  */
 function installPackages() {
   const packagesStamp = join(dest, '.llamarun-packages')
@@ -134,7 +134,10 @@ function installPackages() {
     const run = spawnSync(python, [...base, '--disable-pip-version-check', '--no-warn-script-location', '--quiet', pkg], { stdio: 'inherit' })
     if (run.status !== 0) failed.push(pkg)
   }
-  if (failed.length) console.warn(`[fetch-python] could not install: ${failed.join(', ')}`)
-  else console.log(`[fetch-python] installed ${list}`)
+  if (failed.length) {
+    console.warn(`[fetch-python] could not install: ${failed.join(', ')}`)
+    return
+  }
+  console.log(`[fetch-python] installed ${list}`)
   writeFileSync(packagesStamp, list)
 }

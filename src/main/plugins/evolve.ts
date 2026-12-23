@@ -375,18 +375,26 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string, signal?: A
     const previous = before.version
     // The new version is watched for its whole life: the first time it reaches past what the old one could, it's stopped.
     await armVersion(p.id, version, previous, p.folder, args.allow ?? [])
+    const putBack = (): Promise<PluginInfo | undefined> =>
+      pluginHost.swap(p.id, async () => {
+        await replaceFolder(p.folder, versionFolder(p.id, previous))
+        if (requirementsChanged) await installRequirements(p.folder)
+      })
     let info: PluginInfo | undefined
     let installError: string | undefined
+    let kept = false
     try {
       info = await pluginHost.swap(p.id, async () => {
         // Still the version the copy was made from: an update that landed meanwhile isn't overwritten.
         if (readManifest(p.folder).version !== before.version) throw new MovedOn(`${p.name} changed to ${readManifest(p.folder).version} while this change was being checked, so it wasn't applied.`)
-        backupVersion(p.id, p.folder)
-        replaceFolder(p.folder, staging)
+        await backupVersion(p.id, p.folder)
+        kept = true
+        await replaceFolder(p.folder, staging)
         if (requirementsChanged) await installRequirements(p.folder)
       })
     } catch (err) {
       if (err instanceof MovedOn) throw err
+      if (!kept) throw new Error(`${p.name} ${previous} couldn't be saved to go back to (${(err as Error).message}), so nothing was changed.`)
       // Its packages didn't install (say): the version it replaced comes back below.
       installError = (err as Error).message
     }
@@ -396,10 +404,7 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string, signal?: A
     }
     if (installError || failed(info)) {
       const why = installError ?? info?.error ?? info?.state ?? 'it disappeared'
-      await pluginHost.swap(p.id, async () => {
-        replaceFolder(p.folder, versionFolder(p.id, previous))
-        if (requirementsChanged) await installRequirements(p.folder)
-      })
+      await putBack()
       return `Version ${version} didn't load (${why}), so ${previous} was put back automatically. Read the error, fix it and call plugin_evolve again.`
     }
     setOrigin(p.id, { version, evolved: { at: Date.now(), goal: args.goal.trim() } })
@@ -410,10 +415,7 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string, signal?: A
         .then((r) => !r.isError && (r.content as { type?: string; text?: string }[]).some((c) => c.type !== 'text' || isResult(c.text)))
         .catch(() => false)
       if (!ok) {
-        await pluginHost.swap(p.id, async () => {
-          replaceFolder(p.folder, versionFolder(p.id, previous))
-          if (requirementsChanged) await installRequirements(p.folder)
-        })
+        await putBack()
         setOrigin(p.id, { version: previous })
         return `Version ${version} loaded but ${args.rerun.tool} still didn't return a result, so ${previous} was put back.`
       }
@@ -423,12 +425,12 @@ export async function evolvePlugin(args: EvolveArgs, chatId?: string, signal?: A
     const what = args.goal.trim()
     recordChange(p.id, { at: Date.now(), version, previous, what, by: mode })
     // The ledger: the user's own words for a change they asked for in chat, and how much the plugin has been patched.
-    const { recordAsk, recordPatch } = await import('./ledger')
+    const { recordAsk, recordPatch, recordRegenerated } = await import('./ledger')
     if (mode === 'chat' && chatId) {
       const lastTyped = [...(repairChat()?.get(chatId)?.messages ?? [])].reverse().find((m) => m.role === 'user' && !m.via && !m.hook && !m.skill && !m.attachments?.length)
       if (lastTyped) recordAsk(p.id, lastTyped.content, chatId)
     }
-    if (args.regenerate) (await import('./ledger')).recordRegenerated(p.id, changes.reduce((n, c) => n + (c.after ?? '').split('\n').length, 0))
+    if (args.regenerate) recordRegenerated(p.id, changes.reduce((n, c) => n + (c.after ?? '').split('\n').length, 0))
     const changedLines = changes.reduce((n, c) => n + (c.before === null || c.after === null ? (c.before ?? c.after ?? '').split('\n').length : unifiedDiff(c.before, c.after).split('\n').filter((l) => /^[+-]/.test(l)).length), 0)
     const totalLines = changes.reduce((n, c) => n + (c.before ?? '').split('\n').length, 0)
     if (!args.regenerate) recordPatch(p.id, changedLines, totalLines)
@@ -456,8 +458,8 @@ export async function rollbackPlugin(id: string, version: string): Promise<Plugi
   try {
     cpSync(versionFolder(p.id, version), staging, { recursive: true })
     return await pluginHost.swap(p.id, async () => {
-      backupVersion(p.id, p.folder)
-      replaceFolder(p.folder, staging)
+      await backupVersion(p.id, p.folder)
+      await replaceFolder(p.folder, staging)
       // A kept copy with its packages brings them back as they were; otherwise they're installed again.
       if (!hasDeps(staging)) await installRequirements(p.folder)
       setOrigin(p.id, { version })

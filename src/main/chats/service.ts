@@ -59,7 +59,7 @@ import { chatStore, titleFrom } from './store'
 import { draftLabel } from '@shared/toolDraft'
 import { EXIT_PLAN, exitPlanTool, runExitPlan } from '../assistant/exitPlan'
 
-const FLUSH_MS = 16
+const FLUSH_MS = 32
 /** Most of the older conversation one compaction reads (tokens), however large the model's window. */
 const COMPACT_INPUT_TOKENS = 300_000
 /** Requests per chat the usage view shows. */
@@ -297,50 +297,46 @@ export function chatTools(options: ChatToolOptions = {}): ToolBridge | undefined
     // A background sub-agent's edits go in its own change list (its own Undo); the rest in the reply's.
     const messageId = scope?.changes ?? options.messageId
     const inScope: ToolBridge['call'] = (n, a, s) => hooked(n, a, scope?.changes ? { ...s, changes: scope.changes } : s)
-    return name === TOOL_SEARCH && search
-      ? runSearch(args)
-      : !reachable().some((t) => t.name === name)
-      ? Promise.resolve({ content: [{ type: 'text', text: `${name} is not available in this chat${planNow() ? ' while plan mode is on' : ''}.` }], isError: true })
-      : !runnable(name)
-      ? Promise.resolve({ content: [{ type: 'text', text: waitsForPlan(name) }], isError: true })
-      : name === EXIT_PLAN && options.chatId
-      ? runExitPlan(args, options.chatId, () => chatService.setPlan(options.chatId!, false), signal)
-      : isBuiltinTool(name)
-      ? callBuiltinTool(name, args, { chatId: options.chatId, messageId, project: options.project, signal })
-      : options.computer && isComputerTool(name)
-        ? computer.call(name, args, { chatId: options.chatId, screenshots: options.computer.screenshots, signal })
-        : fromPlugins.has(name)
-          ? pluginHost.callModelTool(name, args, { chatId: options.chatId, signal })
-          : name === RUN_CODE
-            ? runCode(args, { tools: reachable().filter((t) => t.name !== RUN_CODE), call: inScope }, { chatId: options.chatId, project: options.project, signal })
-            : name === BUNDLE_INSTALL
-              ? runBundleInstall(args, options.chatId, { addMcpServer: (s) => mcp.saveServer(s), removeMcpServer: (n) => mcp.remove(n) }, signal)
-              : options.chatId && appTools.has(options.chatId, name)
-              ? appTools.call(options.chatId, name, args, signal)
-              : SESSION_TOOLS.includes(name) && options.sessions && options.model && options.chatId
-              ? cloudGate(name, args, options.chatId, planNow, signal, () => callSession(name, args, {
-                    chatId: options.chatId!,
-                    parentMessageId: options.messageId ?? '',
-                    model: options.model!,
-                    models: knownModels,
-                    plan: planNow(),
-                    host: sessionHost,
-                    limits: options.limits
-                  }))
-              : AGENT_TOOLS.includes(name) && options.model && options.chatId
-              ? cloudGate(name, args, options.chatId, planNow, signal, () => agents.call(name, args, {
-                  chatId: options.chatId!,
-                  parentMessageId: options.messageId ?? '',
-                  bridge: { tools: current().filter((t) => !AGENT_TOOLS.includes(t.name)), call: hooked, sequential: (n) => isComputerTool(n) || n === RUN_CODE },
-                  model: options.model!,
-                  signal: options.signal,
-                  readOnly: planNow(),
-                  generate,
-                  optionsFor: (model) => agentOptions(model, model === options.model ? options.thinking : undefined),
-                  models: knownModels,
-                  limits: options.limits
-                }))
-              : (load([name]), mcp.callTool(name, args, mcpBound.get(name)))
+    const refuse = (text: string): Promise<McpToolResult> => Promise.resolve({ content: [{ type: 'text', text }], isError: true })
+    if (name === TOOL_SEARCH && search) return runSearch(args)
+    if (!reachable().some((t) => t.name === name)) return refuse(`${name} is not available in this chat${planNow() ? ' while plan mode is on' : ''}.`)
+    if (!runnable(name)) return refuse(waitsForPlan(name))
+    if (name === EXIT_PLAN && options.chatId) return runExitPlan(args, options.chatId, () => chatService.setPlan(options.chatId!, false), signal)
+    if (isBuiltinTool(name)) return callBuiltinTool(name, args, { chatId: options.chatId, messageId, project: options.project, signal })
+    if (options.computer && isComputerTool(name)) return computer.call(name, args, { chatId: options.chatId, screenshots: options.computer.screenshots, signal })
+    if (fromPlugins.has(name)) return pluginHost.callModelTool(name, args, { chatId: options.chatId, signal })
+    if (name === RUN_CODE) {
+      return runCode(args, { tools: reachable().filter((t) => t.name !== RUN_CODE), call: inScope }, { chatId: options.chatId, project: options.project, signal })
+    }
+    if (name === BUNDLE_INSTALL) {
+      return runBundleInstall(args, options.chatId, { addMcpServer: (s) => mcp.saveServer(s), removeMcpServer: (n) => mcp.remove(n) }, signal)
+    }
+    if (options.chatId && appTools.has(options.chatId, name)) return appTools.call(options.chatId, name, args, signal)
+    if (SESSION_TOOLS.includes(name) && options.sessions && options.model && options.chatId) {
+      const { chatId, model, limits } = options
+      return cloudGate(name, args, chatId, planNow, signal, () =>
+        callSession(name, args, { chatId, parentMessageId: options.messageId ?? '', model, models: knownModels, plan: planNow(), host: sessionHost, limits })
+      )
+    }
+    if (AGENT_TOOLS.includes(name) && options.model && options.chatId) {
+      const { chatId, model } = options
+      return cloudGate(name, args, chatId, planNow, signal, () =>
+        agents.call(name, args, {
+          chatId,
+          parentMessageId: options.messageId ?? '',
+          bridge: { tools: current().filter((t) => !AGENT_TOOLS.includes(t.name)), call: hooked, sequential: (n) => isComputerTool(n) || n === RUN_CODE },
+          model,
+          signal: options.signal,
+          readOnly: planNow(),
+          generate,
+          optionsFor: (m) => agentOptions(m, m === model ? options.thinking : undefined),
+          models: knownModels,
+          limits: options.limits
+        })
+      )
+    }
+    load([name])
+    return mcp.callTool(name, args, mcpBound.get(name), signal)
   }
   // Long results go to a file with a preview, where read_file can page through them (not for scripts: they get it all).
   // Llama Run's own read_file: a plugin's tool of that name can't open the local file the preview points to.
@@ -654,11 +650,16 @@ export function wantsShell(chat: Pick<Chat, 'installer'>, text: string): boolean
 /** Model ids from the last catalog read, for agent_run's model list. */
 let knownModels: string[] = []
 
+/** Every model there is. A cloud model's own details never wait for Ollama to answer. */
+async function allModels(waitForLocal: boolean): Promise<ModelInfo[]> {
+  const catalog = await modelCatalog({ waitForLocal }).catch(() => null)
+  const all = catalog?.groups.flatMap((g) => g.models) ?? []
+  if (all.length) knownModels = all.map((m) => m.id)
+  return all
+}
+
 export async function modelInfo(model: string): Promise<ModelInfo | undefined> {
-  const catalog = await modelCatalog().catch(() => null)
-  const all = catalog?.groups.flatMap((g) => g.models)
-  if (all?.length) knownModels = all.map((m) => m.id)
-  return all?.find((m) => m.id === model)
+  return (await allModels(!isCloudModel(model))).find((m) => m.id === model)
 }
 
 /** What a sub-agent's requests carry for its model: as a chat turn's (context size, vision, thinking). */
@@ -673,9 +674,14 @@ async function agentOptions(model: string, thinking: ThinkingChoice | undefined)
   }
 }
 
-/** The context window this model gets (its own size, or the user's override). */
+/** The context window each of these models gets (its own size, or the user's override). */
+export async function contextsFor(models: string[]): Promise<ModelContextInfo[]> {
+  const all = await allModels(!models.every(isCloudModel))
+  return models.map((model) => contextWindowFor(model, all.find((m) => m.id === model), settings.all))
+}
+
 export async function contextFor(model: string): Promise<ModelContextInfo> {
-  return contextWindowFor(model, await modelInfo(model), settings.all)
+  return (await contextsFor([model]))[0]
 }
 
 /**
@@ -741,30 +747,29 @@ class ChatService extends EventEmitter<{
     return chatStore.create(model || settings.get('selectedModel'), ephemeral)
   }
 
-  rename(id: string, title: string): void {
+  /** Changes one of a chat's settings and tells its windows. The chat keeps its place in the list. */
+  private change(id: string, edit: (chat: Chat) => void): void {
     const chat = chatStore.get(id)
     if (!chat) return
-    chat.title = title.trim() || chat.title
+    edit(chat)
     chatStore.save(chat, false)
     this.emit('event', { type: 'chat', chat })
   }
 
+  rename(id: string, title: string): void {
+    this.change(id, (chat) => (chat.title = title.trim() || chat.title))
+  }
+
   setModel(id: string, model: string): void {
-    const chat = chatStore.get(id)
-    if (!chat) return
-    chat.model = model
-    chatStore.save(chat, false)
-    this.emit('event', { type: 'chat', chat })
+    this.change(id, (chat) => (chat.model = model))
   }
 
   /** How hard the model thinks in this chat; undefined goes back to the model's default. */
   setThinking(id: string, thinking: ThinkingChoice | undefined): void {
-    const chat = chatStore.get(id)
-    if (!chat) return
-    if (thinking) chat.thinking = thinking
-    else delete chat.thinking
-    chatStore.save(chat, false)
-    this.emit('event', { type: 'chat', chat })
+    this.change(id, (chat) => {
+      if (thinking) chat.thinking = thinking
+      else delete chat.thinking
+    })
   }
 
   /** The folder the chat works in; its instruction file joins the prompt from the next turn. */
@@ -777,27 +782,22 @@ class ChatService extends EventEmitter<{
     refreshPrompt(id)
     chatStore.save(chat)
     this.emit('event', { type: 'chat', chat })
-    this.emit('changed', this.list())
   }
 
   setPlan(id: string, plan: boolean): void {
-    const chat = chatStore.get(id)
-    if (!chat) return
-    if (plan) chat.plan = true
-    else delete chat.plan
-    chatStore.save(chat, false)
-    this.emit('event', { type: 'chat', chat })
+    this.change(id, (chat) => {
+      if (plan) chat.plan = true
+      else delete chat.plan
+    })
   }
 
   /** Manual or Accept edits, picked in the chat box; picking one leaves plan mode. */
   setPermissionMode(id: string, mode: PermissionMode): void {
-    const chat = chatStore.get(id)
-    if (!chat) return
-    if (mode === 'accept-edits') chat.permissionMode = mode
-    else delete chat.permissionMode
-    delete chat.plan
-    chatStore.save(chat, false)
-    this.emit('event', { type: 'chat', chat })
+    this.change(id, (chat) => {
+      if (mode === 'accept-edits') chat.permissionMode = mode
+      else delete chat.permissionMode
+      delete chat.plan
+    })
   }
 
   delete(id: string): void {
@@ -1136,8 +1136,7 @@ class ChatService extends EventEmitter<{
     if (plan) return this.planCommand(chatId, plan[1]?.trim() ?? '', model, thinking, setup)
     const command = !attachments?.length ? pluginHost.matchCommand(text) : null
     if (command) {
-      analytics.track('plugin_command_used')
-      return this.runCommand(chatId, text, command, model)
+      return this.runCommand(chatId, text, command, model).chatId
     }
     const skill = await this.slashSkill(text)
     if (skill) return this.start(chatId, text.trim(), { model, attachments, thinking, setup, skill }).chatId
@@ -1233,32 +1232,17 @@ class ChatService extends EventEmitter<{
     }
   }
 
-  /** A typed "/command args" a plugin registered: the plugin answers instead of a model. */
   /** A plugin's /command, waiting for its reply (for the phone bots); null when no plugin has it. */
   async pluginCommand(chatId: string | null, text: string): Promise<{ chatId: string; reply: string | null } | null> {
     const command = pluginHost.matchCommand(text)
     if (!command) return null
-    const chat = (chatId ? chatStore.get(chatId) : undefined) ?? this.create()
-    const user: ChatMessage = { id: randomUUID(), role: 'user', content: text.trim(), status: 'done', createdAt: Date.now() }
-    if (!chat.messages.length) chat.title = titleFrom(text)
-    chat.messages.push(user)
-    chatStore.save(chat)
-    this.emit('event', { type: 'chat', chat })
-    const args = text.trim().slice(command.name.length + 1).trim()
-    const name = pluginHost.pluginName(command.plugin)
-    analytics.track('plugin_command_used')
-    try {
-      const reply = await pluginHost.runCommand(command.plugin, command.name, args, chat.id)
-      if (reply) this.post(chat.id, reply, name, undefined, !pluginHost.mayReachNetwork(command.plugin))
-      return { chatId: chat.id, reply }
-    } catch (err) {
-      const message = `/${command.name} failed: ${(err as Error).message}`
-      this.post(chat.id, `**${message}**`, name, undefined, !pluginHost.mayReachNetwork(command.plugin))
-      return { chatId: chat.id, reply: message }
-    }
+    const run = this.runCommand(chatId, text, command)
+    return { chatId: run.chatId, reply: await run.reply }
   }
 
-  private runCommand(chatId: string | null, text: string, command: { plugin: string; name: string }, model?: string): string {
+  /** A typed "/command args" a plugin registered: the plugin answers in the chat instead of a model. `reply` is what it said, or how it failed. */
+  private runCommand(chatId: string | null, text: string, command: { plugin: string; name: string }, model?: string): { chatId: string; reply: Promise<string | null> } {
+    analytics.track('plugin_command_used')
     const chat = (chatId ? chatStore.get(chatId) : undefined) ?? this.create(model)
     const user: ChatMessage = { id: randomUUID(), role: 'user', content: text.trim(), status: 'done', createdAt: Date.now() }
     if (!chat.messages.length) chat.title = titleFrom(text)
@@ -1267,13 +1251,18 @@ class ChatService extends EventEmitter<{
     this.emit('event', { type: 'chat', chat })
     const args = text.trim().slice(command.name.length + 1).trim()
     const name = pluginHost.pluginName(command.plugin)
-    void pluginHost
-      .runCommand(command.plugin, command.name, args, chat.id)
-      .then((reply) => {
-        if (reply) this.post(chat.id, reply, name, undefined, !pluginHost.mayReachNetwork(command.plugin))
-      })
-      .catch((err) => this.post(chat.id, `**/${command.name} failed:** ${(err as Error).message}`, name, undefined, !pluginHost.mayReachNetwork(command.plugin)))
-    return chat.id
+    const say = (body: string): unknown => this.post(chat.id, body, name, undefined, !pluginHost.mayReachNetwork(command.plugin))
+    const reply = pluginHost.runCommand(command.plugin, command.name, args, chat.id).then(
+      (answer) => {
+        if (answer) say(answer)
+        return answer
+      },
+      (err: Error) => {
+        say(`**/${command.name} failed:** ${err.message}`)
+        return `/${command.name} failed: ${err.message}`
+      }
+    )
+    return { chatId: chat.id, reply }
   }
 
   /** How full the model's context window is for this chat (or an empty one). */
@@ -1309,6 +1298,8 @@ class ChatService extends EventEmitter<{
     } finally {
       this.running.delete(chatId)
       this.emit('changed', this.list())
+      // What was typed meanwhile goes now, unless the user stopped this.
+      if (!controller.signal.aborted) setImmediate(() => this.sendQueued(chatId))
     }
   }
 
@@ -1463,7 +1454,7 @@ class ChatService extends EventEmitter<{
     const value = text.trim()
     if (!value) return
     if (!this.running.has(chatId)) {
-      void this.send(chatId, value)
+      void this.send(chatId, value).catch(() => {})
       return
     }
     this.setQueue(chatId, [...(this.queued.get(chatId) ?? []), { id: randomUUID(), text: value }])
@@ -1475,7 +1466,7 @@ class ChatService extends EventEmitter<{
     if (!this.running.has(chatId)) {
       const item = items.find((i) => i.id === id)
       this.setQueue(chatId, items.filter((i) => i.id !== id))
-      if (item) void this.send(chatId, item.text)
+      if (item) void this.send(chatId, item.text).catch(() => {})
       return
     }
     this.setQueue(chatId, items.map((i) => (i.id === id ? { ...i, steer: true } : i)))
@@ -1507,16 +1498,16 @@ class ChatService extends EventEmitter<{
    * Stop hooks after a reply (the user's hooks.json and plugins' on_stop): one
    * that answers sends its text back as the next message, so the model carries
    * on (up to 3 times in a row, like Claude Code's stop_hook_active guard).
-   * Otherwise anything queued is sent.
+   * Otherwise anything queued is sent. The hook's message keeps to the limits of the turn it follows.
    */
-  private async stopHooks(chat: Chat, user: ChatMessage): Promise<void> {
+  private async stopHooks(chat: Chat, user: ChatMessage, limits: TurnLimits): Promise<void> {
     if (pluginHost.hasStopHooks()) {
       let streak = 0
       for (let i = chat.messages.length - 2; i >= 0 && chat.messages[i].role === 'user' && chat.messages[i].hook === 'Stop'; i -= 2) streak++
       const reply = chat.messages[chat.messages.length - 1]
       const outcome = await pluginHost.replyStopped({ chatId: chat.id, cwd: validProject(chat.project) ?? skillWorkspace() }, reply?.role === 'assistant' ? reply.content : '', Boolean(user.hook)).catch(() => null)
       if (outcome && streak < 3 && !this.running.has(chat.id)) {
-        this.start(chat.id, outcome.text, { hook: 'Stop' })
+        this.start(chat.id, outcome.text, { hook: 'Stop', limits })
         return
       }
     }
@@ -1897,7 +1888,7 @@ class ChatService extends EventEmitter<{
       if (reviewing && typed && assistant.status === 'done' && toolCalls >= (settings.get('reviewMinToolCalls') || 6)) void this.review(chat, assistant, assistant.model || chat.model)
       // Steers the reply never got to (it answered without another tool round) go as the next message, with the rest.
       if (this.queued.get(chat.id)?.length) this.setQueue(chat.id, (this.queued.get(chat.id) ?? []).map((i) => ({ id: i.id, text: i.text })))
-      if (assistant.status === 'done' && typed && !turn?.routine) void this.stopHooks(chat, user)
+      if (assistant.status === 'done' && typed && !turn?.routine) void this.stopHooks(chat, user, limits)
       else if (assistant.status !== 'cancelled') setImmediate(() => this.sendQueued(chat.id))
     }
     return { ...assistant }
@@ -1958,3 +1949,7 @@ const sessionHost: SessionHost = {
   }
 }
 agents.on('finished', (chatId) => chatService.agentFinished(chatId))
+// An agent that outlived its reply may have kept the computer; other chats can have it now.
+agents.on('idle', (chatId) => {
+  if (!chatService.isRunning(chatId)) computer.endTurn(chatId)
+})

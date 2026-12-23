@@ -26,6 +26,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import argparse  # noqa: E402
+import atexit  # noqa: E402
 import concurrent.futures  # noqa: E402
 import importlib  # noqa: E402
 import json  # noqa: E402
@@ -78,11 +79,18 @@ class JsonRpcPeer:
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=16, thread_name_prefix="llamarun")
         self.closed = threading.Event()
 
-    def _send(self, message: dict) -> None:
-        data = json.dumps(message, ensure_ascii=False, default=str)
+    @staticmethod
+    def _encode(message: dict) -> str:
+        # Plain ASCII: half an emoji (text cut in the middle of one) can't be written as UTF-8.
+        return json.dumps(message, default=str) + "\n"
+
+    def _write(self, line: str) -> None:
         with self._write_lock:
-            self._writer.write(data + "\n")
+            self._writer.write(line)
             self._writer.flush()
+
+    def _send(self, message: dict) -> None:
+        self._write(self._encode(message))
 
     def start(self, method: str, params: dict) -> concurrent.futures.Future:
         """Sends a request; its result arrives on the returned future."""
@@ -162,17 +170,16 @@ class JsonRpcPeer:
         try:
             if handler is None:
                 raise RpcError(f"method not found: {message['method']}", -32601)
-            result = handler(message.get("params") or {})
-            response = {"jsonrpc": "2.0", "id": msg_id, "result": result}
-        except Exception as exc:  # report every failure to the caller
+            response = self._encode({"jsonrpc": "2.0", "id": msg_id, "result": handler(message.get("params") or {})})
+        except Exception as exc:  # report every failure to the caller, a result that isn't JSON included
             code = exc.code if isinstance(exc, RpcError) else -32000
-            response = {
+            response = self._encode({
                 "jsonrpc": "2.0",
                 "id": msg_id,
                 "error": {"code": code, "message": str(exc), "data": traceback.format_exc()},
-            }
+            })
         if msg_id is not None:
-            self._send(response)
+            self._write(response)
 
 
 # ---------------------------------------------------------------------- manifest
@@ -469,86 +476,48 @@ class PluginRunner:
 
     # -- events
 
-    def before_text_generation(self, input_text: str, model: str) -> Optional[dict]:
+    def _hook(self, hook: str, argument: Any, expected: Optional[type] = None) -> Any:
+        """What the plugin's hook method returned. None also when it failed, or returned something other than ``expected``."""
         if self.instance is None:
             return None
-        ctx = TextGenerationContext(input_text=input_text, model=model)
+        method = HOOKS[hook]
         try:
-            returned = self.instance.on_before_text_generation(ctx)
+            returned = getattr(self.instance, method)(argument)
         except Exception:
-            self._report("on_before_text_generation")
+            self._report(method)
             return None
-        if returned is None:
+        if returned is not None and expected is not None and not isinstance(returned, expected):
+            self._log("warning", f"{method} returned {type(returned).__name__}; ignored")
             return None
-        if not isinstance(returned, TextGenerationContext):
-            self._log("warning", f"on_before_text_generation returned {type(returned).__name__}; ignored")
-            return None
-        return asdict(returned)
+        return returned
+
+    def _note(self, hook: str, argument: Any) -> Optional[str]:
+        """The text a hook adds, if any."""
+        returned = self._hook(hook, argument)
+        return None if returned is None else str(returned)[:10000]
+
+    def before_text_generation(self, input_text: str, model: str) -> Optional[dict]:
+        returned = self._hook("before_text_generation", TextGenerationContext(input_text=input_text, model=model), TextGenerationContext)
+        return asdict(returned) if returned else None
 
     def after_text_generation(self, input_text: str, response_text: str, model: str) -> Optional[dict]:
-        if self.instance is None:
-            return None
         result = TextGenerationResult(input_text=input_text, response_text=response_text, model=model)
-        try:
-            returned = self.instance.on_after_text_generation(result)
-        except Exception:
-            self._report("on_after_text_generation")
-            return None
-        if returned is None:
-            return None
-        if not isinstance(returned, TextGenerationResult):
-            self._log("warning", f"on_after_text_generation returned {type(returned).__name__}; ignored")
-            return None
-        return asdict(returned)
+        returned = self._hook("after_text_generation", result, TextGenerationResult)
+        return asdict(returned) if returned else None
 
     def before_tool_call(self, tool: str, arguments: dict, chat_id: str) -> Optional[dict]:
-        if self.instance is None:
-            return None
         ctx = ToolCallContext(tool=tool, arguments=dict(arguments or {}), chat_id=chat_id)
-        try:
-            returned = self.instance.on_before_tool_call(ctx)
-        except Exception:
-            self._report("on_before_tool_call")
-            return None
-        if returned is None:
-            return None
-        if not isinstance(returned, ToolCallContext):
-            self._log("warning", f"on_before_tool_call returned {type(returned).__name__}; ignored")
-            return None
-        return {"block": bool(returned.block), "reason": str(returned.reason or "")}
-
-    def session_start(self, chat_id: str, cwd: str) -> Optional[str]:
-        if self.instance is None:
-            return None
-        try:
-            returned = self.instance.on_session_start(SessionContext(chat_id=chat_id, cwd=cwd))
-        except Exception:
-            self._report("on_session_start")
-            return None
-        return None if returned is None else str(returned)[:10000]
-
-    def stop(self, chat_id: str, cwd: str, response_text: str, again: bool) -> Optional[str]:
-        if self.instance is None:
-            return None
-        try:
-            returned = self.instance.on_stop(StopContext(chat_id=chat_id, cwd=cwd, response_text=response_text, again=again))
-        except Exception:
-            self._report("on_stop")
-            return None
-        return None if returned is None else str(returned)[:10000]
+        returned = self._hook("before_tool_call", ctx, ToolCallContext)
+        return {"block": bool(returned.block), "reason": str(returned.reason or "")} if returned else None
 
     def after_tool_call(self, tool: str, arguments: dict, result: str, chat_id: str, is_error: bool) -> Optional[str]:
-        if self.instance is None:
-            return None
-        call = ToolCallResult(tool=tool, arguments=dict(arguments or {}), result=result, chat_id=chat_id, is_error=is_error)
-        try:
-            returned = self.instance.on_after_tool_call(call)
-        except Exception:
-            self._report("on_after_tool_call")
-            return None
-        if returned is None:
-            return None
-        return str(returned)[:10000]
+        return self._note("after_tool_call", ToolCallResult(tool=tool, arguments=dict(arguments or {}), result=result, chat_id=chat_id, is_error=is_error))
+
+    def session_start(self, chat_id: str, cwd: str) -> Optional[str]:
+        return self._note("session_start", SessionContext(chat_id=chat_id, cwd=cwd))
+
+    def stop(self, chat_id: str, cwd: str, response_text: str, again: bool) -> Optional[str]:
+        return self._note("stop", StopContext(chat_id=chat_id, cwd=cwd, response_text=response_text, again=again))
 
     def custom(self, action: str) -> bool:
         if self.instance is None:
@@ -755,7 +724,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                                        str(p.get("caller") or "")),
         # Who started these (the model, the user) comes back with the app.* calls they make: _rpc.with_origin.
         "tools.call": lambda p: runner.call_tool(str(p.get("name", "")), p.get("arguments") or {}, origin=str(p.get("origin") or "")),
-        "settings.changed": lambda p: list(settings._apply(p.get("values") or {})),
+        "settings.changed": lambda p: list(settings._apply(p.get("values") or {}, int(p.get("number") or 0))),
         "ui.event": runner.ui_event,
         # SDK 1.6: code blocks, buttons, tool cards, status items and attach-menu entries.
         "ui.render_block": lambda p: runner.surface("code block renderer", ui._render_block, p),
@@ -816,4 +785,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    status = main()
+    # Not sys.exit: it waits for calls still running, for ever if one never returns.
+    atexit._run_exitfuncs()
+    sys.stderr.flush()
+    os._exit(status)

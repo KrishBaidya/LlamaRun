@@ -1,4 +1,5 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { cp, readdir, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { PluginVersionInfo } from '@shared/types'
 import { readJson, writeJson } from '../jsonFile'
@@ -18,18 +19,19 @@ const KEEP = 3
 const SKIP = new Set(['__pycache__', '.deps', '.git', '.venv', 'node_modules'])
 const DEPS_SKIP = new Set(['__pycache__'])
 const DEPS_LIMIT = 300 * 1024 * 1024
+const removeFolder = (path: string): Promise<void> => rm(path, { recursive: true, force: true })
 
-function sizeOf(dir: string, limit: number): number {
+async function sizeOf(dir: string, limit: number): Promise<number> {
   let total = 0
-  const visit = (d: string): void => {
-    for (const entry of readdirSync(d, { withFileTypes: true })) {
+  const visit = async (d: string): Promise<void> => {
+    for (const entry of await readdir(d, { withFileTypes: true })) {
       if (total > limit) return
       const full = join(d, entry.name)
-      if (entry.isDirectory()) visit(full)
-      else total += statSync(full).size
+      if (entry.isDirectory()) await visit(full)
+      else total += (await stat(full)).size
     }
   }
-  visit(dir)
+  await visit(dir)
   return total
 }
 
@@ -67,8 +69,11 @@ const PACKAGES_STATE = '.llamarun-packages'
 type PackagesState = 'none' | 'kept' | 'too-big'
 const skipped = (src: string): boolean => SKIP.has(basename(src).toLowerCase()) || basename(src) === PACKAGES_STATE
 
-/** Copies the installed folder aside before it's replaced; returns the version kept, if any. */
-export function backupVersion(id: string, folder = join(pluginsDir(), id)): string | null {
+/**
+ * Copies the installed folder aside before it's replaced; returns the version kept, if any. The copy is put
+ * together under a hidden name, so one that fails halfway is never taken for a kept version.
+ */
+export async function backupVersion(id: string, folder = join(pluginsDir(), id)): Promise<string | null> {
   if (!existsSync(folder)) return null
   let version: string
   try {
@@ -77,23 +82,31 @@ export function backupVersion(id: string, folder = join(pluginsDir(), id)): stri
     return null
   }
   const dest = childOf(rootOf(id), safe(version))
-  rmSync(dest, { recursive: true, force: true })
-  mkdirSync(rootOf(id), { recursive: true })
-  cpSync(folder, dest, { recursive: true, filter: (src) => !skipped(src) })
-  const deps = join(folder, '.deps')
-  if (existsSync(deps) && sizeOf(deps, DEPS_LIMIT) <= DEPS_LIMIT) cpSync(deps, join(dest, '.deps'), { recursive: true, filter: (src) => !DEPS_SKIP.has(basename(src)) })
-  let state: PackagesState = existsSync(join(folder, PACKAGES)) ? 'kept' : 'none'
-  if (state === 'kept') {
-    try {
-      copyPackages(folder, dest)
-    } catch {
-      // Too big to keep a copy of (or the copy failed): no part of one is kept.
-      rmSync(join(dest, PACKAGES), { recursive: true, force: true })
-      state = 'too-big'
+  const copy = childOf(rootOf(id), `.new-${safe(version)}`)
+  await removeFolder(copy)
+  try {
+    await cp(folder, copy, { recursive: true, filter: (src) => !skipped(src) })
+    const deps = join(folder, '.deps')
+    if (existsSync(deps) && (await sizeOf(deps, DEPS_LIMIT)) <= DEPS_LIMIT)
+      await cp(deps, join(copy, '.deps'), { recursive: true, filter: (src) => !DEPS_SKIP.has(basename(src)) })
+    let state: PackagesState = existsSync(join(folder, PACKAGES)) ? 'kept' : 'none'
+    if (state === 'kept') {
+      try {
+        await copyPackages(folder, copy)
+      } catch {
+        // Too big to keep a copy of (or the copy failed): no part of one is kept.
+        await removeFolder(join(copy, PACKAGES))
+        state = 'too-big'
+      }
     }
+    writeFileSync(join(copy, PACKAGES_STATE), state)
+    await removeFolder(dest)
+    renameSync(copy, dest)
+  } catch (err) {
+    await removeFolder(copy)
+    throw err
   }
-  writeFileSync(join(dest, PACKAGES_STATE), state)
-  prune(id)
+  await prune(id)
   return version
 }
 
@@ -102,7 +115,7 @@ export function listVersions(id: string): PluginVersionInfo[] {
   const root = rootOf(id)
   if (!existsSync(root)) return []
   return readdirSync(root)
-    .filter((name) => statSync(join(root, name)).isDirectory() && existsSync(join(root, name, 'plugin.json')))
+    .filter((name) => !name.startsWith('.') && existsSync(join(root, name, 'plugin.json')))
     .map((name) => {
       let version = name
       try {
@@ -122,8 +135,8 @@ export function versionFolder(id: string, version: string): string {
   return folder
 }
 
-function prune(id: string): void {
-  for (const old of listVersions(id).slice(KEEP)) rmSync(childOf(rootOf(id), safe(old.version)), { recursive: true, force: true })
+async function prune(id: string): Promise<void> {
+  for (const old of listVersions(id).slice(KEEP)) await removeFolder(childOf(rootOf(id), safe(old.version)))
 }
 
 /**
@@ -132,7 +145,7 @@ function prune(id: string): void {
  * `source` has its own: then those come back instead. A kept version that had no packages takes
  * the newer version's away.
  */
-export function replaceFolder(folder: string, source: string): void {
+export async function replaceFolder(folder: string, source: string): Promise<void> {
   mkdirSync(folder, { recursive: true })
   const withDeps = hasDeps(source)
   let state: PackagesState | null = null
@@ -146,20 +159,24 @@ export function replaceFolder(folder: string, source: string): void {
   const dropPackages = state === 'none'
   for (const entry of readdirSync(folder)) {
     if ((entry === '.deps' && !withDeps) || (entry === PACKAGES && !withPackages && !dropPackages)) continue
-    rmSync(join(folder, entry), { recursive: true, force: true })
+    await removeFolder(join(folder, entry))
   }
-  cpSync(source, folder, { recursive: true, filter: (src) => !skipped(src) })
-  if (withDeps) cpSync(join(source, '.deps'), join(folder, '.deps'), { recursive: true })
-  if (withPackages) copyPackages(source, folder)
+  await cp(source, folder, { recursive: true, filter: (src) => !skipped(src) })
+  if (withDeps) await cp(join(source, '.deps'), join(folder, '.deps'), { recursive: true })
+  if (withPackages) await copyPackages(source, folder)
 }
 
+/** installed.json by plugin, read once: only setOrigin writes it. */
+const origins = new Map<string, Origin | null>()
+
 export function setOrigin(id: string, origin: Origin): void {
-  mkdirSync(rootOf(id), { recursive: true })
   writeJson(originPath(id), origin)
+  origins.set(id, origin)
 }
 
 /** Whether the installed version is one the model changed here (so updates don't replace it silently). */
 export function isEvolved(id: string, version: string): boolean {
-  const origin = readJson<Origin | null>(originPath(id), null)
+  if (!origins.has(id)) origins.set(id, readJson<Origin | null>(originPath(id), null))
+  const origin = origins.get(id)
   return !!origin?.evolved && origin.version === version
 }

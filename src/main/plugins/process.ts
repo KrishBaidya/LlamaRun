@@ -100,8 +100,9 @@ export class PluginProcess extends EventEmitter<{ exit: [number | null] }> {
     return this.peer !== null
   }
 
-  get pid(): number | undefined {
-    return this.proc?.pid
+  /** Ended on purpose (turned off, reloaded, quitting), so its exit isn't a failure. */
+  get stopped(): boolean {
+    return this.stopping
   }
 
   /** Spawns the host, waits for it, loads the plugin and returns what it reported. */
@@ -176,6 +177,7 @@ export class PluginProcess extends EventEmitter<{ exit: [number | null] }> {
       // Best effort: fall through to closing stdin / killing.
     }
     proc.stdin.end()
+    if (proc.exitCode !== null || proc.signalCode !== null) return
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         proc.kill()
@@ -188,7 +190,9 @@ export class PluginProcess extends EventEmitter<{ exit: [number | null] }> {
     })
   }
 
+  /** Ends the process at once, without on_unload: for a plugin that is still loading, which may never finish. */
   kill(): void {
+    this.stopping = true
     this.proc?.kill()
   }
 }

@@ -1,4 +1,3 @@
-import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, extname, isAbsolute, join } from 'node:path'
 import { readJson, writeJson } from '../jsonFile'
@@ -65,7 +64,6 @@ export function flushReach(): void {
   for (const id of dirty) {
     const o = cache.get(id)
     if (!o) continue
-    mkdirSync(dirname(pathOf(id)), { recursive: true })
     writeJson(pathOf(id), o)
   }
   dirty.clear()
@@ -185,7 +183,6 @@ export function watchConfig(id: string, version: string): WatchConfig {
 /** Writes the config where the plugin host reads it at start (outside the plugin's own folders). */
 export function writeWatchFile(id: string, version: string): string {
   const file = userDataPath('PluginReach', `${safe(id)}.watch.json`)
-  mkdirSync(dirname(file), { recursive: true })
   writeJson(file, watchConfig(id, version))
   return file
 }
